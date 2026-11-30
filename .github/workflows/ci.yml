@@ -98,6 +98,31 @@ jobs:
           sys.exit(0 if total > 0 and skipped == 0 else 1)
           EOF
 
+      - name: 테스트 DB의 암호화 백업 복구 확인
+        timeout-minutes: 10
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          test -n "$MYSQL_CONTAINER"
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/salus-backup.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export BACKUP_KEY_FILE="$work/backup.key"
+          export BACKUP_DIR="$work/archives"
+          export LEGACY_BACKUP_DIR="$work/no-legacy"
+          openssl rand -base64 48 > "$BACKUP_KEY_FILE"
+          bash ../scripts/beta/backup-mysql.sh
+
+          expected_version="$(printf '%s\n' src/main/resources/db/migration/V*__*.sql \
+            | sed -nE 's|.*/V([0-9]+)__.*|\1|p' | sort -n | tail -n 1)"
+          test -n "$expected_version"
+          shopt -s nullglob
+          archives=("$BACKUP_DIR"/*.sql.gz.enc)
+          test "${#archives[@]}" -eq 1
+          bash ../scripts/beta/restore-mysql-check.sh "${archives[0]}" | tee "$work/restore.log"
+          grep -Fq "Flyway 마지막 버전=V$expected_version 실패 기록=0" "$work/restore.log"
+
   admin-build:
     name: 어드민 빌드와 보안 검사
     runs-on: ubuntu-latest

@@ -11,36 +11,76 @@ NAME="salus-restore-check-$$"
 
 fail() { echo "[중단] $*" >&2; exit 1; }
 
+docker_with_deadline() {
+    local seconds="$1"
+    shift
+    python3 -c '
+import subprocess
+import sys
+
+try:
+    sys.exit(subprocess.run(["docker", *sys.argv[2:]], timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    print(f"[중단] Docker {sys.argv[2]} 응답이 제한 시간을 넘겼습니다.", file=sys.stderr)
+    sys.exit(124)
+' "$seconds" "$@"
+}
+
+cleanup() {
+    if ! docker_with_deadline 15 rm -f "$NAME" >/dev/null 2>&1; then
+        echo "[주의] 임시 컨테이너 정리를 확인하지 못했습니다: $NAME" >&2
+        return 1
+    fi
+}
+
 [ -n "$FILE" ] && [ -f "$FILE" ] || fail "복구할 백업 파일을 지정하세요."
 [ -n "$BACKUP_KEY_FILE" ] && [ -f "$BACKUP_KEY_FILE" ] || fail "BACKUP_KEY_FILE(암호화 키 파일)을 지정하세요."
-if [ -f "$FILE.sha256" ]; then
-    [ "$(shasum -a 256 "$FILE" | awk '{print $1}')" = "$(cat "$FILE.sha256")" ] || fail "체크섬이 다릅니다(파일 손상)."
-    echo "[확인] 체크섬 일치"
-fi
+[ -f "$FILE.sha256" ] || fail "백업과 함께 생성된 .sha256 파일이 필요합니다."
+[ "$(shasum -a 256 "$FILE" | awk '{print $1}')" = "$(cat "$FILE.sha256")" ] || fail "체크섬이 다릅니다(파일 손상)."
+echo "[확인] 체크섬 일치"
+command -v python3 >/dev/null 2>&1 || fail "Docker 요청의 제한 시간을 적용하려면 python3가 필요합니다."
 
 PW="$(openssl rand -hex 16)"
-docker run -d --rm --name "$NAME" -e MYSQL_ROOT_PASSWORD="$PW" "$IMAGE" >/dev/null
-trap 'docker stop "$NAME" >/dev/null 2>&1 || true' EXIT
+if docker_with_deadline 120 run -d --rm --name "$NAME" -e MYSQL_ROOT_PASSWORD="$PW" "$IMAGE" >/dev/null; then
+    trap 'cleanup' EXIT
+else
+    if [ "$?" = 124 ]; then cleanup || true; fi
+    fail "임시 MySQL 컨테이너를 시작하지 못했습니다."
+fi
 # 초기화 중 임시 서버는 소켓 접속만 받으므로 TCP로 확인해야 최종 서버가 뜬 것입니다.
 SQL=(mysql --protocol=TCP -h127.0.0.1 -uroot -p"$PW")
 READY=0
-for _ in $(seq 1 90); do
-    if docker exec "$NAME" "${SQL[@]}" -e 'SELECT 1' >/dev/null 2>&1; then READY=1; break; fi
+DEADLINE=$((SECONDS + 180))
+while [ "$SECONDS" -lt "$DEADLINE" ]; do
+    if docker_with_deadline 5 exec "$NAME" "${SQL[@]}" -e 'SELECT 1' >/dev/null 2>&1; then
+        READY=1
+        break
+    elif [ "$?" = 124 ]; then
+        fail "임시 MySQL의 준비 상태를 확인하는 Docker 요청이 응답하지 않습니다."
+    fi
     sleep 2
 done
 [ "$READY" = 1 ] || fail "임시 MySQL이 3분 안에 준비되지 않았습니다."
 
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$BACKUP_KEY_FILE" -in "$FILE" \
     | gunzip \
-    | docker exec -i "$NAME" "${SQL[@]}" 2>/dev/null
+    | docker_with_deadline 900 exec -i "$NAME" "${SQL[@]}" 2>/dev/null \
+    || fail "백업 복호화, 압축 해제 또는 MySQL 복구에 실패했습니다."
 echo "[확인] 복구 완료"
 
-DB="$(docker exec "$NAME" "${SQL[@]}" -N -e \
-    "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema') LIMIT 1" 2>/dev/null)"
+DB="$(docker_with_deadline 15 exec "$NAME" "${SQL[@]}" -N -e \
+    "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','sys','information_schema','performance_schema') LIMIT 1" 2>/dev/null)" \
+    || fail "복구된 데이터베이스를 조회하지 못했습니다."
 [ -n "$DB" ] || fail "복구된 데이터베이스가 없습니다."
-TABLES="$(docker exec "$NAME" "${SQL[@]}" -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB'" 2>/dev/null)"
-LAST="$(docker exec "$NAME" "${SQL[@]}" -N -e "SELECT MAX(CAST(version AS UNSIGNED)) FROM \`$DB\`.flyway_schema_history WHERE success=1" 2>/dev/null)"
-FAILED="$(docker exec "$NAME" "${SQL[@]}" -N -e "SELECT COUNT(*) FROM \`$DB\`.flyway_schema_history WHERE success=0" 2>/dev/null)"
+TABLES="$(docker_with_deadline 15 exec "$NAME" "${SQL[@]}" -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB'" 2>/dev/null)" \
+    || fail "복구된 테이블 수를 확인하지 못했습니다."
+LAST="$(docker_with_deadline 15 exec "$NAME" "${SQL[@]}" -N -e "SELECT MAX(CAST(version AS UNSIGNED)) FROM \`$DB\`.flyway_schema_history WHERE success=1" 2>/dev/null)" \
+    || fail "Flyway 적용 버전을 확인하지 못했습니다."
+FAILED="$(docker_with_deadline 15 exec "$NAME" "${SQL[@]}" -N -e "SELECT COUNT(*) FROM \`$DB\`.flyway_schema_history WHERE success=0" 2>/dev/null)" \
+    || fail "Flyway 실패 기록을 확인하지 못했습니다."
+[[ "$LAST" =~ ^[1-9][0-9]*$ ]] || fail "성공한 Flyway 버전이 없습니다."
 echo "[확인] 데이터베이스=$DB 테이블=$TABLES Flyway 마지막 버전=V$LAST 실패 기록=$FAILED"
 [ "$FAILED" = "0" ] || fail "Flyway 실패 기록이 있습니다."
-echo "[완료] 복구 확인 통과. 임시 컨테이너를 지웁니다."
+trap - EXIT
+cleanup || exit 1
+echo "[완료] 복구 확인 및 임시 컨테이너 정리 통과."

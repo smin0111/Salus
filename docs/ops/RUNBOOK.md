@@ -27,7 +27,10 @@
   - 예전 평문 덤프(`~/salus-beta-backups/*.sql`)는 `BACKUP_KEY_FILE=... scripts/beta/encrypt-legacy-backups.sh`로 암호화해 옮깁니다(`DRY_RUN=1`로 먼저 확인). 원래 날짜를 유지해 14일 정리 대상이 됩니다.
   - 주기: [작성 필요] (예: 매일 새벽 launchd/cron)
 - 복구 확인(임시 컨테이너, 운영 DB 불변): `BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`
+  - 백업과 같은 위치에 `.sha256` 파일을 둡니다. Docker 응답 제한에 `python3`를 사용합니다. 데이터 적재는 최대 15분이며, 임시 컨테이너 정리를 확인하지 못하면 이름을 표시하고 실패로 종료합니다.
+  - CI의 MySQL 통합 테스트가 끝난 뒤 같은 테스트 DB를 암호화해 별도 컨테이너에 복구합니다. 복구된 Flyway 버전이 저장소의 마지막 마이그레이션과 일치해야 통과합니다.
   - 체크섬, 복구, 테이블 수, Flyway 마지막 버전·실패 0건을 확인합니다. 2026-11-30 합성 데이터로 채운 임시 DB에서 암호화 백업과 별도 컨테이너 복구 리허설을 통과했습니다(V35, 테이블 44개, Flyway 실패 기록 0건).
+  - 2026-12-01에는 로컬 MySQL 8.4의 임시 DB에서 V36을 적용한 뒤 암호화 백업을 별도 인스턴스에 복구해 테이블 수, Flyway 이력, 합성 데이터가 일치하는 것을 확인했습니다.
 - 실제 복구(운영 DB 교체)는 데이터 손실이 생기므로 운영 책임자가 직접 판단합니다.
   1. 쓰기 중단(MySQL은 유지): `C stop web admin backend`
   2. 현재 DB 백업: `BACKUP_KEY_FILE=... scripts/beta/backup-mysql.sh` (MySQL 컨테이너가 살아 있어야 함)

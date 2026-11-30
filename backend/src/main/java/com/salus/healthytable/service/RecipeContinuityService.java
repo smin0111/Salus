@@ -371,10 +371,14 @@ class RecipeContinuityService {
         } catch (IllegalArgumentException | IllegalStateException error) {
             return Mono.just(reply(session, text, "원본 레시피를 다시 확인할 수 없어요. 레시피를 다시 요청해 주세요."));
         }
+        if (base.ingredientAmounts().isEmpty()) {
+            return Mono.just(reply(session, text, "원본 재료를 확인하지 못했어요. 레시피를 다시 요청해 주세요."));
+        }
         QuantityOperation proposed = decision.operation();
         int existing = quantityIndex(base, decision.ingredient(), decision.unit());
         if (proposed == QuantityOperation.ADD
-                && base.recipe().getIngredients().stream().noneMatch(line -> relatedIngredient(line, decision.ingredient()))) {
+                && base.ingredientAmounts().stream().noneMatch(ingredient ->
+                        possibleSameIngredient(ingredient.name(), decision.ingredient()))) {
             return Mono.just(saveProposal(session, text, decision, intent, origin, today, proposed));
         }
         if (existing < 0) {
@@ -613,11 +617,14 @@ class RecipeContinuityService {
                 + "(?![A-Za-z])").matcher(evidence).find();
     }
 
-    private static boolean relatedIngredient(String line, String ingredient) {
-        String normalized = line.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-        String original = normalized.split("[0-9]", 2)[0];
-        String added = ingredient.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-        return original.contains(added) || (!original.isEmpty() && added.contains(original));
+    private static boolean possibleSameIngredient(String catalogName, String reportedName) {
+        String original = catalogName.toLowerCase(Locale.ROOT).strip().replaceAll("\\s+", " ");
+        String reported = reportedName.toLowerCase(Locale.ROOT).strip().replaceAll("\\s+", " ");
+        // Names with leading qualifiers may refer to the same ingredient. A shared prefix
+        // inside a compound name does not identify it (e.g. 고추장 and 고추).
+        return compact(original).endsWith(compact(reported)) || compact(reported).endsWith(compact(original))
+                || (" " + original + " ").contains(" " + reported + " ")
+                || (" " + reported + " ").contains(" " + original + " ");
     }
 
     private static LocalDate resolveCookedOn(String text, Decision decision, LocalDate today) {

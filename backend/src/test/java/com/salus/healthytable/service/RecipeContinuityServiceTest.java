@@ -277,6 +277,39 @@ class RecipeContinuityServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"고추장, 고추, true", "고추, 고추장, true", "청양고추, 고추, false",
+            "다진 마늘, 마늘, false", "김치 국물, 김치, false"})
+    void comparesCatalogIngredientNamesWithoutConfusingSharedPrefixes(
+            String original, String reported, boolean expectedProposal) {
+        var recipe = new Recipe();
+        recipe.setTitle("김치찌개");
+        recipe.setIngredients(List.of(original + " 200g"));
+        when(approved.renderApprovedRecipe(eq(5L), eq(4), anyInt(), eq(ApprovedRecipeService.SpiceLevel.NORMAL)))
+                .thenReturn(new ApprovedRecipeService.RenderedRecipe(recipe, "원본", 2,
+                        ApprovedRecipeService.SpiceLevel.NORMAL, 4, List.of(), List.of(
+                                new ApprovedRecipeService.RenderedIngredient(original, new java.math.BigDecimal("200"), "g", "", true))));
+        interpretMemoryIntent("REPORT");
+        interpret("""
+                {"action":"RECORD","cardId":30,"operation":"ADD","ingredient":"%s",
+                 "amount":2,"unit":"개","evidence":"%s 2개"}
+                """.formatted(reported, reported));
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+
+        var response = handle(reported + " 2개 추가해서 먹었어");
+
+        if (expectedProposal) {
+            assertEquals(60L, response.getCookingFeedbackProposalId());
+            var change = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+            verify(writer).save(eq(session), anyString(), anyString(), change.capture());
+            assertEquals(reported, change.getValue().getIngredient());
+            assertEquals(QuantityOperation.ADD, change.getValue().getQuantityOperation());
+        } else {
+            assertNull(response.getCookingFeedbackProposalId());
+            verifyNoInteractions(writer);
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"김치, ADD_MORE, ADD_MORE, true", "김치, ADD, ADD_MORE, true",
             "김치, ADD, AMBIGUOUS, false", "김치, SET_AMOUNT, AMBIGUOUS, false",
             "돼지고기, SET_AMOUNT, SET_AMOUNT, false"})
