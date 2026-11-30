@@ -277,7 +277,8 @@ class RecipeContinuityServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"김치, ADD_MORE, ADD_MORE, true", "김치, SET_AMOUNT, AMBIGUOUS, false",
+    @CsvSource({"김치, ADD_MORE, ADD_MORE, true", "김치, ADD, ADD_MORE, true",
+            "김치, ADD, AMBIGUOUS, false", "김치, SET_AMOUNT, AMBIGUOUS, false",
             "돼지고기, SET_AMOUNT, SET_AMOUNT, false"})
     void savesQuantityOnlyWhenTheModeAndEligibleCatalogIngredientAreConfirmed(
             String ingredient, String proposed, String independentlyChecked, boolean expectedSaved) {

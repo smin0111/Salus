@@ -254,12 +254,9 @@ class RecipeContinuityService {
                             return confirmMemoryIntent(text)
                                     .flatMap(intent -> intent == MemoryIntent.PREFERENCE
                                             ? checkForCookingReport(text) : Mono.just(intent))
-                                    .flatMap(intent -> verifyQuantityOperation(text, decision.operation())
-                                            .map(verified -> new VerifiedMemory(intent, verified)))
                                     .publishOn(Schedulers.boundedElastic())
-                                    .map(memory -> memory.verified() ? record(session, text, decision, memory.intent(),
-                                            sessionOrigins.get(decision.cardId()), today)
-                                            : reply(session, text, clarification("OPERATION")));
+                                    .flatMap(intent -> record(session, text, decision, intent,
+                                            sessionOrigins.get(decision.cardId()), today));
                         }
                         return Mono.justOrEmpty(decide(decision, session, text, context,
                                 latest, origins, cooked, preferred, history));
@@ -359,31 +356,39 @@ class RecipeContinuityService {
                 .defaultIfEmpty(MemoryIntent.PREFERENCE);
     }
 
-    private ChatDto.Response record(ChatSession session, String text, Decision decision, MemoryIntent intent,
+    private Mono<ChatDto.Response> record(ChatSession session, String text, Decision decision, MemoryIntent intent,
             Origin origin, LocalDate today) {
         if (origin == null) {
-            return reply(session, text, clarification("TARGET"));
+            return Mono.just(reply(session, text, clarification("TARGET")));
         }
-        QuantityOperation operation = decision.operation();
         if (!validAddition(text, decision)) {
-            return reply(session, text, clarification("AMOUNT"));
+            return Mono.just(reply(session, text, clarification("AMOUNT")));
         }
 
         ApprovedRecipeService.RenderedRecipe base;
         try {
             base = approved.renderApprovedRecipe(origin.recipeId(), origin.version(), origin.servings(), origin.spice());
         } catch (IllegalArgumentException | IllegalStateException error) {
-            return reply(session, text, "원본 레시피를 다시 확인할 수 없어요. 레시피를 다시 요청해 주세요.");
+            return Mono.just(reply(session, text, "원본 레시피를 다시 확인할 수 없어요. 레시피를 다시 요청해 주세요."));
         }
-        String ingredient = decision.ingredient();
-        if (operation == QuantityOperation.ADD) {
-            if (base.recipe().getIngredients().stream().anyMatch(line -> relatedIngredient(line, ingredient))) {
-                return reply(session, text, clarification("OPERATION"));
-            }
-        } else if (quantityIndex(base, ingredient, decision.unit()) < 0) {
-            return reply(session, text, quantityUnavailable());
+        QuantityOperation proposed = decision.operation();
+        int existing = quantityIndex(base, decision.ingredient(), decision.unit());
+        if (proposed == QuantityOperation.ADD
+                && base.recipe().getIngredients().stream().noneMatch(line -> relatedIngredient(line, decision.ingredient()))) {
+            return Mono.just(saveProposal(session, text, decision, intent, origin, today, proposed));
         }
+        if (existing < 0) {
+            return Mono.just(reply(session, text, quantityUnavailable()));
+        }
+        return verifyQuantityOperation(text)
+                .filter(operation -> proposed == QuantityOperation.ADD || operation == proposed)
+                .publishOn(Schedulers.boundedElastic())
+                .map(operation -> saveProposal(session, text, decision, intent, origin, today, operation))
+                .switchIfEmpty(Mono.fromSupplier(() -> reply(session, text, clarification("OPERATION"))));
+    }
 
+    private ChatDto.Response saveProposal(ChatSession session, String text, Decision decision, MemoryIntent intent,
+            Origin origin, LocalDate today, QuantityOperation operation) {
         LocalDate cookedOn = intent.cooked ? resolveCookedOn(text, decision, today) : null;
         if (intent.cooked && (cookedOn == null || cookedOn.isAfter(today))) {
             return reply(session, text, "이 요리를 언제 해 드셨는지 재료 변경과 함께 알려 주세요.");
@@ -399,7 +404,7 @@ class RecipeContinuityService {
         entry.setCookedOn(cookedOn);
         entry.setCookedServings(cookedServings);
         entry.setPreferred(intent.preferred);
-        entry.setIngredient(ingredient);
+        entry.setIngredient(decision.ingredient());
         entry.setAmount(decision.amount());
         entry.setUnit(decision.unit());
         entry.setQuantityOperation(operation);
@@ -637,17 +642,18 @@ class RecipeContinuityService {
         return evidence != null && !evidence.isBlank() && text.contains(evidence);
     }
 
-    private Mono<Boolean> verifyQuantityOperation(String text, QuantityOperation operation) {
-        if (operation == null) return Mono.just(false);
-        if (operation == QuantityOperation.ADD) return Mono.just(true);
+    private Mono<QuantityOperation> verifyQuantityOperation(String text) {
         return llm.getChatResponse(LlmService.Task.RECIPE_QUANTITY_OPERATION, text, List.of())
-                .map(json -> {
+                .flatMap(json -> {
                     try {
-                        return operation.name().equals(mapper.readValue(json, QuantityIntent.class).operation());
+                        String operation = mapper.readValue(json, QuantityIntent.class).operation();
+                        if ("ADD_MORE".equals(operation)) return Mono.just(QuantityOperation.ADD_MORE);
+                        if ("SET_AMOUNT".equals(operation)) return Mono.just(QuantityOperation.SET_AMOUNT);
                     } catch (JsonProcessingException | IllegalArgumentException error) {
-                        return false;
+                        return Mono.empty();
                     }
-                }).onErrorReturn(false).defaultIfEmpty(false);
+                    return Mono.empty();
+                }).onErrorResume(error -> Mono.empty());
     }
 
     private static int quantityIndex(ApprovedRecipeService.RenderedRecipe rendered, String ingredient, String unit) {
@@ -747,7 +753,6 @@ class RecipeContinuityService {
     enum CookingActor { SPEAKER, OTHER_PERSON, NONE }
     record CookingReport(boolean cooked, CookingActor actor) {}
     record QuantityIntent(String operation) {}
-    record VerifiedMemory(MemoryIntent intent, boolean verified) {}
     record Decision(Action action, Long cardId, Long feedbackId, boolean cooked,
             boolean preferred, LocalDate cookedOn, String dateEvidence, Integer cookedServings, String servingsEvidence,
             QuantityOperation operation, String ingredient, BigDecimal amount, String unit, String evidence, String reason) {}
