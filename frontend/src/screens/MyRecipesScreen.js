@@ -1,3 +1,4 @@
+import { CommunityNicknamePrompt } from './NicknameScreen';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -85,7 +86,8 @@ const confirmAction = (title, message, confirmLabel = '삭제') => new Promise(r
  * 레시피는 의료 조언이 아니며 알레르기 성분은 직접 확인해야 한다는 안내를 상세 화면에 보여 줍니다.
  */
 export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode = false }) {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const [nicknameOpen, setNicknameOpen] = useState(false);
   const [mode, setMode] = useState('list'); // list | detail | edit | create
   const [items, setItems] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
@@ -140,6 +142,10 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
 
   const shareRecipe = async () => {
     if (shareLockRef.current || sharedPostId) return;
+    if (!user?.nickname) {
+      setNicknameOpen(true);
+      return;
+    }
     if (!shareRequestIdRef.current) shareRequestIdRef.current = Crypto.randomUUID();
     shareLockRef.current = true;
     setSharing(true);
@@ -162,7 +168,8 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
       showToast('피드에 공유했어요.');
     } catch (e) {
       if (!isCurrentAttempt()) return;
-      if (!isAuthError(e)) showToast(getApiErrorMessage(e, '공유하지 못했어요.'));
+      if (e.response?.status === 428) setNicknameOpen(true);
+      else if (!isAuthError(e)) showToast(getApiErrorMessage(e, '공유하지 못했어요.'));
     } finally {
       if (isCurrentAttempt()) {
         if (!succeeded) shareLockRef.current = false;
@@ -394,8 +401,11 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
               </Text>
               <Input label="메모 (선택)" value={shareNote} onChangeText={setShareNote} multiline maxLength={500}
                 placeholder="예: 간을 줄이고 두부를 더했어요" editable={!sharedPostId} />
-              <Button label={sharedPostId ? '공유했어요' : '피드에 공유'} icon="share-social-outline" loading={sharing}
-                disabled={!!sharedPostId} onPress={shareRecipe} />
+              {sharedPostId ? (
+                <Button label="공유한 글 보기" icon="arrow-forward" onPress={() => onNavigate('feed', { postId: sharedPostId })} />
+              ) : (
+                <Button label="피드에 공유" icon="share-social-outline" loading={sharing} onPress={shareRecipe} />
+              )}
             </Card>
           )}
 
@@ -455,6 +465,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
       {mode === 'list' && renderList()}
       {mode === 'detail' && detail && renderDetail()}
       {(mode === 'edit' || mode === 'create') && renderForm()}
+      <CommunityNicknamePrompt open={nicknameOpen} onClose={() => setNicknameOpen(false)} />
       <Toast visible={!!toast} message={toast} />
     </SafeAreaView>
   );

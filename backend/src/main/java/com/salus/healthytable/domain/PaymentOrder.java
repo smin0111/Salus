@@ -71,6 +71,10 @@ public class PaymentOrder {
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
 
+    // 이 주문으로 부여한 이용권의 시작 시각. 기간은 plusDays에 저장합니다.
+    @Column(name = "plus_starts_at")
+    private LocalDateTime plusStartsAt;
+
     @Column(name = "cancelled_at")
     private LocalDateTime cancelledAt;
 }

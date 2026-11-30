@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View, Platform, useWindowDimensions } from 'react-native';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import axios from 'axios';
@@ -14,7 +14,6 @@ import LandingPageScreen from '../screens/LandingPageScreen';
 import MyRecipesScreen from '../screens/MyRecipesScreen';
 import FeedScreen from '../screens/FeedScreen';
 import NicknameScreen from '../screens/NicknameScreen';
-import LoadingScreen from '../screens/LoadingScreen';
 import UpgradeScreen from '../screens/UpgradeScreen';
 import PaymentResultScreen from '../screens/PaymentResultScreen';
 import AccountSettingsScreen from '../screens/AccountSettingsScreen';
@@ -114,6 +113,15 @@ const LEGACY_WEB_PATH_REDIRECTS = {
   '/community': '/my-recipes',
 };
 
+const normalizeFeedPostId = (value) => /^[1-9][0-9]{0,18}$/.test(String(value ?? '')) ? String(value) : null;
+
+const readWebRoute = () => {
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const path = LEGACY_WEB_PATH_REDIRECTS[pathname] || pathname;
+  const feedPostId = path === '/feed' ? normalizeFeedPostId(new URLSearchParams(window.location.search).get('post')) : null;
+  return { path, feedPostId, screen: WEB_PATH_TO_SCREEN[path] || 'not-found', redirected: path !== pathname };
+};
+
 // 화면 id → 웹 URL 경로(WEB_PATH_TO_SCREEN의 반대 방향). 목록에 없으면 "/화면id"를 사용합니다.
 const getWebPathForScreen = (screen) => {
   const map = {
@@ -148,8 +156,15 @@ const createEmptyHealthProfile = () => ({
  */
 export default function AppNavigator() {
   const { width } = useWindowDimensions();
-  const [currentScreen, setCurrentScreen] = useState('chat');
+  const [currentScreen, setCurrentScreen] = useState(() => (
+    Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().screen : 'chat'
+  ));
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [loginDestination, setLoginDestination] = useState(null);
+  const [feedPostId, setFeedPostId] = useState(() =>
+    Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().feedPostId : null);
+  const upgradeReturn = useRef('chat');
+  const loginRouteData = useRef(null);
   const [desktopHistoryOpen, setDesktopHistoryOpen] = useState(readHistoryOpen);
   const [newChatRequested, setNewChatRequested] = useState(false);
   // 다른 화면이 채팅으로 넘긴 질문(예: 식사 기록의 "채팅으로 추천받기"). 채팅 화면이 입력창에 채운 뒤 비웁니다.
@@ -169,13 +184,7 @@ export default function AppNavigator() {
   useEffect(() => {
     if (dockedHistory) setIsSidebarOpen(false);
   }, [dockedHistory]);
-  const [isAppReady, setIsAppReady] = useState(false);
   const { isLoggedIn, user, token, logout, refreshUser, loading: authLoading } = useAuth();
-  // 닉네임 안내: 저장해 둔 사용자 정보에는 닉네임이 빠져 있을 수 있어, 로그인할 때 서버 정보를 새로 받는 데 성공한 뒤에만 판단합니다.
-  // 받지 못하면(네트워크 오류 등) 묻지 않고 기존 화면을 그대로 둡니다.
-  const [nicknameChecked, setNicknameChecked] = useState(false);
-  // "나중에 하기"를 누르면 이번 실행 동안은 다시 묻지 않습니다(다음 로그인·새로 열 때 다시 물음).
-  const [nicknamePromptSkipped, setNicknamePromptSkipped] = useState(false);
   // 닉네임 화면을 떠날 곳. 저장하면 screen, 취소하면 cancelScreen(없으면 screen)으로 갑니다. null이면 계정 화면.
   const [nicknameReturn, setNicknameReturn] = useState(null); // { screen, data, cancelScreen, cancelData } | null
 
@@ -241,17 +250,7 @@ export default function AppNavigator() {
   }, [currentScreen]);
 
   useEffect(() => {
-    if (!isLoggedIn || !token) {
-      setNicknameChecked(false);
-      setNicknamePromptSkipped(false);
-      return;
-    }
-    let cancelled = false;
-    setNicknameChecked(false);
-    Promise.resolve(refreshUser()).then((refreshed) => {
-      if (!cancelled && refreshed) setNicknameChecked(true);
-    });
-    return () => { cancelled = true; };
+    if (isLoggedIn && token) refreshUser();
   }, [isLoggedIn, token]);
   const hasSession = isLoggedIn && Boolean(token);
 
@@ -262,29 +261,27 @@ export default function AppNavigator() {
   const [healthProfile, setHealthProfile] = useState({
     ...createEmptyHealthProfile(),
   });
-  const [mealData, setMealData] = useState({});
-
-  // 진짜 로딩 관리: 앱 최초 마운트 상태
-  useEffect(() => {
-    setIsAppReady(true);
-  }, []);
+  const mealOwner = useMemo(() => ({ userId: isLoggedIn ? user?.id : null }), [isLoggedIn, user?.id]);
+  const currentMealOwner = useRef(mealOwner);
+  currentMealOwner.current = mealOwner;
+  const [mealCache, setMealCache] = useState(() => ({ owner: mealOwner, data: {} }));
+  const mealData = mealCache.owner === mealOwner ? mealCache.data : {};
+  const setMealData = update => {
+    setMealCache(previous => {
+      if (currentMealOwner.current !== mealOwner) return previous;
+      const data = previous.owner === mealOwner ? previous.data : {};
+      return { owner: mealOwner, data: typeof update === 'function' ? update(data) : update };
+    });
+  };
 
   // 웹: 처음 열릴 때와 브라우저 뒤로/앞으로 가기(popstate) 때 URL에 맞는 화면으로 전환합니다.
   useEffect(() => {
     if (Platform.OS === 'web') {
       const syncPath = () => {
-        // 끝 슬래시만 다른 주소(/chat/)는 같은 화면으로 봅니다.
-        let path = window.location.pathname.replace(/\/+$/, '') || '/';
-        if (LEGACY_WEB_PATH_REDIRECTS[path]) {
-          path = LEGACY_WEB_PATH_REDIRECTS[path];
-          window.history.replaceState({}, '', path);
-        }
-        // 모르는 주소는 404 화면을 보여 주고 주소는 그대로 둡니다(잘못 입력한 주소를 확인할 수 있게).
-        const nextScreen = WEB_PATH_TO_SCREEN[path] || 'not-found';
-        setCurrentScreen(nextScreen);
-        if (nextScreen === 'payment-result') {
-          setIsAppReady(true);
-        }
+        const { path, screen, feedPostId: linkedPostId, redirected } = readWebRoute();
+        if (redirected) window.history.replaceState({}, '', path);
+        setFeedPostId(linkedPostId);
+        setCurrentScreen(screen);
       };
 
       syncPath();
@@ -306,12 +303,13 @@ export default function AppNavigator() {
     }
 
     // 저장소 복원 중에는 기다리고, 복원이 끝났는데 세션이 없으면 로그인 화면으로 보냅니다.
-    // 이렇게 해야 새로고침 직후 보호 화면이 잠깐 노출되는 깜빡임을 줄일 수 있습니다.
+    loginRouteData.current = currentScreen === 'feed' && feedPostId ? { postId: feedPostId } : null;
+    setLoginDestination(currentScreen);
     setCurrentScreen('login');
     if (Platform.OS === 'web') {
       window.history.replaceState({}, '', getWebPathForScreen('login'));
     }
-  }, [authLoading, currentScreen, hasSession]);
+  }, [authLoading, currentScreen, feedPostId, hasSession]);
 
   // 로그인 사용자가 앱을 열면 활동 기록(관리자 대시보드 DAU 집계용)을 남깁니다. 실패해도 화면에는 영향이 없습니다.
   useEffect(() => {
@@ -337,6 +335,7 @@ export default function AppNavigator() {
       { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
     ]);
     setHealthProfile(createEmptyHealthProfile());
+    setMealCache(previous => previous.owner === mealOwner ? previous : { owner: mealOwner, data: {} });
     setChatPrompt(null);
   }, [isLoggedIn, user?.id]);
 
@@ -346,10 +345,15 @@ export default function AppNavigator() {
    * 웹에서는 history.pushState로 URL도 함께 바꿔 브라우저 뒤로가기가 동작하게 합니다.
    */
   const handleNavigate = (screen, data = null) => {
-    if (isProtectedScreen(screen) && !hasSession) {
+    const linkedPostId = screen === 'feed' ? normalizeFeedPostId(data?.postId) : null;
+    if (!authLoading && isProtectedScreen(screen) && !hasSession) {
       // 클라이언트 보호는 사용자 경험을 위한 1차 방어입니다.
       // 실제 데이터 보호는 백엔드 JWT 인증이 담당하지만, 화면에서도 불필요한 API 호출을 줄입니다.
-      alert('로그인이 필요한 기능입니다.');
+      loginRouteData.current = linkedPostId ? { postId: linkedPostId } : null;
+      setLoginDestination(screen);
+      if (Platform.OS === 'web') {
+        document.activeElement?.blur?.();
+      }
       setCurrentScreen('login');
       if (Platform.OS === 'web') {
         window.history.pushState({}, '', '/login');
@@ -357,6 +361,14 @@ export default function AppNavigator() {
       return;
     }
 
+    if (screen === 'upgrade' && currentScreen !== 'upgrade') {
+      upgradeReturn.current = currentScreen;
+    }
+    if (screen === 'login') {
+      const order = data?.returnTo === 'payment-result' && typeof data?.paymentId === 'string' ? data.paymentId : null;
+      loginRouteData.current = order ? { paymentId: order } : null;
+      setLoginDestination(order ? 'payment-result' : null);
+    }
     if (screen === 'nickname') {
       // 다른 화면에서 닉네임이 필요해 넘어온 경우, 정한 뒤(또는 취소하면) 원래 화면으로 돌아갑니다.
       setNicknameReturn(data?.returnTo ? {
@@ -373,9 +385,14 @@ export default function AppNavigator() {
     if (screen === 'chat' && typeof data?.prompt === 'string' && data.prompt.trim()) {
       setChatPrompt(data.prompt);
     }
+    setFeedPostId(linkedPostId);
     setCurrentScreen(screen);
     if (Platform.OS === 'web') {
-      window.history.pushState({}, '', getWebPathForScreen(screen));
+      const path = getWebPathForScreen(screen);
+      const query = screen === 'payment-result' && data?.paymentId
+        ? `?paymentId=${encodeURIComponent(data.paymentId)}`
+        : linkedPostId ? `?post=${encodeURIComponent(linkedPostId)}` : '';
+      window.history.pushState({}, '', path + query);
     }
   };
 
@@ -389,14 +406,11 @@ export default function AppNavigator() {
     handleNavigate('chat');
   };
 
-  // 로그인했는데 서버 기준으로 닉네임이 없으면(첫 가입·기존 회원) 닉네임 화면을 먼저 보여 줍니다. 건너뛸 수 있습니다.
-  const NICKNAME_PROMPT_EXCLUDED = ['login', 'payment-result', 'upgrade', 'about', 'nickname', 'privacy', 'terms', 'not-found', 'account-settings'];
   // 동의 화면은 건너뛸 수 없습니다. 약관·처리방침을 읽는 화면과 소개·결제 결과 화면에서만 잠시 비켜 줍니다.
   // 계정과 개인정보 화면도 비켜 줍니다: 동의하지 않는 기존 회원도 저장된 데이터를 보고 탈퇴할 수 있어야 합니다.
   const CONSENT_PROMPT_EXCLUDED = ['login', 'payment-result', 'about', 'privacy', 'terms', 'not-found', 'account-settings'];
   const shouldPromptConsent = isLoggedIn && !!consentState?.required && !CONSENT_PROMPT_EXCLUDED.includes(currentScreen);
-  const shouldPromptNickname = isLoggedIn && nicknameChecked && !!user && !user.nickname && !shouldPromptConsent
-    && !nicknamePromptSkipped && !NICKNAME_PROMPT_EXCLUDED.includes(currentScreen);
+
 
   // 채팅 화면. 공통 상단 메뉴 안에서는 다른 탭을 보는 동안에도 숨겨 둔 채 유지해 대화·입력·기다리는 답을 잃지 않습니다.
   const renderChat = (active) => (
@@ -434,9 +448,6 @@ export default function AppNavigator() {
         />
       );
     }
-    if (shouldPromptNickname) {
-      return <NicknameScreen mode="onboarding" onDone={() => setNicknamePromptSkipped(true)} onSkip={() => setNicknamePromptSkipped(true)} />;
-    }
     switch (currentScreen) {
       case 'nickname':
         {
@@ -463,7 +474,13 @@ export default function AppNavigator() {
       case 'my-recipes':
         return <MyRecipesScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'feed':
-        return <FeedScreen onBack={() => handleNavigate('my-recipes')} webMode={true} />;
+        return <FeedScreen key={feedPostId || 'feed-list'} initialPostId={feedPostId}
+          onBack={() => handleNavigate('my-recipes')}
+          onCloseLinkedPost={() => {
+            setFeedPostId(null);
+            if (Platform.OS === 'web') window.history.replaceState({}, '', '/feed');
+          }}
+          webMode={true} />;
       case 'calendar':
         return <CalendarScreen mealData={mealData} setMealData={setMealData} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health':
@@ -473,12 +490,26 @@ export default function AppNavigator() {
       case 'account-settings':
         return <AccountSettingsScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'login':
-        return <LoginScreen onLogin={() => handleNavigate('chat')} onGuest={() => handleNavigate('chat')} onOpenPrivacy={() => handleNavigate('privacy')} onOpenTerms={() => handleNavigate('terms')} />;
+        return <LoginScreen
+          destinationLabel={loginDestination === 'payment-result' ? '결제 결과' : WEB_SCREEN_TITLES[loginDestination]?.[0]}
+          onLogin={() => {
+            const routeData = loginRouteData.current;
+            loginRouteData.current = null;
+            setLoginDestination(null);
+            handleNavigate(loginDestination || 'chat', routeData);
+          }}
+          onGuest={() => {
+            loginRouteData.current = null;
+            setLoginDestination(null);
+            handleNavigate('chat');
+          }}
+          onOpenPrivacy={() => handleNavigate('privacy')}
+          onOpenTerms={() => handleNavigate('terms')} />;
       case 'upgrade':
         return (
           <UpgradeScreen
             onNavigate={handleNavigate}
-            onBack={() => handleNavigate('chat')}
+            onBack={() => handleNavigate(upgradeReturn.current)}
             onSuccess={() => handleNavigate('chat')}
           />
         );
@@ -487,19 +518,14 @@ export default function AppNavigator() {
     }
   };
 
-  // 진짜 로딩 조건: 앱 마운트 준비가 안 되었거나, 백엔드 세션 복구(자동로그인) 연산이 활발하게 돌고 있을 때만 로드
-  const shouldShowLoading = !isAppReady || authLoading;
-
-  if (shouldShowLoading) {
-    return <LoadingScreen />;
-  }
-
+  // 저장된 세션을 확인하는 동안 로그인이 필요한 화면은 마운트하지 않습니다.
+  const canRenderScreen = hasSession || !isProtectedScreen(currentScreen);
   // 넓은 웹 화면이고 제외 목록에 없는 화면이면 WebAppShell로 감쌉니다.
   const shouldUseWebShell = !WEB_SHELL_EXCLUDED_SCREENS.includes(currentScreen);
   // 동의·닉네임 안내가 화면을 가리는 동안에는 채팅을 유지하지 않습니다(안내를 마치면 새로 엽니다).
-  const keepChatMounted = shouldUseWebShell && !shouldPromptConsent && !shouldPromptNickname;
+  const keepChatMounted = canRenderScreen && shouldUseWebShell && !shouldPromptConsent;
   const chatVisible = keepChatMounted && currentScreen === 'chat';
-  const screenContent = chatVisible ? null : renderScreen();
+  const screenContent = canRenderScreen && !chatVisible ? renderScreen() : null;
 
   return (
     <View style={styles.container}>

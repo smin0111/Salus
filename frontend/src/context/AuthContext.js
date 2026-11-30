@@ -55,10 +55,7 @@ export const AuthProvider = ({ children }) => {
     // 자동 로그인은 편하지만 만료된 토큰일 수 있으므로, 이후 API 401 응답에서 다시 정리합니다.
     useEffect(() => {
         debugLog('[AUTH_TRACE] AuthProvider Mounted');
-        const timer = setTimeout(() => {
-            loadAuthState();
-        }, 1000); // 앱 런타임과 안전 저장소가 준비될 시간을 짧게 둡니다.
-        return () => clearTimeout(timer);
+        loadAuthState();
     }, []);
 
     // 안전 저장소에서 토큰과 사용자 정보를 읽어 로그인 상태를 복원합니다.
@@ -69,23 +66,28 @@ export const AuthProvider = ({ children }) => {
             const storedUser = await SafeStorage.getItem('user_data');
 
             if (storedToken && storedUser) {
+                const storedUserData = JSON.parse(storedUser);
+                if (!isValidSession({ token: storedToken, user: storedUserData })) {
+                    await removeStoredSession();
+                    return;
+                }
                 tokenRef.current = storedToken;
                 // 이전 버전에서 저장된 세션에는 refresh token이 없고, 이 경우 access 만료 시 다시 로그인합니다.
                 refreshTokenRef.current = storedRefreshToken;
                 persistSessionRef.current = true;
                 setToken(storedToken);
-                setUser(JSON.parse(storedUser));
+                setUser(storedUserData);
                 setIsLoggedIn(true);
                 debugLog('[AUTH_TRACE] Restored auth session from storage');
             } else {
                 debugLog('[AUTH_TRACE] No session found in storage');
             }
         } catch (e) {
+            await removeStoredSession().catch(() => {});
             console.error('Failed to load auth state:', e);
         } finally {
-            // 저장소 읽기가 실패해도 앱이 로딩 화면에 갇히면 안 됩니다.
             // 인증 복원 실패는 비로그인 상태로 처리하고 사용자가 다시 로그인할 수 있게 둡니다.
-            setTimeout(() => setLoading(false), 500);
+            setLoading(false);
         }
     };
 
@@ -196,7 +198,11 @@ export const AuthProvider = ({ children }) => {
 
     // 로그인 응답(access token, refresh token, 사용자 정보)을 메모리와 저장소에 반영합니다.
     // keepLoggedIn이 true일 때만 안전 저장소에 보관합니다. 공용 기기나 일회성 로그인에서는 세션을 남기지 않습니다.
-    const applySession = async ({ token: jwtToken, refreshToken, user: userData }, keepLoggedIn) => {
+    const applySession = async (session, keepLoggedIn) => {
+        if (!isValidSession(session)) {
+            throw new Error('로그인 응답을 확인하지 못했어요. 페이지를 새로고침한 뒤 다시 시도해 주세요.');
+        }
+        const { token: jwtToken, refreshToken, user: userData } = session;
         tokenRef.current = jwtToken;
         refreshTokenRef.current = refreshToken || null;
         persistSessionRef.current = keepLoggedIn;
@@ -401,13 +407,21 @@ export const AuthProvider = ({ children }) => {
     const handleKakaoWebLogin = async (keepLoggedIn = true) => {
         const redirectUri = window.location.origin;
         const state = newFlowNonce();
+        const windowName = `salus-kakao-${state}`;
+        // 버튼을 누른 시점에 열어야 서버 응답을 기다리는 동안 팝업이 차단되지 않습니다.
+        const popup = window.open('about:blank', windowName, 'width=500,height=650');
+        if (!popup) {
+            alert('카카오 로그인 창을 열 수 없어요. 이 사이트의 팝업을 허용한 뒤 다시 시도해 주세요.');
+            return false;
+        }
         setLoading(true);
         try {
             const { data } = await axios.get(`${config.API_BASE_URL}/auth/kakao/authorize-url`, {
                 params: { redirectUri, state },
                 timeout: 5000,
             });
-            const result = await WebBrowser.openAuthSessionAsync(data.authorizeUrl, redirectUri);
+            if (popup.closed) return false;
+            const result = await WebBrowser.openAuthSessionAsync(data.authorizeUrl, redirectUri, { windowName });
             if (result?.type !== 'success') {
                 return false; // 사용자가 창을 닫음
             }
@@ -431,6 +445,7 @@ export const AuthProvider = ({ children }) => {
             alert('카카오 로그인에 실패했습니다.');
             return false;
         } finally {
+            popup.close();
             setLoading(false);
         }
     };
@@ -869,6 +884,16 @@ export const AuthProvider = ({ children }) => {
 
 // 로그인 상태를 꺼내 쓰는 커스텀 훅
 export const useAuth = () => useContext(AuthContext);
+
+const isValidSession = (session) => (
+    typeof session?.token === 'string'
+    && session.token.trim().length > 0
+    && session.token !== 'undefined'
+    && session.token !== 'null'
+    && session.user != null
+    && typeof session.user === 'object'
+    && session.user.id != null
+);
 
 // 로그인 API(/auth/) 요청인지 확인합니다.
 const isAuthRequest = (requestUrl) => {

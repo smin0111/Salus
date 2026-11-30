@@ -1,0 +1,344 @@
+package com.salus.healthytable.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.salus.healthytable.domain.ChatRecipeCard;
+import com.salus.healthytable.domain.ChatSession;
+import com.salus.healthytable.domain.Recipe;
+import com.salus.healthytable.domain.RecipeCardProvenance;
+import com.salus.healthytable.domain.RecipeCookingFeedback;
+import com.salus.healthytable.domain.RecipeCookingFeedback.QuantityOperation;
+import com.salus.healthytable.dto.ChatDto;
+import com.salus.healthytable.repository.ChatRecipeCardRepository;
+import com.salus.healthytable.repository.RecipeCookingFeedbackRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.publisher.Mono;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class RecipeContinuityServiceTest {
+    private final LlmService llm = mock(LlmService.class);
+    private final ChatRecipeCardRepository cards = mock(ChatRecipeCardRepository.class);
+    private final RecipeCookingFeedbackRepository feedback = mock(RecipeCookingFeedbackRepository.class);
+    private final RecipeCookingFeedbackWriter writer = mock(RecipeCookingFeedbackWriter.class);
+    private final ChatSessionService messages = mock(ChatSessionService.class);
+    private final ChatRecipeCardService cardService = mock(ChatRecipeCardService.class);
+    private final ApprovedRecipeService approved = mock(ApprovedRecipeService.class);
+    private final ChatSafetyContextService safety = mock(ChatSafetyContextService.class);
+    private final RecipeResponseSanitizer sanitizer = mock(RecipeResponseSanitizer.class);
+    private final ChatSession session = new ChatSession();
+    private final ChatDto.Request request = new ChatDto.Request();
+    private final ChatSafetyContextService.SafetyContext context = new ChatSafetyContextService.SafetyContext(
+            List.of("땅콩"), List.of(), List.of(), List.of(), List.of(), true);
+    private final RecipeContinuityService service = new RecipeContinuityService(llm, cards, feedback, writer,
+            messages, cardService, approved, safety, sanitizer, new ObjectMapper().findAndRegisterModules(),
+            Clock.fixed(Instant.parse("2026-11-27T16:00:00Z"), ZoneId.of("Asia/Seoul")));
+    private final ChatRecipeCard originCard = new ChatRecipeCard();
+
+    @BeforeEach
+    void setUp() {
+        ReflectionTestUtils.setField(service, "enabled", true);
+        session.setId(10L);
+        session.setUserId(20L);
+        var card = originCard;
+        card.setId(30L);
+        card.setUserId(20L);
+        card.setChatSessionId(10L);
+        card.setApprovedSpice("NORMAL");
+        card.setApprovedVersion(4);
+        card.setProvenance(RecipeCardProvenance.APPROVED_CATALOG);
+        card.setCardJson("{\"id\":5,\"servings\":2,\"title\":\"김치찌개\"}");
+        when(cards.findTop5ByChatSessionIdAndUserIdOrderByIdDesc(10L, 20L)).thenReturn(List.of(card));
+        when(approved.renderApprovedRecipe(eq(5L), eq(4), anyInt(), eq(ApprovedRecipeService.SpiceLevel.NORMAL)))
+                .thenAnswer(call -> {
+                    var recipe = new Recipe();
+                    recipe.setTitle("김치찌개");
+                    recipe.setIngredients(List.of("김치 200g"));
+                    recipe.setSteps(List.of("김치를 끓입니다."));
+                    return new ApprovedRecipeService.RenderedRecipe(recipe, "원본", call.getArgument(2),
+                            ApprovedRecipeService.SpiceLevel.NORMAL, 4, List.of(), List.of(
+                                    new ApprovedRecipeService.RenderedIngredient("김치", new java.math.BigDecimal("200"), "g", "", true),
+                                    new ApprovedRecipeService.RenderedIngredient("돼지고기", new java.math.BigDecimal("100"), "g", "", false)));
+                });
+    }
+
+    @Test
+    void disabledContinuityDoesNotCallTheModelOrWriteFeedback() {
+        ReflectionTestUtils.setField(service, "enabled", false);
+        assertNull(handle("고추 2개 넣어 먹었어"));
+        verifyNoInteractions(llm, writer);
+    }
+
+    @Test
+    void proposesIngredientAndPreferenceWithoutSavingOrGuessingCookedServings() {
+        interpretMemoryIntent("BOTH");
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":true,"preferred":true,"cookedOn":"2026-11-27",
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 두 개"}
+                """);
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+        var result = handle("고추 두 개 넣어 봤더니 좋더라. 담번에도 그 버전!");
+        assertEquals(60L, result.getCookingFeedbackProposalId());
+        var entry = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+        verify(writer).save(eq(session), anyString(), anyString(), entry.capture());
+        assertEquals(LocalDate.of(2026, 11, 28), entry.getValue().getCookedOn());
+        assertTrue(entry.getValue().isPreferred());
+        assertFalse(entry.getValue().isConfirmed());
+        assertNull(entry.getValue().getCookedServings());
+    }
+
+    @Test
+    void identicalPhraseCanBeOneTimeOrPreferenceByContext() {
+        interpret("{\"action\":\"NONE\"}");
+        assertNull(handle("이걸로 알려줘"));
+        verifyNoInteractions(writer);
+    }
+
+    @Test
+    void usesExplicitCalendarDateEvenIfModelMistranscribesDateEvidence() {
+        interpretMemoryIntent("REPORT");
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":true,"cookedOn":"2026-11-25","dateEvidence":"2026-11-25",
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 2개"}
+                """);
+        handle("2026-11-27에 고추 2개 넣어 먹었어");
+        var entry = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+        verify(writer).save(eq(session), anyString(), anyString(), entry.capture());
+        assertEquals(LocalDate.of(2026, 11, 27), entry.getValue().getCookedOn());
+    }
+
+    @Test
+    void ignoresLastClassificationWhenUserDidNotRequestServings() {
+        interpret("{\"action\":\"LAST\",\"cardId\":30}");
+        assertNull(handle("이번엔 고추 2개 넣은 버전으로 알려줘"));
+        verifyNoInteractions(writer, cardService);
+    }
+
+    @Test
+    void rejectsInventedAmountAndForeignCandidate() {
+        interpretMemoryIntent("PREFERENCE");
+        interpret("""
+                {"action":"RECORD","cardId":30,"preferred":true,
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 12개"}
+                """);
+        assertNotNull(handle("고추 12개 추가하는 걸로 기억해"));
+        interpret("""
+                {"action":"RECORD","cardId":300,"preferred":true,
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 2개"}
+                """);
+        assertNotNull(handle("고추 2개 추가하는 걸로 기억해"));
+        verifyNoInteractions(writer);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ONE_OFF", "OTHER", "UNEXPECTED"})
+    void dropsUnsupportedMemoryIntentEvenWhenTheFirstModelCallSuggestedSaving(String intent) {
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":false,"preferred":true,
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 2개"}
+                """);
+        interpretMemoryIntent(intent);
+
+        assertNull(handle("이번엔 고추 2개 넣어서 알려줘"));
+        verifyNoInteractions(writer);
+        verify(llm, never()).getChatResponse(eq(LlmService.Task.RECIPE_COOKING_REPORT), anyString(), anyList());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            "true, SPEAKER, 2026-11-27",
+            "true, OTHER_PERSON,",
+            "false, SPEAKER,",
+            "true, NONE,"
+    })
+    void checksForAnEarlierPersonalCookingReportWithoutLosingTheVerifiedPreference(
+            boolean cooked, String actor, String expectedDate) {
+        interpretMemoryIntent("PREFERENCE");
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_COOKING_REPORT), anyString(), anyList()))
+                .thenReturn(Mono.just("{\"cooked\":" + cooked + ",\"actor\":\"" + actor + "\"}"));
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":false,"preferred":true,
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 2개"}
+                """);
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+
+        var response = handle("2026-11-27에 고추 2개 넣으니 맛있더라. 다음번도 그렇게 부탁해");
+
+        assertEquals(60L, response.getCookingFeedbackProposalId());
+        var proposal = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+        verify(writer).save(eq(session), anyString(), anyString(), proposal.capture());
+        assertTrue(proposal.getValue().isPreferred());
+        assertFalse(proposal.getValue().isConfirmed());
+        assertEquals(expectedDate == null ? null : LocalDate.parse(expectedDate), proposal.getValue().getCookedOn());
+        assertEquals(expectedDate != null, response.getCookingFeedbackCanSaveCooked());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2인분", "2인분이었어"})
+    void asksAboutUnknownBasisAndScalesAfterAnswerWhileCheckingCurrentAllergies(String basisAnswer) {
+        var change = new RecipeCookingFeedback();
+        change.setMessageId(40L);
+        change.setCardId(30L);
+        change.setCookedOn(LocalDate.of(2026, 11, 27));
+        change.setIngredient("땅콩");
+        change.setAmount(new java.math.BigDecimal("2"));
+        change.setUnit("개");
+        when(feedback.findCookedOn(eq(20L), eq(change.getCookedOn()), any())).thenReturn(List.of(change));
+        interpret("{\"action\":\"COOKED_YESTERDAY\",\"feedbackId\":40}");
+        String replayRequest = "어제 해 먹은 거 3인분으로 알려줘";
+        var firstReply = handle(replayRequest);
+        assertTrue(firstReply.getReply().contains("몇 인분이었나요"));
+        assertNull(firstReply.getRecipe());
+
+        when(messages.resolveHistoryForAi(session, request)).thenReturn(List.of(
+                new ChatDto.Message("user", replayRequest), new ChatDto.Message("model", firstReply.getReply())));
+        when(writer.confirmServings(40L, 2)).thenReturn(true);
+        when(safety.blockFollowUpIfAllergyConflict(eq(context), eq("김치찌개"), argThat(
+                lines -> lines.contains("땅콩 3개 (사용자 추가)")))).thenReturn(Optional.of("땅콩 알레르기 주의"));
+        if (!"2인분".equals(basisAnswer)) {
+            interpret("{\"action\":\"CONFIRM_SERVINGS\",\"feedbackId\":40}");
+        }
+        var blocked = handle(basisAnswer);
+        assertEquals("땅콩 알레르기 주의", blocked.getReply());
+        assertNull(blocked.getRecipe());
+        verifyNoInteractions(cardService);
+    }
+
+    @Test
+    void returnsCookedVersionAtRequestedServingsWithoutRedis() {
+        var change = new RecipeCookingFeedback();
+        change.setMessageId(46L);
+        change.setCardId(30L);
+        change.setCookedOn(LocalDate.of(2026, 11, 27));
+        change.setCookedServings(2);
+        change.setIngredient("고추");
+        change.setAmount(new java.math.BigDecimal("2"));
+        change.setUnit("개");
+        when(feedback.findCookedOn(eq(20L), eq(change.getCookedOn()), any())).thenReturn(List.of(change));
+        when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
+                new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
+        var card = new ChatDto.RecipeCard();
+        when(sanitizer.buildRecipeCard(any(), anyList())).thenAnswer(call -> {
+            Recipe transformed = call.getArgument(0);
+            card.setIngredients(transformed.getIngredients());
+            return card;
+        });
+        interpret("{\"action\":\"COOKED_YESTERDAY\",\"feedbackId\":46}");
+        var response = handle("어제 내가 해먹은 거 3인분으로 부탁해");
+        assertEquals(List.of("김치 200g", "고추 3개 (사용자 추가)"), response.getRecipe().getIngredients());
+        verify(approved).renderApprovedRecipe(5L, 4, 3, ApprovedRecipeService.SpiceLevel.NORMAL);
+        verify(cardService).saveModelReply(session, response, ChatRecipeCardService.CardContext.variant());
+    }
+
+    @Test
+    void replaysConfirmedCookingFromAnEarlierConversationInANewChat() {
+        session.setId(11L);
+        var change = new RecipeCookingFeedback();
+        change.setMessageId(46L);
+        change.setCardId(originCard.getId());
+        change.setCookedOn(LocalDate.of(2026, 11, 27));
+        change.setCookedServings(2);
+        change.setIngredient("고추");
+        change.setAmount(new java.math.BigDecimal("2"));
+        change.setUnit("개");
+        when(feedback.findCookedOn(eq(20L), eq(change.getCookedOn()), any())).thenReturn(List.of(change));
+        when(cards.findAllById(List.of(30L))).thenReturn(List.of(originCard));
+        when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
+                new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
+        when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
+        interpret("{\"action\":\"COOKED_YESTERDAY\",\"feedbackId\":46}");
+
+        var response = handle("어제 내가 해먹은 거 3인분으로 알려줘");
+
+        assertEquals(11L, response.getSessionId());
+        assertTrue(response.getReply().contains("고추 3개"));
+        verify(cardService).saveModelReply(session, response, ChatRecipeCardService.CardContext.variant());
+
+        originCard.setUserId(99L);
+        assertNull(handle("어제 내가 해먹은 거 3인분으로 알려줘"));
+    }
+
+    private void interpret(String json) {
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_CONTINUITY), anyString(), anyList())).thenReturn(Mono.just(json));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"김치, ADD_MORE, ADD_MORE, true", "김치, SET_AMOUNT, AMBIGUOUS, false",
+            "돼지고기, SET_AMOUNT, SET_AMOUNT, false"})
+    void savesQuantityOnlyWhenTheModeAndEligibleCatalogIngredientAreConfirmed(
+            String ingredient, String proposed, String independentlyChecked, boolean expectedSaved) {
+        interpretMemoryIntent("REPORT");
+        interpret("""
+                {"action":"RECORD","cardId":30,"operation":"%s","ingredient":"%s",
+                 "amount":50,"unit":"g","evidence":"%s 50g"}
+                """.formatted(proposed, ingredient, ingredient));
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_QUANTITY_OPERATION), anyString(), anyList()))
+                .thenReturn(Mono.just("{\"operation\":\"" + independentlyChecked + "\"}"));
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+
+        var result = handle(ingredient + " 50g 더 넣어 먹었어");
+
+        if (expectedSaved) {
+            assertEquals(60L, result.getCookingFeedbackProposalId());
+            var entry = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+            verify(writer).save(eq(session), anyString(), anyString(), entry.capture());
+            assertEquals(QuantityOperation.ADD_MORE, entry.getValue().getQuantityOperation());
+        } else {
+            assertNull(result.getCookingFeedbackProposalId());
+            verifyNoInteractions(writer);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ADD_MORE, 김치 275g (사용자 조정)", "SET_AMOUNT, 김치 75g (사용자 조정)"})
+    void replacesTheExistingIngredientLineWithTheScaledAmount(String operation, String expected) {
+        var change = new RecipeCookingFeedback();
+        change.setMessageId(46L);
+        change.setCardId(30L);
+        change.setCookedOn(LocalDate.of(2026, 11, 27));
+        change.setCookedServings(2);
+        change.setIngredient("김치");
+        change.setAmount(new java.math.BigDecimal("50"));
+        change.setUnit("g");
+        change.setQuantityOperation(QuantityOperation.valueOf(operation));
+        when(feedback.findCookedOn(eq(20L), eq(change.getCookedOn()), any())).thenReturn(List.of(change));
+        when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
+                new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
+        when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
+        interpret("{\"action\":\"COOKED_YESTERDAY\",\"feedbackId\":46}");
+
+        assertNotNull(handle("어제 해 먹은 김치찌개 3인분으로 알려줘").getRecipe());
+
+        verify(safety).blockFollowUpIfAllergyConflict(eq(context), eq("김치찌개"), argThat(lines -> lines.contains(expected)));
+        var transformed = ArgumentCaptor.forClass(Recipe.class);
+        verify(sanitizer).buildRecipeCard(transformed.capture(), anyList());
+        assertEquals(List.of(expected), transformed.getValue().getIngredients());
+    }
+
+    private void interpretMemoryIntent(String intent) {
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_INTENT), anyString(), anyList()))
+                .thenReturn(Mono.just("{\"intent\":\"" + intent + "\"}"));
+        if ("PREFERENCE".equals(intent)) {
+            when(llm.getChatResponse(eq(LlmService.Task.RECIPE_COOKING_REPORT), anyString(), anyList()))
+                    .thenReturn(Mono.empty());
+        }
+    }
+
+    private ChatDto.Response handle(String text) {
+        return service.handle(session, request, text, context).block();
+    }
+}

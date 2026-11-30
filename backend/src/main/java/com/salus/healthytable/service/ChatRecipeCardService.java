@@ -53,7 +53,18 @@ public class ChatRecipeCardService {
     public record CardContext(
             RecipeCardProvenance provenance,
             List<RecipeCardSources.Retrieved> retrieved,
-            String provider) {
+            String provider,
+            Integer approvedVersion,
+            String approvedSpice) {
+
+        public CardContext(RecipeCardProvenance provenance, List<RecipeCardSources.Retrieved> retrieved, String provider) {
+            this(provenance, retrieved, provider, null, null);
+        }
+
+        public static CardContext approved(ApprovedRecipeService.RenderedRecipe rendered) {
+            return new CardContext(RecipeCardProvenance.APPROVED_CATALOG, List.of(), null,
+                    rendered.version(), rendered.spiceLevel().name());
+        }
 
         public static CardContext approved() {
             return new CardContext(RecipeCardProvenance.APPROVED_CATALOG, List.of(), null);
@@ -120,7 +131,8 @@ public class ChatRecipeCardService {
                     context.provenance(), card.getSources(), context.retrieved(), context.provider(),
                     LocalDateTime.now(clock)));
             prepared = new ChatReplyWriter.PreparedCard(
-                    UUID.randomUUID().toString(), context.provenance(), cardJson, sourcesJson);
+                    UUID.randomUUID().toString(), context.provenance(), cardJson, sourcesJson,
+                    context.approvedVersion(), context.approvedSpice());
         } catch (Exception e) {
             // 카드에만 해당하는 문제(직렬화·출처 구성)는 트랜잭션 전에 걸러서 채팅 답변 저장으로 번지지 않게 합니다.
             recordFailure("prepare", context.provenance(), e);

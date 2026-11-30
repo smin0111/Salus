@@ -110,11 +110,25 @@ public class PaymentService {
     }
 
     /** 결제 전에 주문을 만듭니다. 이미 PLUS 이용 중이면 만들지 않습니다(409). */
-    public PaymentDto.Order createOrder(Long userId) {
+    public PaymentDto.Order createOrder(Long userId, PaymentDto.OrderConfirmation confirmation) {
         requirePaymentEnabled();
+        if (confirmation == null || !Boolean.TRUE.equals(confirmation.confirmed())) {
+            throw new IllegalArgumentException("결제 금액과 이용 기간을 확인해 주세요.");
+        }
+        if (!Integer.valueOf(plusAmount).equals(confirmation.amount())
+                || !Integer.valueOf(plusDays).equals(confirmation.plusDays())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "결제 금액 또는 이용 기간이 바뀌었어요. 다시 확인해 주세요.");
+        }
+        requirePriorPaymentsConfirmed(userId);
         PaymentOrder order = paymentTxHelper.createOrder(userId, "PLUS_" + plusDays + "D", plusAmount, plusDays);
         return new PaymentDto.Order(order.getMerchantUid(), order.getAmount(), plusProductName,
                 portoneStoreId, portoneChannelKey, portonePayMethod);
+    }
+
+    public void requirePriorPaymentsConfirmed(Long userId) {
+        if (reconcile(userId).paymentConfirmationPending()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 결제 결과를 먼저 확인해 주세요.");
+        }
     }
 
     /**
@@ -152,7 +166,7 @@ public class PaymentService {
 
     /**
      * 결제는 됐는데 확인 요청이 빠진 주문(앱 종료·네트워크 끊김)을 포트원에 다시 조회해 마무리합니다.
-     * 결제 화면을 열 때마다 부릅니다. 최근 주문만 보고, 조회 실패나 결제 전 주문은 건너뜁니다.
+     * 최근 주문을 조회하고 결과가 불확실하면 새 결제 전에 다시 확인하도록 상태를 반환합니다.
      */
     public PaymentDto.PlusStatus reconcile(Long userId) {
         if (!paymentAvailable()) {
@@ -160,28 +174,40 @@ public class PaymentService {
         }
         LocalDateTime now = LocalDateTime.now(clock);
         List<PaymentOrder> pending = paymentOrderRepository
-                .findTop5ByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+                .findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
                         userId, PaymentOrderStatus.PENDING, now.minusDays(RECONCILE_LOOKBACK_DAYS));
+        boolean confirmationPending = false;
         for (PaymentOrder order : pending) {
             Optional<JsonNode> found;
             try {
                 found = fetchPayment(order.getMerchantUid());
             } catch (ResponseStatusException e) {
+                confirmationPending = true;
                 continue;
             }
-            if (found.isEmpty() || !"PAID".equals(text(found.get(), "status"))) {
+            if (found.isEmpty()) {
+                continue;
+            }
+            String providerStatus = text(found.get(), "status");
+            if (!"PAID".equals(providerStatus)) {
+                if (!"FAILED".equals(providerStatus) && !"CANCELLED".equals(providerStatus)) {
+                    confirmationPending = true;
+                }
                 continue;
             }
             String transactionId;
             try {
                 transactionId = requirePaidForOrder(found.get(), order, userId);
             } catch (IllegalArgumentException e) {
+                confirmationPending = true;
                 continue;
             }
             paymentTxHelper.completeOrder(order.getId(), transactionId, order.getAmount());
             log.info("Payment reconciled. userId={}", userId);
         }
-        return status(userId);
+        PaymentDto.PlusStatus status = status(userId);
+        return new PaymentDto.PlusStatus(status.paymentEnabled(), status.plusActive(), status.plusExpiresAt(),
+                status.productName(), status.amount(), status.plusDays(), confirmationPending);
     }
 
     /**

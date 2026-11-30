@@ -24,7 +24,11 @@ public interface LlmService {
         /** 재료 목록으로 자유 형식 레시피 한 개를 추천합니다. */
         RECIPE_SUGGESTION,
         /** 식단 기록을 짧게 요약·총평합니다. */
-        MEAL_LOG_SUMMARY
+        MEAL_LOG_SUMMARY,
+        RECIPE_CONTINUITY,
+        RECIPE_MEMORY_INTENT,
+        RECIPE_COOKING_REPORT,
+        RECIPE_QUANTITY_OPERATION
     }
 
     /**

@@ -259,14 +259,22 @@ public class ApprovedRecipeService implements ApplicationRunner {
         BigDecimal scale = BigDecimal.valueOf(servings)
                 .divide(BigDecimal.valueOf(definition.baseServings()), 6, RoundingMode.HALF_UP);
         List<String> renderedIngredients = new ArrayList<>();
+        List<RenderedIngredient> ingredientAmounts = new ArrayList<>();
         for (IngredientDefinition ingredient : definition.ingredients()) {
             BigDecimal baseAmount = spiceProfile.overrides().getOrDefault(ingredient.key(), ingredient.amount());
             BigDecimal adjusted = baseAmount.multiply(scale).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros();
             if (adjusted.signum() <= 0) {
                 continue;
             }
-            String preparation = isBlank(ingredient.preparation()) ? "" : " (" + ingredient.preparation() + ")";
-            renderedIngredients.add(ingredient.name() + " " + formatAmount(adjusted) + ingredient.unit() + preparation);
+            boolean safetySensitive = definition.safetyChecks() != null && definition.safetyChecks().stream()
+                    .anyMatch(check -> check.ingredientKey().equals(ingredient.key()));
+            Pattern stepAmount = Pattern.compile("\\d\\s*" + Pattern.quote(ingredient.unit()) + "(?![a-zA-Z])");
+            boolean hasStepAmount = definition.steps().stream().anyMatch(step -> step.ingredientKeys().contains(ingredient.key())
+                    && stepAmount.matcher(instructionFor(step, spiceLevel)).find());
+            var portion = new RenderedIngredient(ingredient.name(), adjusted, ingredient.unit(), ingredient.preparation(),
+                    !safetySensitive && !hasStepAmount);
+            ingredientAmounts.add(portion);
+            renderedIngredients.add(portion.line(adjusted));
         }
 
         List<String> renderedSteps = definition.steps().stream()
@@ -299,7 +307,8 @@ public class ApprovedRecipeService implements ApplicationRunner {
         transformed.setCreatedAt(approved.getCreatedAt());
 
         String reply = buildReply(definition, transformed, servings, spiceLevel, spiceProfile);
-        return new RenderedRecipe(transformed, reply, servings, spiceLevel, definition.version(), definition.sources());
+        return new RenderedRecipe(transformed, reply, servings, spiceLevel, definition.version(), definition.sources(),
+                List.copyOf(ingredientAmounts));
     }
 
     // 메시지에서 인분/맵기를 읽어 렌더링합니다. 요청이 없으면 기준 인분과 기본맛을 사용합니다.
@@ -793,7 +802,7 @@ public class ApprovedRecipeService implements ApplicationRunner {
                 .replaceAll("[^가-힣a-z0-9]", "");
     }
 
-    private String formatAmount(BigDecimal amount) {
+    private static String formatAmount(BigDecimal amount) {
         return amount.stripTrailingZeros().toPlainString();
     }
 
@@ -847,7 +856,20 @@ public class ApprovedRecipeService implements ApplicationRunner {
             int servings,
             SpiceLevel spiceLevel,
             int version,
-            List<SourceDefinition> sources) {
+            List<SourceDefinition> sources,
+            List<RenderedIngredient> ingredientAmounts) {
+        public RenderedRecipe(Recipe recipe, String reply, int servings, SpiceLevel spiceLevel, int version,
+                              List<SourceDefinition> sources) {
+            this(recipe, reply, servings, spiceLevel, version, sources, List.of());
+        }
+    }
+
+    public record RenderedIngredient(String name, BigDecimal amount, String unit, String preparation,
+                                     boolean quantityAdjustable) {
+        String line(BigDecimal quantity) {
+            String preparationLabel = preparation == null || preparation.isBlank() ? "" : " (" + preparation + ")";
+            return name + " " + formatAmount(quantity) + unit + preparationLabel;
+        }
     }
 
     // 정규화된 별칭과 레시피 key 한 쌍

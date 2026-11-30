@@ -8,30 +8,34 @@ import { color, radius, spacing, typography } from '../../theme/tokens';
 // 배열이면 빈 값을 걸러 반환하고, 배열이 아니면 빈 배열을 반환합니다.
 const list = value => Array.isArray(value) ? value.filter(Boolean) : [];
 
-// 최근 검진 주요 수치를 항목별 카드(체격, 혈압, 혈당, 지질, 간 기능)로 보여 줍니다.
+// 최근 검진 수치를 항목별로 나눠 한 목록에 보여 줍니다.
 export function CheckupSnapshot({ latest, wide = false }) {
   if (!latest) return null;
   return (
-    <View style={[styles.snapshotGrid, wide && styles.snapshotGridWide]}>
-      {SNAPSHOT_GROUPS.map(group => {
-        const values = group.values.map(value => ({ ...value, display: value.formatter ? value.formatter(latest) : latest[value.key] })).filter(value => value.display != null && value.display !== '');
+    <Card style={styles.snapshot}>
+      {SNAPSHOT_GROUPS.map((group, index) => {
+        const values = group.values
+          .map(value => ({ ...value, display: value.formatter ? value.formatter(latest) : latest[value.key] }))
+          .filter(value => value.display != null && value.display !== '');
         return (
-          <Card key={group.id} style={[styles.snapshotCard, wide && styles.snapshotCardWide]}>
-            <View style={styles.snapshotTop}>
-              <View style={styles.snapshotIcon}><Ionicons name={group.icon} size={17} color={color.brandText} /></View>
-              <Text style={styles.snapshotLabel}>{group.label}</Text>
-            </View>
-            {values.length ? values.map(value => (
-              <View key={value.key} style={styles.snapshotValueRow}>
-                <Text style={styles.snapshotValue}>{value.display}</Text>
-                {value.unit ? <Text style={styles.snapshotUnit}>{value.unit}</Text> : null}
-                <Text style={styles.snapshotValueLabel}>{value.label}</Text>
+          <View key={group.id} style={[styles.snapshotGroup, index > 0 && styles.snapshotDivider, wide && styles.snapshotGroupWide]}>
+            <Text style={styles.snapshotLabel} accessibilityRole="header" aria-level={3}>{group.label}</Text>
+            {values.length ? (
+              <View style={styles.snapshotValues}>
+                {values.map(value => (
+                  <View key={value.key} style={styles.snapshotValueRow}>
+                    <Text style={styles.snapshotValueLabel}>{value.label}</Text>
+                    <Text style={styles.snapshotValue}>{value.display}{value.unit ? ` ${value.unit}` : ''}</Text>
+                  </View>
+                ))}
               </View>
-            )) : <Text style={styles.snapshotEmpty}>미입력</Text>}
-          </Card>
+            ) : (
+              <Text style={styles.snapshotEmpty}>미입력</Text>
+            )}
+          </View>
         );
       })}
-    </View>
+    </Card>
   );
 }
 
@@ -62,7 +66,6 @@ export default function CheckupAnalysis({ latest, analysis, onStartInput, onAskA
         <View style={styles.summaryTop}>
           <View style={styles.summaryIcon}><Ionicons name={risks.length ? 'pulse-outline' : 'shield-checkmark-outline'} size={22} color={risks.length ? color.warning : color.success} /></View>
           <View style={styles.summaryCopy}>
-            <Text style={styles.summaryEyebrow}>{analysis?.checkupDate || latest.checkupDate || '최근 검진'} · ANALYSIS</Text>
             <Text style={styles.summaryTitle}>{risks.length ? `${risks.length}가지 식단 고려 항목` : '균형 유지 중심의 식단 기준'}</Text>
           </View>
         </View>
@@ -71,16 +74,12 @@ export default function CheckupAnalysis({ latest, analysis, onStartInput, onAskA
       </Card>
 
       <View style={styles.sectionBlock}>
-        <SectionHeader eyebrow="RECORDED VALUES" title="최근 검진 스냅샷" description="판정이 아니라 입력한 수치를 빠르게 확인하는 영역입니다." />
+        <SectionHeader title="최근 검진 수치" />
         <CheckupSnapshot latest={latest} wide={wide} />
       </View>
 
       <View style={[styles.analysisGrid, wide && styles.analysisGridWide]}>
         <Card style={styles.analysisCard}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardNumber}>01</Text>
-            <Ionicons name="options-outline" size={20} color={color.accent} />
-          </View>
           <Text style={styles.cardTitle}>AI 추천에 반영되는 방식</Text>
           <Text style={styles.cardDescription}>서버 분석 결과에 따라 메뉴와 조리법의 우선순위를 조정합니다.</Text>
           <View style={styles.list}>
@@ -94,10 +93,6 @@ export default function CheckupAnalysis({ latest, analysis, onStartInput, onAskA
         </Card>
 
         <Card style={styles.analysisCard}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardNumber}>02</Text>
-            <Ionicons name="restaurant-outline" size={20} color={color.brandText} />
-          </View>
           <Text style={styles.cardTitle}>식재료와 조리 방향</Text>
           <Text style={styles.cardDescription}>추천을 받을 때 우선 고려할 식재료 선택 원칙입니다.</Text>
           <View style={styles.list}>
@@ -114,7 +109,7 @@ export default function CheckupAnalysis({ latest, analysis, onStartInput, onAskA
       <Card style={[styles.nextCard, wide && styles.nextCardWide]}>
         <View style={styles.nextIcon}><Ionicons name="chatbubbles-outline" size={21} color={color.accent} /></View>
         <View style={styles.nextCopy}>
-          <Text style={styles.nextTitle}>분석 결과를 오늘의 한 끼로 이어가세요</Text>
+          <Text style={styles.nextTitle}>검진 결과로 식단 추천받기</Text>
           <Text style={styles.nextText}>AI 셰프는 저장된 검진 분석과 건강 프로필을 함께 참고합니다.</Text>
         </View>
         <Button variant="soft" label="AI에게 식단 추천 받기" icon="arrow-forward" onPress={onAskAi} />
@@ -127,39 +122,34 @@ export default function CheckupAnalysis({ latest, analysis, onStartInput, onAskA
 
 const styles = StyleSheet.create({
   container: { gap: spacing.xl },
-  summaryCard: { backgroundColor: color.surfaceTint, borderColor: color.brandSoft, padding: spacing.xl },
+  summaryCard: { backgroundColor: color.surface, borderColor: color.border },
   summaryTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   summaryIcon: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.surface, alignItems: 'center', justifyContent: 'center' },
   summaryCopy: { flex: 1 },
-  summaryEyebrow: { ...typography.caption, color: color.accent, letterSpacing: 0.8 },
   summaryTitle: { ...typography.h3, color: color.text, marginTop: 2 },
   summaryText: { ...typography.body, color: color.textSecondary, marginTop: spacing.md },
   risks: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.md },
   sectionBlock: { gap: spacing.md },
-  snapshotGrid: { gap: spacing.sm },
-  snapshotGridWide: { flexDirection: 'row', flexWrap: 'wrap' },
-  snapshotCard: { padding: spacing.md, shadowOpacity: 0 },
-  snapshotCardWide: { flex: 1, minWidth: 150 },
-  snapshotTop: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: spacing.sm },
-  snapshotIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.brandSoft, alignItems: 'center', justifyContent: 'center' },
-  snapshotLabel: { ...typography.caption, color: color.textMuted },
-  snapshotValueRow: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 4, marginTop: 3 },
-  snapshotValue: { ...typography.h3, color: color.text },
-  snapshotUnit: { ...typography.caption, color: color.textMuted },
-  snapshotValueLabel: { ...typography.caption, color: color.textSubtle, marginLeft: 'auto' },
-  snapshotEmpty: { ...typography.bodySmall, color: color.textSubtle, paddingVertical: 4 },
+  snapshot: { paddingVertical: 0, borderColor: color.border },
+  snapshotGroup: { paddingVertical: spacing.sm, gap: spacing.xxs },
+  snapshotDivider: { borderTopWidth: 1, borderTopColor: color.borderSubtle },
+  snapshotGroupWide: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  snapshotLabel: { ...typography.label, color: color.text, minWidth: 76 },
+  snapshotValues: { flex: 1, gap: spacing.xxs },
+  snapshotValueRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xxs },
+  snapshotValueLabel: { ...typography.body, color: color.textSecondary },
+  snapshotValue: { ...typography.label, color: color.text },
+  snapshotEmpty: { ...typography.body, color: color.textSecondary },
   analysisGrid: { gap: spacing.md },
   analysisGridWide: { flexDirection: 'row' },
-  analysisCard: { flex: 1, padding: spacing.xl },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cardNumber: { ...typography.caption, color: color.textSubtle, letterSpacing: 1.1 },
-  cardTitle: { ...typography.h3, color: color.text, marginTop: spacing.md },
+  analysisCard: { flex: 1, borderColor: color.border },
+  cardTitle: { ...typography.h3, color: color.text },
   cardDescription: { ...typography.bodySmall, color: color.textMuted, marginTop: spacing.xs },
   list: { gap: spacing.sm, marginTop: spacing.lg },
   listRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   listNumber: { width: 24, height: 24, borderRadius: 12, backgroundColor: color.accentSoft, alignItems: 'center', justifyContent: 'center' },
   listNumberText: { ...typography.caption, color: color.accent, fontWeight: '900' },
-  listText: { ...typography.bodySmall, color: color.textSecondary, flex: 1 },
+  listText: { ...typography.body, color: color.textSecondary, flex: 1 },
   guideRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   emptyText: { ...typography.bodySmall, color: color.textSubtle },
   nextCard: { gap: spacing.md, borderColor: color.border },

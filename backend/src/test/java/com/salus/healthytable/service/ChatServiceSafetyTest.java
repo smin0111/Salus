@@ -161,6 +161,8 @@ class ChatServiceSafetyTest {
             new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
             clock);
 
+    private final RecipeContinuityService recipeContinuityService = mock(RecipeContinuityService.class, invocation -> Mono.empty());
+
     private final ChatService chatService = new ChatService(
             llmService,
             chatSafetyContextService,
@@ -175,7 +177,8 @@ class ChatServiceSafetyTest {
             approvedRecipeService,
             knownWebDishLookup,
             chatRecipeCardService,
-            ingredientInfoService);
+            ingredientInfoService,
+            recipeContinuityService);
 
     // 기본 설정: 식약처 공식 레시피 검색은 결과 없음으로 두어 웹 검색 경로를 타게 합니다.
     @BeforeEach
@@ -207,7 +210,7 @@ class ChatServiceSafetyTest {
 
         when(chatSessionRepository.findByIdAndUserId(41L, 1L)).thenReturn(Optional.of(session));
         when(chatSessionRepository.save(any(ChatSession.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDesc(session)).thenReturn(List.of());
+        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDescIdDesc(session)).thenReturn(List.of());
         when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.empty());
         when(healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(1L)).thenReturn(Optional.empty());
         when(recipeWorkSessionService.find(1L, 41L)).thenReturn(Optional.of(workSession));
@@ -287,7 +290,7 @@ class ChatServiceSafetyTest {
         chatSession.setUserId(1L);
         when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.GENERAL_CHAT);
         when(chatSessionRepository.findByIdAndUserId(10L, 1L)).thenReturn(Optional.of(chatSession));
-        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDesc(chatSession)).thenReturn(List.of());
+        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDescIdDesc(chatSession)).thenReturn(List.of());
         when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.empty());
         when(healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(1L)).thenReturn(Optional.empty());
         when(recipeWorkSessionService.find(1L, 10L)).thenReturn(Optional.of(RecipeWorkSessionDTO.builder()
@@ -1248,7 +1251,7 @@ class ChatServiceSafetyTest {
 
         when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.GENERAL_CHAT);
         when(chatSessionRepository.findByIdAndUserId(10L, 1L)).thenReturn(Optional.of(chatSession));
-        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDesc(chatSession)).thenReturn(List.of());
+        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDescIdDesc(chatSession)).thenReturn(List.of());
         when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.empty());
         when(healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(1L)).thenReturn(Optional.empty());
         when(recipeWorkSessionService.find(1L, 10L)).thenReturn(Optional.of(RecipeWorkSessionDTO.builder()
@@ -2187,7 +2190,7 @@ class ChatServiceSafetyTest {
         request.setMessage("수박화채 레시피 알려줘");
 
         when(chatSessionRepository.findByIdAndUserId(10L, 1L)).thenReturn(Optional.of(chatSession));
-        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDesc(chatSession)).thenReturn(List.of());
+        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDescIdDesc(chatSession)).thenReturn(List.of());
         when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.empty());
         when(healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(1L)).thenReturn(Optional.empty());
         when(recipeWorkSessionService.find(1L, 10L)).thenReturn(Optional.empty());

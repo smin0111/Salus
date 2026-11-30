@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -69,6 +70,7 @@ public class ChatService {
     private final ChatRecipeCardService chatRecipeCardService;
     // 재료 정체 질문("무청이 뭐야")을 검토된 자료로 답합니다. 기능 플래그(salus.ingredient-info.enabled)가 꺼져 있으면 항상 빈 값입니다.
     private final IngredientInfoService ingredientInfoService;
+    private final RecipeContinuityService recipeContinuityService;
 
     // Recipe Agent 기능 플래그(기본값 false). 켜지 않으면 기존 레시피 생성 경로만 사용합니다.
     @Value("${recipe.agent.enabled:false}")
@@ -90,6 +92,15 @@ public class ChatService {
             saveChatMessage(chatSession, "model", reply);
         }
         return Mono.just(new ChatDto.Response(chatSession != null ? chatSession.getId() : null, reply, false, false));
+    }
+
+    public ChatDto.Response confirmCookingFeedback(Long userId, Long sessionId, Long messageId,
+            ChatDto.CookingFeedbackChoice choice) {
+        return recipeContinuityService.confirm(userId, sessionId, messageId, choice);
+    }
+
+    public Map<Long, ChatDto.CookingFeedbackProposal> pendingCookingFeedback(Long userId, Long sessionId) {
+        return recipeContinuityService.pendingProposals(userId, sessionId);
     }
 
     public ChatSession resolveSession(Long userId, ChatDto.Request request) {
@@ -195,6 +206,20 @@ public class ChatService {
                     false));
         }
 
+        return recipeContinuityService.handle(chatSession, request, userText(request), safetyContext)
+                .switchIfEmpty(Mono.defer(() -> continueChat(authenticatedUserId, request, systemContext,
+                        chatSession, safetyContext, intent, isDetailFollowUp, classifiedRecipeRequest,
+                        approvedCandidate, approvedDirectRequest, isRecipeRequestIntent, structuredAgentFollowUp,
+                        recipeAgentInitialRequest)));
+    }
+
+    private Mono<ChatDto.Response> continueChat(Optional<Long> authenticatedUserId, ChatDto.Request request,
+            StringBuilder systemContext, ChatSession chatSession, SafetyContext safetyContext,
+            ChatIntentClassifier.ChatIntent intent, boolean isDetailFollowUp, boolean classifiedRecipeRequest,
+            Optional<Recipe> approvedCandidate, boolean approvedDirectRequest, boolean isRecipeRequestIntent,
+            boolean structuredAgentFollowUp, boolean recipeAgentInitialRequest) {
+        Long authenticatedUserIdValue = authenticatedUserId.orElse(null);
+        Long sessionId = chatSession == null ? null : chatSession.getId();
         // 이번 요청에서 실제로 사용할 승인 레시피 (레시피 요청이 아니면 사용하지 않음)
         Optional<Recipe> approvedRecipe = approvedDirectRequest || classifiedRecipeRequest
                 ? approvedCandidate
@@ -222,7 +247,7 @@ public class ChatService {
                 } else {
                     chatFollowUpService.saveApprovedRecipeState(authenticatedUserIdValue, chatSession.getId(), adjustment.rendered());
                     chatRecipeCardService.saveModelReply(chatSession, response,
-                            ChatRecipeCardService.CardContext.approved());
+                            ChatRecipeCardService.CardContext.approved(adjustment.rendered()));
                 }
                 return Mono.just(response);
             }
@@ -350,7 +375,7 @@ public class ChatService {
                         chatSession.getId(),
                         rendered);
                 chatRecipeCardService.saveModelReply(chatSession, response,
-                        ChatRecipeCardService.CardContext.approved());
+                        ChatRecipeCardService.CardContext.approved(rendered));
             }
             return Mono.just(response);
         }

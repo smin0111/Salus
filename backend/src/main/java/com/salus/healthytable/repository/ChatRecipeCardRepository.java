@@ -16,6 +16,8 @@ public interface ChatRecipeCardRepository extends JpaRepository<ChatRecipeCard, 
     // 대화 복원: 메시지 목록에 붙일 카드를 한 번에 조회합니다.
     List<ChatRecipeCard> findByChatMessageIdIn(Collection<Long> chatMessageIds);
 
+    List<ChatRecipeCard> findTop5ByChatSessionIdAndUserIdOrderByIdDesc(Long sessionId, Long userId);
+
     // 내 레시피 저장: 앱이 보낸 cardId가 요청한 사용자의 카드일 때만 찾습니다.
     Optional<ChatRecipeCard> findByPublicIdAndUserId(String publicId, Long userId);
 

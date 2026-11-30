@@ -23,8 +23,15 @@ public final class PaymentDto {
             LocalDateTime plusExpiresAt,
             String productName,
             int amount,
-            int plusDays) {
+            int plusDays,
+            boolean paymentConfirmationPending) {
+        public PlusStatus(boolean paymentEnabled, boolean plusActive, LocalDateTime plusExpiresAt,
+                          String productName, int amount, int plusDays) {
+            this(paymentEnabled, plusActive, plusExpiresAt, productName, amount, plusDays, false);
+        }
     }
+
+    public record OrderConfirmation(Boolean confirmed, Integer amount, Integer plusDays) {}
 
     /**
      * 서버가 만든 결제 주문입니다. 앱은 이 값 그대로 포트원 V2 결제창(PortOne.requestPayment)을 엽니다.

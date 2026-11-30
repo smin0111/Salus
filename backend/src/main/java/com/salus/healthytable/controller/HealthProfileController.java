@@ -3,14 +3,20 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.domain.HealthProfile;
 import com.salus.healthytable.dto.HealthProfileDto;
 import com.salus.healthytable.repository.HealthProfileRepository;
+import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,6 +36,7 @@ public class HealthProfileController {
     private final AuthenticatedUserProvider authenticatedUserProvider;
     private final ConsentService consentService;
     private final HealthProfileRepository healthProfileRepository;
+    private final UserRepository userRepository;
 
     /**
      * 내 건강 프로필을 조회합니다. 아직 저장한 적이 없으면 모든 항목이 빈 목록인 응답을 반환합니다.
@@ -46,16 +53,9 @@ public class HealthProfileController {
      * 내 건강 프로필을 저장합니다. 기존 프로필이 있으면 덮어쓰고, 없으면 새로 만듭니다(upsert).
      */
     @PutMapping
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HealthProfileDto saveMyHealthProfile(@RequestBody HealthProfileDto request) {
-        Long userId = authenticatedUserProvider.requireUserId();
-        // 건강정보(민감정보) 수집 동의 없이는 저장하지 않습니다.
-        consentService.requireConsent(userId);
-        HealthProfile profile = healthProfileRepository.findByUserId(userId)
-                .orElseGet(() -> {
-                    HealthProfile created = new HealthProfile();
-                    created.setUserId(userId);
-                    return created;
-                });
+        HealthProfile profile = loadForWrite();
 
         profile.setAllergies(cleanList(request != null ? request.getAllergies() : null, "알레르기"));
         profile.setChronicConditions(cleanList(request != null ? request.getChronicConditions() : null, "기저질환"));
@@ -64,6 +64,49 @@ public class HealthProfileController {
         profile.setGoals(cleanList(request != null ? request.getGoals() : null, "건강 목표"));
 
         return toDto(healthProfileRepository.save(profile));
+    }
+
+    public record SectionUpdate(String section, List<String> previousItems, List<String> items) {}
+
+    /** 저장 당시 수정한 항목의 값이 달라졌으면 초안을 덮어쓰지 않습니다. */
+    @PatchMapping
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public HealthProfileDto updateMyHealthProfileSection(@RequestBody SectionUpdate request) {
+        if (request == null || request.section() == null || request.previousItems() == null || request.items() == null) {
+            throw new IllegalArgumentException("수정할 건강 정보 항목과 목록을 확인해 주세요.");
+        }
+        HealthProfile profile = loadForWrite();
+        switch (request.section()) {
+            case "allergies" -> profile.setAllergies(updatedItems(profile.getAllergies(), request, "알레르기"));
+            case "chronicConditions" -> profile.setChronicConditions(updatedItems(profile.getChronicConditions(), request, "기저질환"));
+            case "dietaryRestrictions" -> profile.setDietaryRestrictions(updatedItems(profile.getDietaryRestrictions(), request, "식단 제한"));
+            case "medications" -> profile.setMedications(updatedItems(profile.getMedications(), request, "복용 약"));
+            case "goals" -> profile.setGoals(updatedItems(profile.getGoals(), request, "건강 목표"));
+            default -> throw new IllegalArgumentException("수정할 건강 정보 항목을 확인해 주세요.");
+        }
+        return toDto(healthProfileRepository.save(profile));
+    }
+
+    private HealthProfile loadForWrite() {
+        Long userId = authenticatedUserProvider.requireUserId();
+        userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "사용자를 찾을 수 없습니다."));
+        consentService.requireConsent(userId);
+        return healthProfileRepository.findByUserId(userId).orElseGet(() -> {
+            HealthProfile created = new HealthProfile();
+            created.setUserId(userId);
+            return created;
+        });
+    }
+
+    private List<String> updatedItems(List<String> current, SectionUpdate request, String label) {
+        List<String> desired = cleanList(request.items(), label);
+        List<String> stored = safeList(current);
+        if (!stored.equals(desired) && !stored.equals(request.previousItems())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "다른 화면에서 " + label
+                    + " 정보를 먼저 바꿨어요. 최신 정보를 확인한 뒤 다시 수정해 주세요.");
+        }
+        return desired;
     }
 
     private HealthProfileDto toDto(HealthProfile profile) {

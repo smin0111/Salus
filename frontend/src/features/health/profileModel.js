@@ -11,6 +11,7 @@ export const MAX_PROFILE_ITEM_LENGTH = 80;
 export const PROFILE_SECTIONS = [
   {
     key: 'allergies',
+    suggestions: ['바나나', '바질', '해바라기씨', '메밀', '밀', '땅콩', '호두', '잣', '아몬드', '캐슈넛', '대두', '참깨', '우유', '달걀', '새우', '게', '오징어', '굴', '전복', '홍합', '고등어', '연어', '복숭아', '토마토', '키위', '사과', '쇠고기', '돼지고기', '닭고기'],
     number: '01',
     title: '알레르기',
     shortTitle: '알레르기',
@@ -21,6 +22,7 @@ export const PROFILE_SECTIONS = [
   },
   {
     key: 'chronicConditions',
+    suggestions: ['고혈압', '저혈압', '당뇨병', '이상지질혈증', '천식', '빈혈', '역류성식도염', '지방간'],
     number: '02',
     title: '건강 상태',
     shortTitle: '건강 상태',
@@ -31,6 +33,7 @@ export const PROFILE_SECTIONS = [
   },
   {
     key: 'dietaryRestrictions',
+    suggestions: ['저염식', '저당식', '채식', '비건', '페스코 채식', '글루텐 제한', '유제품 제한'],
     number: '03',
     title: '식단 제한',
     shortTitle: '식단 제한',
@@ -41,6 +44,7 @@ export const PROFILE_SECTIONS = [
   },
   {
     key: 'medications',
+    suggestions: ['메트포르민', '아토르바스타틴', '로수바스타틴', '암로디핀', '레보티록신', '와파린', '아스피린'],
     number: '04',
     title: '복용 중인 약',
     shortTitle: '복용약',
@@ -51,6 +55,7 @@ export const PROFILE_SECTIONS = [
   },
   {
     key: 'goals',
+    suggestions: ['규칙적인 식사', '체중 관리', '단백질 섭취 늘리기', '채소 섭취 늘리기', '나트륨 섭취 줄이기', '수분 섭취 늘리기'],
     number: '05',
     title: '건강 목표',
     shortTitle: '건강 목표',

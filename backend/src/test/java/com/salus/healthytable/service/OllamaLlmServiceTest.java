@@ -74,6 +74,15 @@ class OllamaLlmServiceTest {
                 URI.create("http://secondary.example/api/chat"));
     }
 
+    @Test
+    void continuityPreservesVerbatimEvidence() {
+        String evidence = "깻잎  2장 🍲";
+        var service = serviceWithExchange(request -> Mono.just(okResponse(evidence)));
+
+        assertThat(service.getChatResponse(LlmService.Task.RECIPE_CONTINUITY, "조리 기록", null).block())
+                .isEqualTo(evidence);
+    }
+
     // 실제 네트워크 대신 주어진 가짜 응답 함수를 쓰는 WebClient로 서비스를 만듭니다.
     private OllamaLlmService serviceWithExchange(ExchangeFunction exchangeFunction) {
         WebClient webClient = WebClient.builder()

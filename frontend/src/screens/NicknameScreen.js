@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { checkNickname, saveNickname } from '../api/nickname';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
@@ -7,11 +7,11 @@ import { Button, Card, Input } from '../components/common';
 import { colors } from '../theme/colors';
 
 /**
- * 닉네임 화면입니다. 로그인 직후 닉네임이 없을 때(첫 가입·기존 회원) 보여 주고, 계정 화면에서 바꿀 때도 씁니다.
+ * 닉네임 화면입니다. 공개 활동을 시작하거나 계정 화면에서 이름을 바꿀 때 사용합니다.
  * 닉네임은 커뮤니티 활동(피드·댓글·좋아요)에만 필요하므로, 처음 묻는 화면에서는 "나중에 하기"로 넘어갈 수 있습니다.
  * 입력하는 동안 서버에 사용 가능 여부를 묻지만, 최종 판정은 저장할 때 서버가 다시 합니다.
  *
- * mode: 'onboarding'(로그인 직후) | 'edit'(계정 화면에서 바꾸기)
+ * mode: 'onboarding'(공개 활동 시작) | 'edit'(계정 화면에서 바꾸기)
  */
 export default function NicknameScreen({ mode = 'onboarding', onDone, onSkip }) {
   const { user, token, applyUser } = useAuth();
@@ -101,11 +101,21 @@ export default function NicknameScreen({ mode = 'onboarding', onDone, onSkip }) 
         </Card>
         {!isEdit && (
           <Text style={styles.footnote}>
-            나중에 하셔도 채팅와 내 레시피는 그대로 쓸 수 있어요. 커뮤니티 활동을 할 때 다시 여쭤볼게요.
+            나중에 하셔도 채팅과 내 레시피는 그대로 쓸 수 있어요. 커뮤니티 활동을 할 때 다시 여쭤볼게요.
           </Text>
         )}
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+// 작성 화면을 유지한 채 닉네임만 정합니다. 등록과 취소는 원래 화면으로 돌아갑니다.
+export function CommunityNicknamePrompt({ open, onClose }) {
+  if (!open) return null;
+  return (
+    <Modal visible onRequestClose={onClose} animationType="slide">
+      <NicknameScreen mode="edit" onDone={onClose} onSkip={onClose} />
+    </Modal>
   );
 }
 

@@ -81,6 +81,16 @@ class AccountDeletionPaymentMySqlIT {
     }
 
     @Test
+    void monthlyChargeBlocksDeletionUntilResolvedAndDeletionClearsFutureRenewal() {
+        jdbc.update("INSERT INTO plus_subscriptions(user_id, issue_id, state) VALUES (?, 'test', 'PROCESSING')", userId);
+        assertThatThrownBy(() -> userAccountService.deleteAccount(userId))
+                .isInstanceOf(UserAccountService.PaymentInProgressException.class);
+        jdbc.update("UPDATE plus_subscriptions SET state = 'ACTIVE' WHERE user_id = ?", userId);
+        userAccountService.deleteAccount(userId);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM plus_subscriptions WHERE user_id = ?", Integer.class, userId)).isZero();
+    }
+
+    @Test
     void recentPendingOrderBlocksDeletionAndKeepsData() {
         insertOrder("it_del_recent", LocalDateTime.now().minusMinutes(5));
 

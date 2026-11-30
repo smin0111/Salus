@@ -55,11 +55,12 @@ class PaymentControllerTest {
         when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
         PaymentDto.Order order = new PaymentDto.Order("salus_x", 9900, "Salus PLUS 30일 이용권",
                 "store-test", "channel-key", "EASY_PAY");
-        when(paymentService.createOrder(7L)).thenReturn(order);
+        var confirmation = new PaymentDto.OrderConfirmation(true, 9900, 30);
+        when(paymentService.createOrder(7L, confirmation)).thenReturn(order);
         when(paymentService.status(7L)).thenReturn(activePlus);
         when(paymentService.reconcile(7L)).thenReturn(activePlus);
 
-        assertThat(controller.createOrder()).isEqualTo(order);
+        assertThat(controller.createOrder(confirmation)).isEqualTo(order);
         assertThat(controller.plusStatus()).isEqualTo(activePlus);
         assertThat(controller.reconcile()).isEqualTo(activePlus);
     }

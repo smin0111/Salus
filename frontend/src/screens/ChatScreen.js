@@ -8,6 +8,7 @@ import { colors } from '../theme/colors';
 import config from '../config';
 import { useAuth } from '../context/AuthContext';
 import { debugLog } from '../utils/logger';
+import { getGuestSearchId } from '../utils/guestSearchId';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
@@ -600,7 +601,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
     const { width } = useWindowDimensions();
     const wide = width >= 768;
     const compactChat = width - (wide && desktopHistoryOpen ? 260 : 0) < 600;
-    const { isLoggedIn, user, token } = useAuth();
+    const { isLoggedIn, user, token, loading: authLoading } = useAuth();
     const [inputText, setInputText] = useState('');
     const [composerFocused, setComposerFocused] = useState(false);
     const [inputHeight, setInputHeight] = useState(Platform.OS === 'web' ? 26 : 36);
@@ -623,6 +624,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
     const [loadingSessionId, setLoadingSessionId] = useState(null);
     // 대화 불러오기 요청 번호. 메시지 전송 등으로 requestSeq가 바뀌어도 가장 최근 불러오기가 끝나면 로딩 표시를 지웁니다.
     const loadSessionSeqRef = useRef(0);
+    const cookingFeedbackInFlight = useRef(new Set());
     const inputRef = useRef(null);
     const [renameModalVisible, setRenameModalVisible] = useState(false);
     const [editingSession, setEditingSession] = useState(null);
@@ -787,6 +789,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                 sender: msg.role === 'user' ? 'user' : 'ai',
                 isTyping: false,
                 ...(msg.role !== 'user' && msg.recipe ? { recipe: msg.recipe } : {}),
+                cookingFeedbackProposalId: msg.cookingFeedbackProposalId || undefined,
+                cookingFeedbackCanSaveCooked: msg.cookingFeedbackCanSaveCooked,
+                cookingFeedbackBusy: cookingFeedbackInFlight.current.has(msg.cookingFeedbackProposalId),
             }));
             setChatSessionId(sessionId);
             setMessages(loadedMessages);
@@ -899,7 +904,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
      */
     const sendMessage = async (text = null) => {
         const messageText = typeof text === 'string' ? text : inputText;
-        if (!messageText.trim()) return;
+        if (authLoading || !messageText.trim()) return;
 
         // 진행 조회·취소에 쓰는 ID는 암호학적 난수로 만듭니다.
         // getRandomValues는 개발용 HTTP 웹에서도 사용할 수 있습니다.
@@ -956,6 +961,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                 healthProfileIncluded: Object.values(healthProfilePayload).some(values => values.length > 0)
             });
 
+            const guestSearchId = token ? null : await getGuestSearchId();
+            if (abortController.signal.aborted || requestEpoch !== authEpochRef.current || requestSeq !== requestSeqRef.current) return;
+
             const response = await axios.post(
                 `${config.API_BASE_URL}/chat/message`,
                 {
@@ -970,6 +978,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                     headers: {
                         ...(token ? { Authorization: `Bearer ${token}` } : {}),
                         'X-Request-Id': progressId,
+                        ...(guestSearchId ? { 'X-Salus-Guest-Id': guestSearchId } : {}),
                     },
                     signal: abortController.signal,
                 }
@@ -997,6 +1006,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                 text: cleanedText,
                 recipe: response.data.recipe,
                 ingredientInfo: response.data.ingredientInfo || undefined,
+                cookingFeedbackProposalId: response.data.cookingFeedbackProposalId || undefined,
+                cookingFeedbackCanSaveCooked: response.data.cookingFeedbackCanSaveCooked,
                 sender: 'ai',
                 isTyping: !response.data.recipe,
                 isPreparingRecipe: Boolean(response.data.recipe),
@@ -1299,20 +1310,80 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         }
     };
 
-    // FlatList가 메시지 한 개를 그릴 때 사용하는 함수
+    const confirmCookingFeedback = async (item, choice) => {
+        const proposalId = item.cookingFeedbackProposalId;
+        if (!token || !chatSessionId || !proposalId || cookingFeedbackInFlight.current.has(proposalId)) return;
+        cookingFeedbackInFlight.current.add(proposalId);
+        const epoch = authEpochRef.current;
+        setMessages(prev => prev.map(message => message.cookingFeedbackProposalId === proposalId
+            ? { ...message, cookingFeedbackBusy: true, cookingFeedbackError: false }
+            : message));
+        try {
+            const { data } = await axios.post(
+                `${config.API_BASE_URL}/chat/sessions/${chatSessionId}/cooking-feedback/${proposalId}/confirm`,
+                { choice },
+                { headers: { Authorization: `Bearer ${token}` } }
+            );
+            if (epoch !== authEpochRef.current) return;
+            setMessages(prev => {
+                if (!prev.some(message => message.cookingFeedbackProposalId === proposalId)) return prev;
+                return [...prev.map(message => message.cookingFeedbackProposalId === proposalId
+                    ? { ...message, cookingFeedbackProposalId: undefined, cookingFeedbackBusy: false }
+                    : message), { id: Date.now(), text: data.reply, sender: 'ai' }];
+            });
+        } catch {
+            if (epoch === authEpochRef.current) {
+                setMessages(prev => prev.map(message => message.cookingFeedbackProposalId === proposalId
+                    ? { ...message, cookingFeedbackBusy: false, cookingFeedbackError: true }
+                    : message));
+            }
+        } finally {
+            cookingFeedbackInFlight.current.delete(proposalId);
+        }
+    };
+
     const renderItem = ({ item }) => (
-        <AnimatedMessageBubble
-            item={item}
-            speakingMessageId={speakingMessageId}
-            speak={speak}
-            isLoggedIn={isLoggedIn}
-            openPlanModal={openPlanModal}
-            handleStreamingComplete={handleStreamingComplete}
-            copiedMessageId={copiedMessageId}
-            setCopiedMessageId={setCopiedMessageId}
-            saveToMyRecipes={saveToMyRecipes}
-            savingRecipeId={savingRecipeId}
-        />
+        <View>
+            <AnimatedMessageBubble
+                item={item}
+                speakingMessageId={speakingMessageId}
+                speak={speak}
+                isLoggedIn={isLoggedIn}
+                openPlanModal={openPlanModal}
+                handleStreamingComplete={handleStreamingComplete}
+                copiedMessageId={copiedMessageId}
+                setCopiedMessageId={setCopiedMessageId}
+                saveToMyRecipes={saveToMyRecipes}
+                savingRecipeId={savingRecipeId}
+            />
+            {isLoggedIn && item.cookingFeedbackProposalId && !item.isTyping ? (
+                <View style={styles.cookingFeedbackChoices}>
+                    {[
+                        ['COOKED', '조리 기록'],
+                        ['PREFERRED', '다음에도 적용'],
+                        ['BOTH', '둘 다 저장'],
+                        ['DISCARD', '저장 안 함'],
+                    ].filter(([choice]) => item.cookingFeedbackCanSaveCooked !== false
+                        || choice === 'PREFERRED' || choice === 'DISCARD').map(([choice, label]) => (
+                        <TouchableOpacity key={choice} accessibilityRole="button"
+                            disabled={item.cookingFeedbackBusy}
+                            accessibilityState={{ disabled: Boolean(item.cookingFeedbackBusy) }}
+                            style={[styles.cookingFeedbackChoice, {
+                                borderColor: colors.textTertiary, opacity: item.cookingFeedbackBusy ? 0.55 : 1,
+                            }]}
+                            onPress={() => confirmCookingFeedback(item, choice)}>
+                            <Text style={[styles.cookingFeedbackChoiceText, { color: colors.text }]}>{label}</Text>
+                        </TouchableOpacity>
+                    ))}
+                    {item.cookingFeedbackBusy && <Text accessibilityLiveRegion="polite" style={styles.cookingFeedbackStatus}>
+                        선택을 처리하고 있어요.
+                    </Text>}
+                    {item.cookingFeedbackError && <Text accessibilityRole="alert" style={[styles.cookingFeedbackStatus, { color: colors.error }]}>
+                        선택을 처리하지 못했어요. 같은 버튼을 눌러 다시 시도해 주세요.
+                    </Text>}
+                </View>
+            ) : null}
+        </View>
     );
 
 
@@ -1392,6 +1463,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                             accessibilityLabel="채팅 메시지"
                             placeholderTextColor={colors.textTertiary}
                             value={inputText}
+                            editable={!authLoading}
                             onChangeText={setInputText}
                             onKeyPress={handleKeyPress}
                             onFocus={() => setComposerFocused(true)}
@@ -1420,9 +1492,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                             </TouchableOpacity>
                         ) : (
                             <TouchableOpacity
-                                style={[styles.sendButton, { backgroundColor: inputText.trim() ? colors.primary : colors.disabled }]}
+                                style={[styles.sendButton, { backgroundColor: !authLoading && inputText.trim() ? colors.primary : colors.disabled }]}
                                 onPress={sendMessage}
-                                disabled={!inputText.trim()}
+                                disabled={authLoading || !inputText.trim()}
                                 accessibilityRole="button"
                                 accessibilityLabel="메시지 보내기"
                             >
@@ -1434,7 +1506,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
             </KeyboardAvoidingView>
                 {isEmptyChat && <View style={styles.chatSuggestions}>
                     <TouchableOpacity onPress={() => onNavigate?.('health')} accessibilityRole="link" style={styles.healthLink}><Text style={styles.healthLinkText}>건강 정보 입력</Text></TouchableOpacity>
-                    {['오늘 먹은 식사를 정리하고 싶어'].map(prompt => <TouchableOpacity key={prompt} onPress={() => setInputText(prompt)} style={styles.suggestionPrompt} accessibilityRole="button"><Text style={styles.suggestionPromptText}>{prompt}</Text></TouchableOpacity>)}
+                    {['오늘 먹은 식사를 정리하고 싶어'].map(prompt => <TouchableOpacity key={prompt} disabled={authLoading} onPress={() => setInputText(prompt)} style={styles.suggestionPrompt} accessibilityRole="button"><Text style={styles.suggestionPromptText}>{prompt}</Text></TouchableOpacity>)}
                 </View>}
                 <Text style={styles.chatMedicalNotice}>생성된 정보는 확인이 필요하며 의료 조언이 아니에요.</Text>
             </View>
@@ -1563,6 +1635,24 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
 }
 
 const styles = StyleSheet.create({
+    cookingFeedbackChoices: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        marginLeft: 12,
+        marginBottom: 10,
+    },
+    cookingFeedbackChoice: {
+        borderWidth: 1,
+        borderRadius: 16,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+    },
+    cookingFeedbackChoiceText: {
+        fontSize: 13,
+        fontWeight: '600',
+    },
+    cookingFeedbackStatus: { width: '100%', fontSize: 13, color: colors.textSecondary },
     container: { flex: 1, backgroundColor: colors.background },
     chatLayout: { flex: 1, minHeight: 0, flexDirection: 'row' },
     desktopHistory: { width: 260, borderRightWidth: 1, borderRightColor: colors.divider },

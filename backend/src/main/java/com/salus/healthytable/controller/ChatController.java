@@ -95,15 +95,21 @@ public class ChatController {
         ChatSession session = chatSessionRepository.findByIdAndUserId(sessionId, userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "대화 세션을 찾을 수 없습니다."));
 
-        List<ChatMessage> messages = chatMessageRepository.findBySessionOrderByCreatedAtAsc(session);
+        List<ChatMessage> messages = chatMessageRepository.findBySessionOrderByCreatedAtAscIdAsc(session);
         // 내 대화방의 모델 답변에 붙은 카드만 한 번에 불러옵니다(대화방 주인 확인은 위에서 끝남).
         Map<Long, ChatDto.RecipeCard> cards = chatRecipeCardService.findCardsByMessageIds(messages.stream()
                 .filter(message -> "model".equals(message.getRole()) && message.getId() != null)
                 .map(ChatMessage::getId)
                 .toList());
+        Map<Long, ChatDto.CookingFeedbackProposal> pendingFeedback = chatService.pendingCookingFeedback(userId, sessionId);
         return messages.stream()
-                .map(message -> new ChatHistoryMessageDTO(message.getRole(), message.getContent(),
-                        message.getId() == null ? null : cards.get(message.getId())))
+                .map(message -> {
+                    Long id = message.getId();
+                    var proposal = id == null ? null : pendingFeedback.get(id);
+                    return new ChatHistoryMessageDTO(message.getRole(), message.getContent(),
+                            id == null ? null : cards.get(id), proposal == null ? null : proposal.id(),
+                            proposal == null ? null : proposal.canSaveCooked());
+                })
                 .toList();
     }
 
@@ -148,6 +154,15 @@ public class ChatController {
         return ResponseEntity.ok(Map.of("message", "대화 세션이 삭제되었습니다."));
     }
 
+    @PostMapping("/sessions/{sessionId}/cooking-feedback/{messageId}/confirm")
+    public ChatDto.Response confirmCookingFeedback(@PathVariable Long sessionId, @PathVariable Long messageId,
+            @RequestBody ChatDto.CookingFeedbackConfirmation request) {
+        Long userId = authenticatedUserProvider.getCurrentUserId()
+                .orElseThrow(() -> new org.springframework.security.access.AccessDeniedException("로그인이 필요해요."));
+        consentService.requireConsent(userId);
+        return chatService.confirmCookingFeedback(userId, sessionId, messageId, request.choice());
+    }
+
     /**
      * 채팅 메시지를 보내고 AI 답변을 받습니다.
      * Mono는 "나중에 1개의 결과가 도착하는 비동기 값"으로, LLM 응답을 기다리는 동안 요청 스레드를 붙잡지 않습니다.
@@ -161,8 +176,8 @@ public class ChatController {
         // 로그인 사용자의 대화는 저장되고 건강 프로필을 쓰므로 가입 동의가 있어야 합니다(게스트는 저장하지 않음).
         authenticatedUserId.ifPresent(consentService::requireConsent);
         chatRateLimitService.checkAllowed(authenticatedUserId, servletRequest);
-        // 처음 보는 요리 찾기 하루 횟수는 같은 기준(로그인 사용자 ID, 게스트 IP)으로 셉니다.
-        request.setQuotaSubject(chatRateLimitService.resolveClientKey(authenticatedUserId, servletRequest));
+        // 처음 보는 요리 찾기 하루 횟수는 같은 기준(로그인 사용자 ID, 게스트 브라우저·앱 저장소)으로 셉니다.
+        request.setQuotaSubject(chatRateLimitService.resolveSearchQuotaSubject(authenticatedUserId, servletRequest));
         // 요청 ID(X-Request-Id)를 진행 ID로 씁니다. 앱은 같은 ID로 /api/chat/progress/{id}를 물어 진행 단계를 보여 줍니다.
         String progressId = org.slf4j.MDC.get("requestId");
         ChatProgress.start(progressId, "답변을 준비하고 있어요");

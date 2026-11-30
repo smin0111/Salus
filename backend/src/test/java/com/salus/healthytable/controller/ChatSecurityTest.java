@@ -101,10 +101,19 @@ class ChatSecurityTest {
     @Test
     void guestCanSendChatMessage() throws Exception {
         when(authenticatedUserProvider.getCurrentUserId()).thenReturn(Optional.empty());
+        String guestId = "0123456789abcdef0123456789abcdef";
+        String quotaSubject = "guest-client:" + guestId;
+        when(chatRateLimitService.resolveSearchQuotaSubject(eq(Optional.empty()), any()))
+                .thenReturn(quotaSubject);
         when(chatService.processChat(eq(Optional.empty()), any(ChatDto.Request.class)))
-                .thenReturn(Mono.just(new ChatDto.Response("안녕하세요.")));
+                .thenAnswer(invocation -> {
+                    ChatDto.Request request = invocation.getArgument(1);
+                    org.assertj.core.api.Assertions.assertThat(request.getQuotaSubject()).isEqualTo(quotaSubject);
+                    return Mono.just(new ChatDto.Response("안녕하세요."));
+                });
 
         MvcResult result = mockMvc.perform(post("/api/chat/message")
+                        .header("X-Salus-Guest-Id", guestId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"message\":\"아침 메뉴 추천해줘\"}"))
                 .andExpect(request().asyncStarted())

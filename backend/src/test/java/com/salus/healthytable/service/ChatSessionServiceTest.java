@@ -92,10 +92,15 @@ class ChatSessionServiceTest {
     @Test
     void resolveHistoryUsesPersistedOrderAndRemovesJustSavedCurrentMessage() {
         ChatSession session = session(17L, 3L, "기존 대화");
-        ChatMessage current = message(session, "user", "후속 질문", LocalDateTime.of(2026, 8, 18, 10, 2));
-        ChatMessage previous = message(session, "model", "이전 답변", LocalDateTime.of(2026, 8, 18, 10, 1));
-        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDesc(session))
-                .thenReturn(List.of(current, previous));
+        LocalDateTime sameSecond = LocalDateTime.of(2026, 8, 18, 10, 1);
+        ChatMessage earlier = message(session, "user", "이전 질문", sameSecond);
+        ChatMessage previous = message(session, "model", "이전 답변", sameSecond);
+        ChatMessage current = message(session, "user", "후속 질문", sameSecond);
+        earlier.setId(1L);
+        previous.setId(2L);
+        current.setId(3L);
+        when(chatMessageRepository.findTop12BySessionOrderByCreatedAtDescIdDesc(session))
+                .thenReturn(List.of(current, previous, earlier));
 
         List<ChatDto.Message> history = chatSessionService.resolveHistoryForAi(
                 session,
@@ -103,7 +108,8 @@ class ChatSessionServiceTest {
 
         assertThat(history)
                 .extracting(ChatDto.Message::getRole, ChatDto.Message::getContent)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple("model", "이전 답변"));
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("user", "이전 질문"),
+                        org.assertj.core.groups.Tuple.tuple("model", "이전 답변"));
     }
 
     private ChatDto.Request request(Long sessionId, String message) {

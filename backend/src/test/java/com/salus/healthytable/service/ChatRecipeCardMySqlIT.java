@@ -4,9 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.salus.healthytable.config.TimeConfig;
 import com.salus.healthytable.domain.ChatSession;
 import com.salus.healthytable.domain.RecipeCardProvenance;
+import com.salus.healthytable.domain.RecipeCookingFeedback;
 import com.salus.healthytable.dto.ChatDto;
 import com.salus.healthytable.repository.ChatMessageRepository;
 import com.salus.healthytable.repository.ChatSessionRepository;
+import com.salus.healthytable.repository.ChatRecipeCardRepository;
+import com.salus.healthytable.repository.RecipeCookingFeedbackRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +29,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({ChatReplyWriter.class, ChatSessionService.class, ChatRecipeCardService.class, TimeConfig.class,
-        JacksonAutoConfiguration.class, ChatRecipeCardMySqlIT.Metrics.class})
+        RecipeCookingFeedbackWriter.class, JacksonAutoConfiguration.class, ChatRecipeCardMySqlIT.Metrics.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @EnabledIfEnvironmentVariable(named = "SALUS_IT_MYSQL_URL", matches = "jdbc:mysql:.+")
 class ChatRecipeCardMySqlIT {
@@ -91,6 +96,15 @@ class ChatRecipeCardMySqlIT {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private ChatRecipeCardRepository cards;
+
+    @Autowired
+    private RecipeCookingFeedbackRepository cookingFeedback;
+
+    @Autowired
+    private RecipeCookingFeedbackWriter feedbackWriter;
 
     private Long userId;
     private Long otherUserId;
@@ -270,7 +284,7 @@ class ChatRecipeCardMySqlIT {
         assertThat(count("chat_recipe_cards")).isEqualTo(1);
         assertThat(parentOf("양파 뺀 레시피")).isNull();
 
-        chatMessageRepository.deleteAll(chatMessageRepository.findBySessionOrderByCreatedAtAsc(session));
+        chatMessageRepository.deleteAll(chatMessageRepository.findBySessionOrderByCreatedAtAscIdAsc(session));
         chatSessionRepository.deleteById(session.getId());
         assertThat(count("chat_recipe_cards")).isZero();
 
@@ -301,6 +315,64 @@ class ChatRecipeCardMySqlIT {
         assertThat(restored.getSources()).extracting(ChatDto.SourceLink::getUrl)
                 .containsExactly("https://blog.example.com/p?logNo=1", "https://blog.example.com/q", null);
         assertThat(objectMapper.writeValueAsString(restored)).isEqualTo(objectMapper.writeValueAsString(response.getRecipe()));
+    }
+
+    @Test
+    void savesScopedCookingFeedbackAndCascadesWhenConversationIsDeleted() {
+        ChatSession session = newSession(userId);
+        ChatDto.Response response = responseWithCard("김치찌개");
+        chatRecipeCardService.saveModelReply(session, response, new ChatRecipeCardService.CardContext(
+                RecipeCardProvenance.APPROVED_CATALOG, List.of(), null, 4, "NORMAL"));
+        var source = cards.findTop5ByChatSessionIdAndUserIdOrderByIdDesc(session.getId(), userId).get(0);
+        assertThat(source.getApprovedVersion()).isEqualTo(4);
+        assertThat(source.getApprovedSpice()).isEqualTo("NORMAL");
+
+        var record = new RecipeCookingFeedback();
+        record.setCardId(source.getId());
+        record.setCookedOn(LocalDate.of(2026, 11, 27));
+        record.setIngredient("고추");
+        record.setAmount(new BigDecimal("2"));
+        record.setUnit("개");
+        record.setPreferred(true);
+        feedbackWriter.save(session, "고추 2개 추가해서 먹었어", "기록했어요", record);
+
+        assertThat(record.getReplyMessageId()).isNotNull().isNotEqualTo(record.getMessageId());
+        assertThat(cookingFeedback.findUnconfirmed(userId, session.getId()))
+                .extracting(RecipeCookingFeedback::getReplyMessageId).containsExactly(record.getReplyMessageId());
+        assertThat(cookingFeedback.findUnconfirmed(otherUserId, session.getId())).isEmpty();
+
+        var page = org.springframework.data.domain.PageRequest.of(0, 6);
+        assertThat(cookingFeedback.findCookedOn(userId, record.getCookedOn(), page)).isEmpty();
+        assertThat(cookingFeedback.findPreferred(userId, page)).isEmpty();
+        assertThatThrownBy(() -> feedbackWriter.confirm(newSession(otherUserId), record.getMessageId(),
+                ChatDto.CookingFeedbackChoice.BOTH)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(feedbackWriter.confirm(session, record.getMessageId(), ChatDto.CookingFeedbackChoice.BOTH))
+                .isEqualTo("조리 기록과 이 요리에 대한 선호를 모두 저장했어요.");
+        assertThat(cookingFeedback.findUnconfirmed(userId, session.getId())).isEmpty();
+        assertThat(feedbackWriter.confirm(session, record.getMessageId(), ChatDto.CookingFeedbackChoice.COOKED))
+                .isEqualTo("이미 저장한 변경이에요.");
+        assertThat(cookingFeedback.findCookedOn(userId, record.getCookedOn(), page))
+                .extracting(RecipeCookingFeedback::getMessageId).containsExactly(record.getMessageId());
+        assertThat(cookingFeedback.findPreferred(otherUserId, page)).isEmpty();
+        assertThat(feedbackWriter.confirmServings(record.getMessageId(), 2)).isTrue();
+        assertThat(feedbackWriter.confirmServings(record.getMessageId(), 3)).isFalse();
+        assertThat(cookingFeedback.findById(record.getMessageId()).orElseThrow().getCookedServings()).isEqualTo(2);
+
+        var discarded = new RecipeCookingFeedback();
+        discarded.setCardId(source.getId());
+        discarded.setIngredient("마늘");
+        discarded.setAmount(BigDecimal.ONE);
+        discarded.setUnit("쪽");
+        Long discardedId = feedbackWriter.save(session, "마늘 1쪽", "저장할까요?", discarded);
+        assertThat(feedbackWriter.confirm(session, discardedId, ChatDto.CookingFeedbackChoice.DISCARD))
+                .isEqualTo("저장 후보를 지웠어요.");
+        assertThat(cookingFeedback.findById(discardedId)).isEmpty();
+        assertThat(feedbackWriter.confirm(session, record.getMessageId(), ChatDto.CookingFeedbackChoice.DISCARD))
+                .isEqualTo("이미 저장한 변경이에요.");
+        assertThat(cookingFeedback.findById(record.getMessageId())).isPresent();
+
+        jdbc.update("DELETE FROM chat_sessions WHERE id = ?", session.getId());
+        assertThat(cookingFeedback.findById(record.getMessageId())).isEmpty();
     }
 
     private ChatReplyWriter.PreparedCard prepared(String publicId) throws Exception {

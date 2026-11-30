@@ -11,6 +11,7 @@ import {
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import { Button, Card, EmptyState, ErrorState, Input, MedicalNotice, Toast } from '../components/common';
 import { colors } from '../theme/colors';
+import { CommunityNicknamePrompt } from './NicknameScreen';
 import { SOURCE_ROLE_LABELS, originLabel } from './MyRecipesScreen';
 
 // 보는 사람 기준 알레르기 표시입니다. 서버가 볼 때마다 계산하고, "안전"이라는 표시는 없습니다.
@@ -82,8 +83,9 @@ function AllergenBadge({ allergen }) {
  * 차단: 공유본·댓글의 작성자를 차단하면 그 사람의 글은 내 목록에서 빠지고 댓글은 자리표시가 됩니다(상대에게 알리지 않음).
  * 차단한 사람의 글은 보이지 않아 신고할 수 없으므로, 차단 확인창에서 신고가 필요하면 먼저 신고하라고 안내합니다.
  */
-export default function FeedScreen({ onBack, webMode = false }) {
-  const { token } = useAuth();
+export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, webMode = false }) {
+  const { token, user } = useAuth();
+  const [nicknameOpen, setNicknameOpen] = useState(false);
   const [enabled, setEnabled] = useState(null); // null: 확인 중
   const [tab, setTab] = useState('latest'); // latest | popular
   const [items, setItems] = useState([]);
@@ -92,6 +94,7 @@ export default function FeedScreen({ onBack, webMode = false }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
   const [detail, setDetail] = useState(null);
+  const [linkedPostError, setLinkedPostError] = useState(null);
   const [toast, setToast] = useState('');
   // 목록 조회 세대: 탭을 바꾸거나 다시 불러올 때마다 올라갑니다. 늦게 온 이전 조회·더 보기 응답은 버립니다.
   const listGenRef = useRef(0);
@@ -104,8 +107,12 @@ export default function FeedScreen({ onBack, webMode = false }) {
   const [likeBusy, setLikeBusy] = useState({});
 
   // 댓글
-  const [comments, setComments] = useState({ items: [], nextCursor: null, commentCount: 0 });
+  const [comments, setComments] = useState({ items: [], nextCursor: null, commentCount: null });
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState(null);
+  const commentsVersion = useRef(0);
+  const pendingPages = useRef(new Set());
+  const [busyPages, setBusyPages] = useState(new Set());
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState(null); // { id, name }
   const [sending, setSending] = useState(false);
@@ -191,23 +198,29 @@ export default function FeedScreen({ onBack, webMode = false }) {
   };
 
   const loadComments = useCallback(async (postId, gen) => {
+    const version = ++commentsVersion.current;
+    const current = () => detailGenRef.current === gen && version === commentsVersion.current;
+    pendingPages.current = new Set();
+    setBusyPages(new Set());
+    setCommentsError(null);
     setCommentsLoading(true);
     try {
       const response = await getFeedComments(postId, token);
-      if (detailGenRef.current !== gen) return; // 다른 상세 화면(세대)에서 도착한 응답
+      if (!current()) return; // 다른 상세 화면(세대)에서 도착한 응답
       setComments({
         items: response.data?.items || [],
         nextCursor: response.data?.nextCursor || null,
         commentCount: response.data?.commentCount || 0,
       });
     } catch (e) {
-      if (!isAuthError(e) && detailGenRef.current === gen) showToast(getApiErrorMessage(e, '댓글을 불러오지 못했어요.'));
+      if (!isAuthError(e) && current()) setCommentsError(getApiErrorMessage(e, '댓글을 불러오지 못했어요.'));
     } finally {
-      if (detailGenRef.current === gen) setCommentsLoading(false);
+      if (current()) setCommentsLoading(false);
     }
   }, [token]);
 
-  const openDetail = async (id) => {
+  const openDetail = async (id, linked = false) => {
+    if (linked) setLinkedPostError(null);
     // 새 상세 화면(세대)을 시작하고 댓글 입력 상태를 모두 새로 시작합니다(이전 화면의 보낼 내용·요청 ID·잠금을 이어 쓰지 않음).
     const gen = ++detailGenRef.current;
     pendingCommentRef.current = null;
@@ -216,16 +229,23 @@ export default function FeedScreen({ onBack, webMode = false }) {
     setDraft('');
     setReplyTo(null);
     setEditing(null);
-    setComments({ items: [], nextCursor: null, commentCount: 0 });
+    setComments({ items: [], nextCursor: null, commentCount: null });
     try {
       const response = await getFeedPost(id, token);
       if (!isCurrentDetail(gen)) return;
       setDetail({ ...response.data, gen });
       loadComments(id, gen);
     } catch (e) {
-      if (!isAuthError(e) && isCurrentDetail(gen)) showToast(getApiErrorMessage(e, '공유 레시피를 불러오지 못했어요.'));
+      if (!isAuthError(e) && isCurrentDetail(gen)) {
+        if (linked) setLinkedPostError(e);
+        else showToast(getApiErrorMessage(e, '공유 레시피를 불러오지 못했어요.'));
+      }
     }
   };
+
+  useEffect(() => {
+    if (initialPostId) openDetail(initialPostId, true);
+  }, [initialPostId]);
 
   const closeDetail = () => {
     detailGenRef.current += 1;
@@ -233,6 +253,7 @@ export default function FeedScreen({ onBack, webMode = false }) {
     currentSendRef.current = null;
     setSending(false);
     setDetail(null);
+    if (initialPostId) onCloseLinkedPost?.();
   };
 
   // 좋아요 결과를 목록과 상세에 공유본 ID로 반영합니다(지금 다른 글을 보고 있으면 상세는 건드리지 않음).
@@ -243,6 +264,10 @@ export default function FeedScreen({ onBack, webMode = false }) {
   };
 
   const toggleLike = async (post) => {
+    if (!post.likedByMe && !user?.nickname) {
+      setNicknameOpen(true);
+      return;
+    }
     if (likeBusyRef.current.has(post.id)) return;
     likeBusyRef.current.add(post.id);
     setLikeBusy(prev => ({ ...prev, [post.id]: true }));
@@ -250,7 +275,8 @@ export default function FeedScreen({ onBack, webMode = false }) {
       const response = post.likedByMe ? await unlikeFeedPost(post.id, token) : await likeFeedPost(post.id, token);
       applyLike(post.id, response.data);
     } catch (e) {
-      if (!isAuthError(e)) notify('좋아요', getApiErrorMessage(e, '처리하지 못했어요.'));
+      if (e.response?.status === 428) setNicknameOpen(true);
+      else if (!isAuthError(e)) notify('좋아요', getApiErrorMessage(e, '처리하지 못했어요.'));
     } finally {
       likeBusyRef.current.delete(post.id);
       setLikeBusy(prev => ({ ...prev, [post.id]: false }));
@@ -261,6 +287,10 @@ export default function FeedScreen({ onBack, webMode = false }) {
     if (!detail || currentSendRef.current) return;
     const content = normalizeComment(draft);
     if (!content) return;
+    if (!user?.nickname) {
+      setNicknameOpen(true);
+      return;
+    }
     const postId = detail.id;
     const gen = detail.gen;
     const parentCommentId = replyTo?.id ?? null;
@@ -292,7 +322,9 @@ export default function FeedScreen({ onBack, webMode = false }) {
     } catch (e) {
       // 확정 거절이면 이 요청 ID를 버리고(다음엔 새 ID), 응답을 못 받았으면 남겨 같은 ID로 재시도하게 합니다.
       if (isDefiniteFailure(e) && pendingCommentRef.current === attempt) pendingCommentRef.current = null;
-      if (!isAuthError(e) && isCurrentSend()) {
+      if (e.response?.status === 428 && isCurrentSend()) {
+        setNicknameOpen(true);
+      } else if (!isAuthError(e) && isCurrentSend()) {
         notify('댓글', getApiErrorMessage(e, isDefiniteFailure(e) ? '댓글을 등록하지 못했어요.' : '응답을 받지 못했어요. 다시 누르면 같은 댓글로 다시 보내요.'));
       }
     } finally {
@@ -332,36 +364,38 @@ export default function FeedScreen({ onBack, webMode = false }) {
     }
   };
 
-  const loadMoreComments = async () => {
-    if (!detail || !comments.nextCursor) return;
-    const postId = detail.id;
-    const gen = detail.gen;
+  const loadCommentPage = async (rootId, cursor) => {
+    const key = rootId ?? 'comments';
+    const pending = pendingPages.current;
+    if (!detail || !cursor || commentsLoading || pending.has(key)) return;
+    pending.add(key);
+    setBusyPages(new Set(pending));
+    const { id, gen } = detail;
+    const current = () => isCurrentDetail(gen) && pendingPages.current === pending;
     try {
-      const response = await getFeedComments(postId, token, comments.nextCursor);
-      if (!isCurrentDetail(gen)) return;
-      setComments(prev => ({
-        items: [...prev.items, ...(response.data?.items || [])],
-        nextCursor: response.data?.nextCursor || null,
-        commentCount: response.data?.commentCount ?? prev.commentCount,
-      }));
+      const { data } = rootId == null
+        ? await getFeedComments(id, token, cursor)
+        : await getFeedReplies(rootId, token, cursor);
+      if (!current()) return;
+      setComments(prev => {
+        if (rootId == null) {
+          if (prev.nextCursor !== cursor) return prev;
+          return {
+            items: [...prev.items, ...(data.items || [])],
+            nextCursor: data.nextCursor || null,
+            commentCount: data.commentCount ?? prev.commentCount,
+          };
+        }
+        return { ...prev, items: prev.items.map(thread =>
+          thread.comment.id === rootId && thread.repliesNextCursor === cursor
+            ? { ...thread, replies: [...thread.replies, ...(data.items || [])], repliesNextCursor: data.nextCursor || null }
+            : thread) };
+      });
     } catch (e) {
-      if (!isAuthError(e) && isCurrentDetail(gen)) showToast(getApiErrorMessage(e, '댓글을 더 불러오지 못했어요.'));
-    }
-  };
-
-  const loadMoreReplies = async (rootId, cursor) => {
-    const gen = detail.gen;
-    try {
-      const response = await getFeedReplies(rootId, token, cursor);
-      if (!isCurrentDetail(gen)) return;
-      setComments(prev => ({
-        ...prev,
-        items: prev.items.map(thread => (thread.comment.id === rootId
-          ? { ...thread, replies: [...thread.replies, ...(response.data?.items || [])], repliesNextCursor: response.data?.nextCursor || null }
-          : thread)),
-      }));
-    } catch (e) {
-      if (!isAuthError(e) && isCurrentDetail(gen)) showToast(getApiErrorMessage(e, '답글을 더 불러오지 못했어요.'));
+      if (!isAuthError(e) && current()) showToast(getApiErrorMessage(e, '더 불러오지 못했어요.'));
+    } finally {
+      pending.delete(key);
+      if (current()) setBusyPages(new Set(pending));
     }
   };
 
@@ -612,11 +646,14 @@ export default function FeedScreen({ onBack, webMode = false }) {
             description="내 레시피 상세 화면에서 '피드에 공유'를 눌러 보세요." />
         ) : null}
         {!loading && enabled && items.map(item => (
-          <Card key={item.id} interactive onPress={() => openDetail(item.id)} style={styles.listItem}
-            accessibilityRole="button" accessibilityLabel={`${item.title} 열기`}>
-            <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
-            <Text style={styles.itemMeta}>{item.authorName} · {originLabel(item)} · {formatDate(item.createdAt)}</Text>
-            {item.moderationHidden ? <Text style={styles.hiddenLabel}>운영 정책에 따라 숨겨졌어요(나만 보여요)</Text> : null}
+          <Card key={item.id} style={styles.listItem}>
+            <Pressable onPress={() => openDetail(item.id)} accessibilityRole="button"
+              accessibilityLabel={`${item.title} 열기`}
+              style={({ pressed }) => [styles.itemOpen, pressed && styles.itemOpenPressed]}>
+              <Text style={styles.itemTitle}>{item.title}</Text>
+              <Text style={styles.itemMeta}>{item.authorName} · {originLabel(item)} · {formatDate(item.createdAt)}</Text>
+              {item.moderationHidden ? <Text style={styles.hiddenLabel}>운영 정책에 따라 숨겨졌어요(나만 보여요)</Text> : null}
+            </Pressable>
             <View style={styles.row}>
               <AllergenBadge allergen={item.allergen} />
               <View style={styles.spacer} />
@@ -757,20 +794,21 @@ export default function FeedScreen({ onBack, webMode = false }) {
 
         {detail.mine ? <Button label="공유 삭제" icon="trash-outline" variant="secondary" onPress={removePost} style={styles.actionTop} /> : null}
 
-        <Text style={styles.sectionTitle}>댓글 {comments.commentCount}</Text>
+        <Text style={styles.sectionTitle}>댓글{comments.commentCount == null ? '' : ' ' + comments.commentCount}</Text>
+        {!!commentsError && <ErrorState description={commentsError} onAction={() => loadComments(detail.id, detail.gen)} />}
         {commentsLoading && comments.items.length === 0 ? <ActivityIndicator color={colors.primary} /> : null}
         {comments.items.map(thread => (
           <View key={`t-${thread.comment.id}`}>
             {renderComment(thread.comment, false)}
             {thread.replies.map(reply => renderComment(reply, true))}
             {thread.repliesNextCursor ? (
-              <TouchableOpacity onPress={() => loadMoreReplies(thread.comment.id, thread.repliesNextCursor)} style={styles.reply}>
-                <Text style={styles.action}>답글 더 보기</Text>
+              <TouchableOpacity accessibilityRole="button" disabled={commentsLoading || busyPages.has(thread.comment.id)} onPress={() => loadCommentPage(thread.comment.id, thread.repliesNextCursor)} style={styles.reply}>
+                <Text style={styles.action}>{busyPages.has(thread.comment.id) ? '답글 불러오는 중…' : '답글 더 보기'}</Text>
               </TouchableOpacity>
             ) : null}
           </View>
         ))}
-        {comments.nextCursor ? <Button label="댓글 더 보기" variant="ghost" onPress={loadMoreComments} /> : null}
+        {comments.nextCursor ? <Button label="댓글 더 보기" variant="ghost" loading={busyPages.has('comments')} disabled={commentsLoading} onPress={() => loadCommentPage(null, comments.nextCursor)} /> : null}
 
         {detail.moderationHidden ? null : replyTo ? (
           <View style={styles.row}>
@@ -791,9 +829,22 @@ export default function FeedScreen({ onBack, webMode = false }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      {detail ? renderDetail() : renderList()}
+      {detail ? renderDetail() : initialPostId ? (
+        <>
+          {header('공유 레시피', closeDetail)}
+          <ScrollView contentContainerStyle={styles.content}>
+            {linkedPostError ? (
+              <ErrorState description={getApiErrorMessage(linkedPostError, '공유 레시피를 불러오지 못했어요.')}
+                onAction={() => openDetail(initialPostId, true)} />
+            ) : (
+              <ActivityIndicator accessibilityLabel="공유 레시피 불러오는 중" color={colors.primary} />
+            )}
+          </ScrollView>
+        </>
+      ) : renderList()}
       {renderReportModal()}
       {renderBlockListModal()}
+      <CommunityNicknamePrompt open={nicknameOpen} onClose={() => setNicknameOpen(false)} />
       <Toast visible={!!toast} message={toast} />
     </SafeAreaView>
   );
@@ -813,6 +864,8 @@ const styles = StyleSheet.create({
   hint: { fontSize: 13, color: colors.textSecondary, marginBottom: 8 },
   loader: { marginTop: 24 },
   listItem: { marginBottom: 0, borderWidth: 0, borderBottomWidth: 1, borderBottomColor: colors.divider, borderRadius: 0, paddingVertical: 24, paddingHorizontal: 4 },
+  itemOpen: { minHeight: 44, justifyContent: 'center' },
+  itemOpenPressed: { opacity: 0.7 },
   itemTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
   itemMeta: { fontSize: 12, color: colors.textTertiary, marginTop: 4, marginBottom: 6 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },

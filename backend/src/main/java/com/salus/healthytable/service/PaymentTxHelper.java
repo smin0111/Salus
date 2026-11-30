@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
@@ -50,7 +51,7 @@ public class PaymentTxHelper {
         // 회원 행을 잠가 같은 회원의 주문 생성을 한 줄로 세웁니다. 그래야 아래 하루 건수 확인을 동시 요청으로 넘지 못합니다.
         User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "사용자를 찾을 수 없습니다."));
-        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime now = LocalDateTime.now(clock).withNano(0);
         if (user.hasActivePlus(now)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "이미 PLUS를 이용 중이에요(" + user.getPlusExpiresAt().format(DATE) + "까지). 기간이 끝난 뒤 다시 결제할 수 있어요.");
@@ -100,7 +101,7 @@ public class PaymentTxHelper {
         }
 
         // 결제 시각은 클라이언트 시간이 아니라 서버 Clock을 기준으로 저장합니다.
-        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime now = LocalDateTime.now(clock).withNano(0);
         order.setStatus(PaymentOrderStatus.PAID);
         order.setImpUid(transactionId);
         order.setPaidAt(now);
@@ -109,7 +110,11 @@ public class PaymentTxHelper {
         User user = lockedUser(order);
         if (user != null) {
             // 남은 기간이 있으면 그 뒤에 이어 붙이고, 없으면 지금부터 셉니다.
-            LocalDateTime base = user.hasActivePlus(now) ? user.getPlusExpiresAt() : now;
+            LocalDateTime base = order.getPlusStartsAt() != null ? order.getPlusStartsAt() : now;
+            if (user.hasActivePlus(now) && user.getPlusExpiresAt().isAfter(base)) {
+                base = user.getPlusExpiresAt();
+            }
+            order.setPlusStartsAt(base);
             user.setPlusExpiresAt(base.plusDays(order.getPlusDays()));
             user.setGrade(UserGrade.PLUS);
             userRepository.save(user);
@@ -144,7 +149,7 @@ public class PaymentTxHelper {
         if (order == null) {
             return false;
         }
-        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime now = LocalDateTime.now(clock).withNano(0);
         // 결제 확인(verify)이 PAID를 본 직후 환불되고, 취소 알림이 완료 저장보다 먼저 오면 주문은 아직 PENDING입니다.
         // 이때 무시하면 뒤이어 완료가 저장돼 환불받은 결제로 PLUS가 생깁니다. 주문을 취소로 바꿔 두면 완료가 거절됩니다(2026-11-06 보안 점검).
         if (order.getStatus() == PaymentOrderStatus.PENDING) {
@@ -166,16 +171,29 @@ public class PaymentTxHelper {
         });
 
         User user = lockedUser(order);
-        if (user != null && user.getPlusExpiresAt() != null) {
-            LocalDateTime reverted = user.getPlusExpiresAt().minusDays(order.getPlusDays());
-            if (reverted.isAfter(now)) {
-                user.setPlusExpiresAt(reverted);
-            } else {
-                user.setPlusExpiresAt(now);
-                user.setGrade(UserGrade.BASIC);
-            }
-            userRepository.save(user);
+        if (user == null || !user.hasActivePlus(now)) {
+            return true;
         }
+        LocalDateTime start = order.getPlusStartsAt();
+        if (start == null) {
+            log.warn("Refund recorded; entitlement requires review. orderId={}", orderId);
+            return true;
+        }
+        LocalDateTime end = start.plusDays(order.getPlusDays());
+        if (!end.isAfter(now)) {
+            return true;
+        }
+        LocalDateTime remainingStart = start.isAfter(now) ? start : now;
+        long remainingSeconds = Duration.between(remainingStart, end).getSeconds();
+        if (user.getPlusExpiresAt().isAfter(end)) {
+            paymentOrderRepository.advanceQueuedPeriods(user.getId(), end, -remainingSeconds);
+        }
+        LocalDateTime expiry = user.getPlusExpiresAt().minusSeconds(remainingSeconds);
+        user.setPlusExpiresAt(expiry);
+        if (!expiry.isAfter(now)) {
+            user.setGrade(UserGrade.BASIC);
+        }
+        userRepository.save(user);
         return true;
     }
 

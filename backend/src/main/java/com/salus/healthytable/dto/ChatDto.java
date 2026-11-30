@@ -45,7 +45,7 @@ public class ChatDto {
         // 메뉴 번호 고르기·멈춘 질문 합치기로 message를 바꿔 써도 알레르기 같은 안전 조건은 이 원문에서 읽습니다.
         @com.fasterxml.jackson.annotation.JsonIgnore
         private List<String> sentUserTexts;
-        // 처음 보는 요리 찾기 하루 횟수를 셀 요청자 키("user:1", "guest:IP"). 컨트롤러가 채우는 서버 내부용입니다.
+        // 처음 보는 요리 찾기 하루 횟수를 셀 요청자 키("user:1", "guest-client:ID", "guest:IP"). 컨트롤러가 채우는 서버 내부용입니다.
         @com.fasterxml.jackson.annotation.JsonIgnore
         private String quotaSubject;
         // 이번 요청의 진행 ID(X-Request-Id). 컨트롤러가 채우는 서버 내부용입니다.
@@ -81,6 +81,8 @@ public class ChatDto {
         private RecipeCard recipe;
         // 재료 정보 답변일 때 출처(검토된 자료의 문서 제목·링크). 다른 답변에서는 null입니다.
         private IngredientInfo ingredientInfo;
+        private Long cookingFeedbackProposalId;
+        private Boolean cookingFeedbackCanSaveCooked;
 
         public Response(Long sessionId, String reply, boolean workSessionActive, boolean mealSaved) {
             this.sessionId = sessionId;
@@ -93,6 +95,14 @@ public class ChatDto {
             this.reply = reply;
         }
     }
+
+    public enum CookingFeedbackChoice {
+        COOKED, PREFERRED, BOTH, DISCARD
+    }
+
+    public record CookingFeedbackConfirmation(CookingFeedbackChoice choice) {}
+
+    public record CookingFeedbackProposal(Long id, boolean canSaveCooked) {}
 
     /** 재료 정보 답변의 출처입니다. 답변 본문은 이 문서들의 원문 문장을 그대로 옮긴 것입니다. */
     @Data

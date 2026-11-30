@@ -8,7 +8,9 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,6 +52,28 @@ class NewDishSearchQuotaTest {
         when(values.increment(anyString())).thenReturn(4L);
         assertThatThrownBy(() -> NewDishSearchQuota.bind("guest:1.2.3.4", () -> { quota.consumeForCurrentRequest(); return null; }))
                 .satisfies(e -> assertThat(((NewDishSearchQuota.LimitExceededException) e).limit()).isEqualTo(3));
+    }
+
+    @Test
+    void differentGuestClientsCanEachUseTheirThreeSearches() throws Exception {
+        Map<String, Long> usage = new HashMap<>();
+        when(values.increment(anyString())).thenAnswer(call -> usage.merge(call.getArgument(0), 1L, Long::sum));
+        String first = "guest-client:0123456789abcdef0123456789abcdef";
+        String second = "guest-client:fedcba9876543210fedcba9876543210";
+
+        for (String guest : List.of(first, second)) {
+            for (int count = 0; count < 3; count++) {
+                NewDishSearchQuota.bind(guest, () -> {
+                    quota.consumeForCurrentRequest();
+                    return null;
+                });
+            }
+            assertThatThrownBy(() -> NewDishSearchQuota.bind(guest, () -> {
+                quota.consumeForCurrentRequest();
+                return null;
+            })).isInstanceOf(NewDishSearchQuota.LimitExceededException.class);
+        }
+        assertThat(usage).hasSize(2);
     }
 
     // PLUS 회원과 요청자 키가 없는 호출(평가·내부)은 세지 않습니다.

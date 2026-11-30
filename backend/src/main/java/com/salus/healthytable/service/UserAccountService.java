@@ -96,7 +96,7 @@ public class UserAccountService {
         // 잠근 뒤 최근 미완료 주문을 다시 보므로, 컨트롤러의 사전 확인과 이 트랜잭션 사이에 생긴 주문도 막습니다.
         User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "사용자를 찾을 수 없습니다."));
-        if (!paymentOrderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(userId,
+        if (paymentOrderRepository.countMonthlyChargeInProgress(userId) > 0 || !paymentOrderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(userId,
                 com.salus.healthytable.domain.PaymentOrderStatus.PENDING,
                 LocalDateTime.now(clock).minus(PaymentService.PAYMENT_IN_PROGRESS_WINDOW)).isEmpty()) {
             throw new PaymentInProgressException();

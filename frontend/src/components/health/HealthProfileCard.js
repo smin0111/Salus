@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Card, IconButton } from '../common';
+import { Button, IconButton } from '../common';
 import { color, radius, size, spacing, typography } from '../../theme/tokens';
 
 // 섹션 톤별 글자색과 배경색(알레르기는 경고색 등)
@@ -16,31 +16,51 @@ const TONES = {
 /**
  * 건강 프로필 섹션 하나(예: 알레르기)를 보여 주는 카드입니다.
  * editing=true면 항목 삭제 버튼과 새 항목 입력창을 표시합니다.
- * onAdd(value)가 true를 반환하면(추가 성공) 입력창을 비웁니다.
+ * onAdd(candidate)가 true를 반환하면(추가 성공) 입력창을 비웁니다.
  */
-export default function HealthProfileCard({ section, items, editing, onAdd, onRemove }) {
+export default function HealthProfileCard({
+  section, items, editing, disabled, saving, saveDisabled, error, onEdit, onCancel, onSave, onAdd, onRemove,
+}) {
   const [value, setValue] = useState('');
   const tone = TONES[section.tone] || TONES.positive;
 
-  const submit = () => {
-    if (onAdd(value)) setValue('');
+  useEffect(() => {
+    if (!editing) setValue('');
+  }, [editing]);
+
+  const query = value.trim().toLowerCase();
+  const matches = editing && query ? section.suggestions.filter(item =>
+    item.toLowerCase().includes(query) && !items.some(existing => existing.toLowerCase() === item.toLowerCase())
+  ).slice(0, 6) : [];
+
+  const addValue = candidate => {
+    if (saving) return;
+    if (onAdd(candidate)) setValue('');
   };
 
-  return (
-    <Card style={styles.card}>
-      <Text style={styles.title} accessibilityRole="header">{section.title}</Text>
-      <Text style={styles.description}>{section.description}</Text>
+  const submit = () => addValue(value);
 
-      <View style={styles.divider} />
+  return (
+    <View style={styles.section}>
+      <View style={styles.heading}>
+        <Text style={styles.title} accessibilityRole="header" aria-level={3}>{section.title}</Text>
+        {!editing && (
+          <Button variant="secondary" size="sm" label={items.length ? '수정' : '추가'}
+            accessibilityLabel={`${section.title} ${items.length ? '수정' : '추가'}`}
+            onPress={onEdit} disabled={disabled || saving} />
+        )}
+      </View>
+      <Text style={styles.description}>{section.description}</Text>
       <View style={styles.items}>
         {items.length ? items.map(item => (
-          <View key={item} style={[styles.tag, { backgroundColor: tone.background }]}>
-            <Text style={[styles.tagText, { color: tone.foreground }]}>{item}</Text>
+          <View key={item} style={[styles.tag, section.tone === 'critical' && { backgroundColor: tone.background }]}>
+            <Text style={[styles.tagText, section.tone === 'critical' && { color: tone.foreground }]}>{item}</Text>
             {editing ? (
               <IconButton
                 icon="close"
                 label={`${item} 삭제`}
                 onPress={() => onRemove(item)}
+                disabled={saving}
                 iconColor={tone.foreground}
                 style={styles.remove}
               />
@@ -48,8 +68,7 @@ export default function HealthProfileCard({ section, items, editing, onAdd, onRe
           </View>
         )) : (
           <View style={styles.emptyRow}>
-            <Ionicons name="add-circle-outline" size={17} color={color.textSubtle} />
-            <Text style={styles.emptyText}>{editing ? '아래 입력란에서 첫 항목을 추가하세요.' : '아직 등록된 정보가 없어요.'}</Text>
+            <Text style={styles.emptyText}>등록한 항목 없음</Text>
           </View>
         )}
       </View>
@@ -58,6 +77,7 @@ export default function HealthProfileCard({ section, items, editing, onAdd, onRe
         <View style={styles.editor}>
           <TextInput
             value={value}
+            editable={!saving}
             onChangeText={setValue}
             onSubmitEditing={submit}
             returnKeyType="done"
@@ -70,9 +90,11 @@ export default function HealthProfileCard({ section, items, editing, onAdd, onRe
             accessibilityRole="button"
             accessibilityLabel={`${section.title} 항목 추가`}
             onPress={submit}
+            disabled={saving || !value.trim()}
             style={({ pressed, focused }) => [
               styles.add,
-              { backgroundColor: tone.foreground },
+              { backgroundColor: color.brand },
+              (saving || !value.trim()) && styles.disabled,
               pressed && styles.pressed,
               focused && styles.focused,
             ]}
@@ -82,32 +104,49 @@ export default function HealthProfileCard({ section, items, editing, onAdd, onRe
         </View>
       ) : null}
 
-      <View style={styles.helperRow}>
-        <Text style={styles.helper}>{section.helper}</Text>
-      </View>
-    </Card>
+      {editing && (
+        <>
+          {matches.length > 0 && (
+            <View style={styles.suggestions}>
+              {matches.map(item => (
+                <Button key={item} label={item} size="sm" variant="secondary"
+                  accessibilityLabel={`${item} 빠른 추가`} disabled={saving} onPress={() => addValue(item)} />
+              ))}
+            </View>
+          )}
+          <Text style={styles.helper}>{section.helper}</Text>
+          {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
+          <View style={styles.actions}>
+            <Button variant="ghost" size="sm" label="취소" accessibilityLabel={`${section.title} 수정 취소`}
+              onPress={onCancel} disabled={saving} />
+            <Button size="sm" label="저장" accessibilityLabel={`${section.title} 저장`}
+              onPress={() => onSave(value)} loading={saving} disabled={saveDisabled} />
+          </View>
+        </>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { flex: 1, minWidth: 0, padding: spacing.lg, borderWidth: 0, borderTopWidth: 1, borderRadius: 0 },
-  topline: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  number: { ...typography.caption, fontWeight: '900', letterSpacing: 1.2 },
-  icon: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
-  title: { ...typography.h3, color: color.text },
-  description: { ...typography.bodySmall, color: color.textMuted, marginTop: spacing.xs, minHeight: 38 },
-  divider: { height: 1, backgroundColor: color.borderSubtle, marginVertical: spacing.md },
-  items: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, minHeight: 36 },
-  tag: { minHeight: 36, borderRadius: 6, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.sm },
-  tagText: { ...typography.caption },
+  section: { paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: color.borderSubtle },
+  heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  title: { ...typography.h3, color: color.text, flex: 1 },
+  description: { ...typography.body, color: color.textSecondary, marginTop: spacing.xxs },
+  items: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs },
+  tag: { minHeight: 36, maxWidth: '100%', borderRadius: 6, backgroundColor: color.canvasMuted, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.sm },
+  tagText: { ...typography.body, flexShrink: 1, color: color.text },
   remove: { width: 44, height: 44 },
-  emptyRow: { minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  emptyText: { ...typography.bodySmall, color: color.textSubtle },
+  emptyRow: { minHeight: 23, justifyContent: 'center' },
+  emptyText: { ...typography.body, color: color.textSecondary },
   editor: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.md },
-  input: { flex: 1, minHeight: size.touch, borderRadius: radius.md, borderWidth: 1, borderColor: color.border, backgroundColor: color.canvas, paddingHorizontal: spacing.md, color: color.text, ...typography.bodySmall },
+  input: { flex: 1, minWidth: 0, minHeight: size.touch, borderRadius: radius.md, borderWidth: 1, borderColor: color.border, backgroundColor: color.canvas, paddingHorizontal: spacing.md, color: color.text, ...typography.body },
   add: { width: size.touch, height: size.touch, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
-  helperRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginTop: spacing.lg, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: color.borderSubtle },
-  helper: { ...typography.caption, color: color.textMuted, flex: 1 },
+  suggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs },
+  helper: { ...typography.bodySmall, color: color.textSecondary, marginTop: spacing.xs },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
+  error: { ...typography.bodySmall, color: color.error, marginTop: spacing.xs },
+  disabled: { opacity: 0.5 },
   pressed: { opacity: 0.72 },
   focused: Platform.select({ web: { outlineStyle: 'solid', outlineWidth: 3, outlineColor: color.focus, outlineOffset: 2 }, default: {} }),
 });

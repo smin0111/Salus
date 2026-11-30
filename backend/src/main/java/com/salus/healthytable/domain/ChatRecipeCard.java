@@ -59,6 +59,12 @@ public class ChatRecipeCard {
     @Column(name = "sources_json", nullable = false, columnDefinition = "JSON")
     private String sourcesJson;
 
+    @Column(name = "approved_version")
+    private Integer approvedVersion;
+
+    @Column(name = "approved_spice", length = 20)
+    private String approvedSpice;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 }

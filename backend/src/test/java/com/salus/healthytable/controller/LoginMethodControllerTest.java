@@ -61,6 +61,16 @@ class LoginMethodControllerTest {
     private final MockHttpServletRequest http = new MockHttpServletRequest("POST", "/api/users/me/login-methods/kakao");
     private final VerifiedSocialIdentity kakao = new VerifiedSocialIdentity(SocialProvider.KAKAO, "k1", null, false, "카카오");
 
+    @Test
+    void listsEmailLoginOnlyForTheAuthenticatedAccountWithACredential() {
+        when(emailAuthTxHelper.hasPasswordLogin(10L)).thenReturn(true);
+
+        assertThat(controller.list()).extracting(LoginMethodController.LoginMethodView::provider)
+                .containsExactly("EMAIL");
+        when(emailAuthTxHelper.hasPasswordLogin(10L)).thenReturn(false);
+        assertThat(controller.list()).isEmpty();
+    }
+
     @BeforeEach
     void setUp() {
         when(userProvider.requireUserId()).thenReturn(10L);

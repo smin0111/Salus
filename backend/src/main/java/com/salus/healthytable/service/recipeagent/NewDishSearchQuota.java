@@ -20,7 +20,7 @@ import java.util.concurrent.Callable;
  *
  * <p>웹 검색·페이지 확인·조리 순서 요약에 30~60초씩 서버(LLM)를 쓰므로 무료 사용자는 하루 횟수를 정합니다.
  * 이미 찾아 둔 요리(메모리 캐시·DB 근거)를 다시 묻는 것은 세지 않습니다. PLUS 회원은 제한하지 않습니다.
- * 로그인 사용자는 사용자 ID, 게스트는 IP 기준으로 세며(ChatRateLimitService와 같은 키), 날짜는 한국 시간으로 바뀝니다.
+ * 로그인 사용자는 사용자 ID, 게스트는 브라우저·앱 저장소 ID 기준으로 셉니다. ID가 없는 게스트는 접속 IP를 쓰며, 날짜는 한국 시간으로 바뀝니다.
  *
  * <p>안전 기능이 아니라 비용 제한이므로 Redis를 읽지 못하면 막지 않고 허용합니다(경고 로그만 남김).
  */
@@ -30,7 +30,7 @@ class NewDishSearchQuota {
 
     private static final ZoneId QUOTA_ZONE = ZoneId.of("Asia/Seoul");
     private static final String KEY_PREFIX = "salus:new-dish-search:";
-    // 채팅 요청을 처리하는 작업 스레드에 묶어 두는 "누가 물었는지" 키입니다("user:1", "guest:1.2.3.4").
+    // 채팅 요청을 처리하는 작업 스레드에 묶어 두는 "누가 물었는지" 키입니다("user:1", "guest-client:…", "guest:1.2.3.4").
     private static final ThreadLocal<String> CURRENT_SUBJECT = new ThreadLocal<>();
     // 한 질문에서 대안 레시피를 다시 찾는 등 검색을 여러 번 해도 한 번만 셉니다.
     private static final ThreadLocal<Boolean> CONSUMED = new ThreadLocal<>();

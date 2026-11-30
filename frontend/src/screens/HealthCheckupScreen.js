@@ -16,6 +16,7 @@ import {
   createEmptyCheckupForm,
   validateCheckupForm,
 } from '../features/health/checkupModel';
+import { personalPage } from '../theme/personalPage';
 import { color, radius, size, spacing, typography } from '../theme/tokens';
 
 // 화면 보기 전환 탭(분석 결과 / 입력)
@@ -31,7 +32,7 @@ const VIEW_ITEMS = [
  */
 export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMode = false }) {
   const { token } = useAuth();
-  const { isTablet, isDesktop } = useResponsive();
+  const { isTablet } = useResponsive();
   const [view, setView] = useState('analysis');
   const [form, setForm] = useState(createEmptyCheckupForm);
   const [latest, setLatest] = useState(null);
@@ -140,7 +141,6 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
     }
   };
 
-  const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
 
   return (
     <View style={styles.container}>
@@ -151,41 +151,23 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
             <Text style={styles.mobileTitle}>건강검진 분석</Text>
             <Text style={styles.mobileSubtitle}>검진 수치를 식단 기준으로</Text>
           </View>
-          <IconButton icon="flask-outline" label="예시 수치 채우기" onPress={fillDemo} />
         </View>
       ) : null}
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.fill}>
-        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
-          <View style={[styles.hero, isDesktop && styles.heroDesktop]}>
-            <View style={styles.heroCopy}>
-              <Text style={[styles.heroTitle, !isTablet && styles.heroTitleMobile]}>검진 분석</Text>
-              <Text style={styles.heroBody}>수치로 진단하지 않고, 입력한 수치에서 정리한 고려 항목을 레시피의 재료·조리법·추천 우선순위에 연결합니다.</Text>
-              <View style={styles.heroActions}>
-                <Button label={latest ? '새 검진 결과 입력' : '검진 수치 입력'} icon="create-outline" onPress={() => setView('input')} />
-                <Button variant="ghost" label="예시로 체험" icon="flask-outline" onPress={fillDemo} textStyle={styles.heroGhostText} />
-              </View>
+        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={personalPage.content}>
+          <View style={styles.pageIntro}>
+            <View>
+              <Text accessibilityRole="header" aria-level={1} style={personalPage.title}>건강검진 분석</Text>
+              <Text style={personalPage.description}>검진 결과를 입력하고 식사에서 고려할 내용을 확인해요.</Text>
             </View>
-
-            <Card style={styles.statusCard}>
-              <View style={styles.statusTop}>
-                <Text style={styles.statusLabel}>최근 검진</Text>
-                <View style={[styles.statusDot, latest && styles.statusDotActive]} />
+            {latest && !loading && (
+              <View style={styles.checkupMeta}>
+                <Text style={styles.statusLabel}>최근 검진일</Text>
+                <Text style={styles.statusDate}>{latest.checkupDate || '날짜 미입력'}</Text>
               </View>
-              <Text style={styles.statusDate}>{latest?.checkupDate || '연결 전'}</Text>
-              <Text style={styles.statusDescription}>{latest ? (risks.length ? `${risks.length}개 고려 항목이 현재 추천 정책에 연결되어 있습니다.` : '균형 유지 중심의 기본 추천 정책이 연결되어 있습니다.') : '최근 결과를 입력하면 분석 흐름을 시작합니다.'}</Text>
-              <View style={styles.statusRule} />
-              <View style={styles.statusMeta}>
-                <View><Text style={styles.statusMetaValue}>{latest ? '반영 중' : '꺼짐'}</Text><Text style={styles.statusMetaLabel}>추천 반영</Text></View>
-                <View><Text style={styles.statusMetaValue}>{risks.length}</Text><Text style={styles.statusMetaLabel}>고려 항목</Text></View>
-                <View><Text style={styles.statusMetaValue}>{analysis?.recommendationPolicies?.length || 0}</Text><Text style={styles.statusMetaLabel}>추천 정책</Text></View>
-              </View>
-            </Card>
-          </View>
-
-          <View style={styles.viewBar}>
+            )}
             <Tabs items={VIEW_ITEMS} value={view} onChange={setView} style={styles.tabs} />
-            {isTablet ? <Text style={styles.viewHint}>{view === 'analysis' ? '저장된 최신 결과를 기준으로 표시합니다.' : '결과지에 적힌 단위 그대로 입력하세요.'}</Text> : null}
           </View>
 
           {error && !loading ? (
@@ -216,11 +198,11 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
           ) : (
             <View style={styles.formArea}>
               <SectionHeader
-                eyebrow="CHECKUP INPUT"
                 title={latest ? '새 검진 결과 등록' : '첫 검진 결과 등록'}
                 description="빈 항목은 건너뛰어도 됩니다. 검진일과 확인 가능한 주요 수치만 정확히 입력해 주세요."
-                action={isTablet ? <Button variant="secondary" size="sm" label="예시 수치" icon="flask-outline" onPress={fillDemo} /> : null}
               />
+
+              <Button variant="secondary" size="sm" label="예시 수치 채우기" icon="flask-outline" onPress={fillDemo} style={styles.demoButton} />
 
               <Card style={styles.inputNotice}>
                 <Ionicons name="lock-closed-outline" size={19} color={color.brandText} />
@@ -286,30 +268,12 @@ const styles = StyleSheet.create({
   mobileHeaderCopy: { flex: 1, paddingHorizontal: spacing.xs },
   mobileTitle: { ...typography.label, fontSize: 16, color: color.text },
   mobileSubtitle: { ...typography.caption, color: color.textMuted, marginTop: 1 },
-  content: { width: '100%', maxWidth: 1000, alignSelf: 'center', padding: spacing.xl, paddingBottom: spacing.canvas },
-  hero: { backgroundColor: color.canvas, borderRadius: 0, padding: 0, gap: spacing.xl, overflow: 'hidden' },
-  heroDesktop: { flexDirection: 'row', padding: 0, gap: spacing.xxl },
-  heroCopy: { flex: 1, justifyContent: 'center' },
-  eyebrow: { ...typography.caption, color: '#F0A18A', letterSpacing: 1.4, fontWeight: '600' },
-  heroTitle: { ...typography.h1, color: color.onInk, marginTop: spacing.md },
-  heroTitleMobile: { ...typography.h2 },
-  heroBody: { ...typography.body, color: color.textMuted, marginTop: spacing.md, maxWidth: 630 },
-  heroActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xl },
-  heroGhostText: { color: color.brandText },
-  statusCard: { flex: 0.72, backgroundColor: color.surface, borderColor: color.border, shadowOpacity: 0 },
-  statusTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  statusLabel: { ...typography.caption, color: color.textMuted, letterSpacing: 1 },
-  statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.textSubtle },
-  statusDotActive: { backgroundColor: color.success },
-  statusDate: { ...typography.h2, color: color.onInk, marginTop: spacing.lg },
-  statusDescription: { ...typography.bodySmall, color: color.textMuted, marginTop: spacing.xs },
-  statusRule: { height: 1, backgroundColor: color.border, marginVertical: spacing.lg },
-  statusMeta: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
-  statusMetaValue: { ...typography.h3, color: color.onInk },
-  statusMetaLabel: { ...typography.caption, color: color.textMuted, marginTop: 2 },
-  viewBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.lg, marginVertical: spacing.xl },
+  pageIntro: { gap: spacing.md, marginBottom: spacing.lg },
+  checkupMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center' },
+  statusLabel: { ...typography.bodySmall, color: color.textSecondary },
+  statusDate: { ...typography.label, color: color.text },
   tabs: { width: '100%', maxWidth: 430 },
-  viewHint: { ...typography.caption, color: color.textMuted, flex: 1, textAlign: 'right' },
+  demoButton: { alignSelf: 'flex-start' },
   partialNotice: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, backgroundColor: color.safety.partialBg, borderRadius: radius.md, padding: spacing.md, marginBottom: spacing.lg },
   partialText: { ...typography.bodySmall, color: color.info, flex: 1 },
   retry: { ...typography.label, color: color.info, padding: spacing.xs },
@@ -318,18 +282,17 @@ const styles = StyleSheet.create({
   loadingGrid: { gap: spacing.md },
   loadingGridWide: { flexDirection: 'row' },
   loadingCard: { flex: 1 },
-  formArea: { gap: spacing.xl },
-  inputNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, backgroundColor: color.surfaceTint, borderColor: color.brandSoft, shadowOpacity: 0 },
+  formArea: { gap: spacing.md },
+  inputNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, backgroundColor: color.surfaceTint, borderColor: color.border },
   inputNoticeCopy: { flex: 1 },
   inputNoticeTitle: { ...typography.label, color: color.text },
-  inputNoticeText: { ...typography.bodySmall, color: color.textMuted, marginTop: 2 },
+  inputNoticeText: { ...typography.body, color: color.textSecondary, marginTop: 2 },
   formGroups: { gap: spacing.md },
-  formCard: { padding: spacing.xl },
+  formCard: { borderColor: color.border },
   formHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingBottom: spacing.lg, borderBottomWidth: 1, borderBottomColor: color.borderSubtle },
-  formNumber: { ...typography.caption, color: color.accent, letterSpacing: 1.1, paddingTop: 4 },
   formHeaderCopy: { flex: 1 },
   formTitle: { ...typography.h3, color: color.text },
-  formDescription: { ...typography.bodySmall, color: color.textMuted, marginTop: 3 },
+  formDescription: { ...typography.body, color: color.textSecondary, marginTop: 3 },
   fieldGrid: { gap: spacing.md, marginTop: spacing.lg },
   fieldGridWide: { flexDirection: 'row', flexWrap: 'wrap' },
   field: { width: '100%' },
@@ -338,6 +301,6 @@ const styles = StyleSheet.create({
   saveBarWide: { flexDirection: 'row', alignItems: 'center' },
   saveCopy: { flex: 1 },
   saveTitle: { ...typography.h3, color: color.text },
-  saveText: { ...typography.bodySmall, color: color.textMuted, marginTop: 4 },
+  saveText: { ...typography.body, color: color.textSecondary, marginTop: 4 },
   saveActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
 });

@@ -23,6 +23,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -56,8 +58,21 @@ public class LoginMethodController {
     private final Clock clock;
 
     @GetMapping("/login-methods")
-    public List<LoginMethodService.LoginMethod> list() {
-        return loginMethodService.list(authenticatedUserProvider.requireUserId());
+    public List<LoginMethodView> list() {
+        return listForUser(authenticatedUserProvider.requireUserId());
+    }
+
+    public record LoginMethodView(String provider, LocalDateTime linkedAt, LocalDateTime lastLoginAt) {}
+
+    private List<LoginMethodView> listForUser(Long userId) {
+        List<LoginMethodView> methods = new ArrayList<>();
+        if (emailAuthTxHelper.hasPasswordLogin(userId)) {
+            methods.add(new LoginMethodView("EMAIL", null, null));
+        }
+        for (var method : loginMethodService.list(userId)) {
+            methods.add(new LoginMethodView(method.provider().name(), method.linkedAt(), method.lastLoginAt()));
+        }
+        return methods;
     }
 
     /**
@@ -168,7 +183,7 @@ public class LoginMethodController {
             log.info("Add login method failed. provider={}, reason=exception_{}", provider, e.getClass().getSimpleName());
             return error(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "소셜 로그인 인증에 실패했습니다.", path);
         }
-        return ResponseEntity.ok(loginMethodService.list(userId));
+        return ResponseEntity.ok(listForUser(userId));
     }
 
     private SocialProvider parseProvider(String value) {

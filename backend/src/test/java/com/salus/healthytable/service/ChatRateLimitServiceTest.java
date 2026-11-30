@@ -36,6 +36,38 @@ class ChatRateLimitServiceTest {
                 });
     }
 
+    @Test
+    void guestSearchQuotaFollowsTheBrowserButMinuteLimitFollowsTheNetwork() {
+        ChatRateLimitService service = new ChatRateLimitService(true, 1, 60, clock);
+        var first = requestFrom("203.0.113.10");
+        var second = requestFrom("203.0.113.10");
+        var moved = requestFrom("198.51.100.9");
+        String firstId = "0123456789abcdef0123456789abcdef";
+        String secondId = "fedcba9876543210fedcba9876543210";
+        first.addHeader("X-Salus-Guest-Id", firstId);
+        second.addHeader("X-Salus-Guest-Id", secondId);
+        moved.addHeader("X-Salus-Guest-Id", firstId);
+
+        assertThat(service.resolveSearchQuotaSubject(Optional.empty(), first)).isEqualTo("guest-client:" + firstId);
+        assertThat(service.resolveSearchQuotaSubject(Optional.empty(), second)).isEqualTo("guest-client:" + secondId);
+        assertThat(service.resolveSearchQuotaSubject(Optional.empty(), moved)).isEqualTo("guest-client:" + firstId);
+        assertThat(service.resolveSearchQuotaSubject(Optional.of(42L), first)).isEqualTo("user:42");
+
+        service.checkAllowed(Optional.empty(), first);
+        assertThatThrownBy(() -> service.checkAllowed(Optional.empty(), second))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex ->
+                        assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+    }
+
+    @Test
+    void missingAndMalformedGuestIdsUseTheIpFallback() {
+        ChatRateLimitService service = new ChatRateLimitService(true, 1, 60, clock);
+        var request = requestFrom("203.0.113.10");
+        assertThat(service.resolveSearchQuotaSubject(Optional.empty(), request)).isEqualTo("guest:203.0.113.10");
+        request.addHeader("X-Salus-Guest-Id", "user:42");
+        assertThat(service.resolveSearchQuotaSubject(Optional.empty(), request)).isEqualTo("guest:203.0.113.10");
+    }
+
     // 1분이 지나면 게스트 제한이 초기화되어야 합니다.
     @Test
     void guestLimitResetsAfterOneMinuteWindow() {

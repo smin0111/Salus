@@ -116,6 +116,17 @@ public class ChatRateLimitService {
         return "guest:" + resolveClientIp(request);
     }
 
+    /** 일일 검색은 브라우저·앱 저장소별로 셉니다. 분당 보호 한도는 계속 IP를 사용합니다. */
+    public String resolveSearchQuotaSubject(Optional<Long> authenticatedUserId, HttpServletRequest request) {
+        if (authenticatedUserId.isEmpty() && request != null) {
+            String guestId = request.getHeader("X-Salus-Guest-Id");
+            if (guestId != null && guestId.length() == 32 && guestId.matches("[0-9a-f]{32}")) {
+                return "guest-client:" + guestId;
+            }
+        }
+        return resolveClientKey(authenticatedUserId, request);
+    }
+
     /**
      * 게스트 IP를 구합니다. 바로 앞 연결이 믿을 수 있는 프록시일 때만 X-Forwarded-For를 보고, 그 안에서도
      * 오른쪽(프록시가 붙인 쪽)부터 읽어 믿을 수 있는 프록시가 아닌 첫 주소를 씁니다.

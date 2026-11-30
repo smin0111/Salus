@@ -73,6 +73,7 @@ class PaymentServiceTest {
     // 웹훅 시크릿(whsec_ + Base64)과 현재 시각(초). 고정 시각 2026-07-05T15:30:00Z입니다.
     private static final String WEBHOOK_SECRET = "whsec_" + Base64.getEncoder().encodeToString(
             "salus-test-webhook-secret-32byte".getBytes(StandardCharsets.UTF_8));
+    private static final PaymentDto.OrderConfirmation CONFIRMATION = new PaymentDto.OrderConfirmation(true, 9900, 30);
     private static final long NOW_EPOCH = Instant.parse("2026-07-05T15:30:00Z").getEpochSecond();
 
     @BeforeEach
@@ -111,7 +112,7 @@ class PaymentServiceTest {
     // 주문번호(=포트원 paymentId)·금액·기간은 서버가 정하고, 주문은 요청한 회원에 묶입니다. 결제창 설정도 서버가 내려 줍니다.
     @Test
     void createOrderUsesServerAmountAndUnguessableOrderNumber() {
-        PaymentDto.Order order = paymentService.createOrder(1L);
+        PaymentDto.Order order = paymentService.createOrder(1L, CONFIRMATION);
 
         assertThat(order.paymentId()).startsWith("salus_").hasSize("salus_".length() + 32);
         assertThat(order.amount()).isEqualTo(9900);
@@ -124,19 +125,32 @@ class PaymentServiceTest {
                         && saved.getPlusDays() == 30 && saved.getCreatedAt().equals(NOW)));
     }
 
+    @Test
+    void orderRequiresExplicitConfirmationOfTheCurrentPriceAndPeriod() {
+        assertThatThrownBy(() -> paymentService.createOrder(1L, new PaymentDto.OrderConfirmation(false, 9900, 30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        for (var outdated : List.of(new PaymentDto.OrderConfirmation(true, 8900, 30),
+                new PaymentDto.OrderConfirmation(true, 9900, 60))) {
+            assertThatThrownBy(() -> paymentService.createOrder(1L, outdated))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        }
+        verifyNoInteractions(orderRepository);
+    }
+
     // 이미 PLUS 이용 중이면 주문을 만들지 않습니다. 결제를 받지 않는 서버(베타)는 주문 자체를 막습니다.
     @Test
     void createOrderIsRejectedWhilePlusIsActiveOrPaymentDisabled() {
         user.setGrade(UserGrade.PLUS);
         user.setPlusExpiresAt(NOW.plusDays(3));
-        assertThatThrownBy(() -> paymentService.createOrder(1L))
+        assertThatThrownBy(() -> paymentService.createOrder(1L, CONFIRMATION))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
                     assertThat(e.getReason()).contains("2026-07-09까지");
                 });
 
         ReflectionTestUtils.setField(paymentService, "paymentEnabled", false);
-        assertThatThrownBy(() -> paymentService.createOrder(1L))
+        assertThatThrownBy(() -> paymentService.createOrder(1L, CONFIRMATION))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
         verify(orderRepository, never()).save(any());
@@ -149,7 +163,7 @@ class PaymentServiceTest {
             Object original = ReflectionTestUtils.getField(paymentService, field);
             ReflectionTestUtils.setField(paymentService, field, "");
             assertThat(paymentService.productInfo().paymentEnabled()).isFalse();
-            assertThatThrownBy(() -> paymentService.createOrder(1L))
+            assertThatThrownBy(() -> paymentService.createOrder(1L, CONFIRMATION))
                     .isInstanceOfSatisfying(ResponseStatusException.class,
                             e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
             assertThatThrownBy(() -> paymentService.verify("salus_order1", 1L))
@@ -172,6 +186,7 @@ class PaymentServiceTest {
         assertThat(order.getStatus()).isEqualTo(PaymentOrderStatus.PAID);
         assertThat(order.getImpUid()).isEqualTo("tx_123");
         assertThat(order.getPaidAt()).isEqualTo(NOW);
+        assertThat(order.getPlusStartsAt()).isEqualTo(NOW);
         assertThat(user.getGrade()).isEqualTo(UserGrade.PLUS);
         assertThat(user.getPlusExpiresAt()).isEqualTo(NOW.plusDays(30));
         assertThat(status.plusActive()).isTrue();
@@ -269,7 +284,7 @@ class PaymentServiceTest {
     void reconcileCompletesPaidOrderWhoseVerificationWasMissed() {
         PaymentOrder paid = pendingOrder(user);
         PaymentOrder notPaid = order("salus_order2", user, 11L);
-        when(orderRepository.findTop5ByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+        when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
                 1L, PaymentOrderStatus.PENDING, NOW.minusDays(2))).thenReturn(List.of(paid, notPaid));
         expectPayment("salus_order1", paid("salus_order1", 9900).replace("tx_123", "tx_77"));
         server.expect(requestTo("https://api.portone.io/payments/salus_order2?storeId=store-test"))
@@ -281,6 +296,41 @@ class PaymentServiceTest {
         assertThat(paid.getImpUid()).isEqualTo("tx_77");
         assertThat(notPaid.getStatus()).isEqualTo(PaymentOrderStatus.PENDING);
         assertThat(status.plusActive()).isTrue();
+        assertThat(status.paymentConfirmationPending()).isFalse();
+        server.verify();
+    }
+
+    @Test
+    void providerOutageKeepsCheckoutBlockedAfterReloadAndAtOrderCreation() {
+        PaymentOrder order = pendingOrder(user);
+        when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+                1L, PaymentOrderStatus.PENDING, NOW.minusDays(2))).thenReturn(List.of(order));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            server.expect(requestTo("https://api.portone.io/payments/salus_order1?storeId=store-test"))
+                    .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
+        }
+
+        assertThat(paymentService.reconcile(1L).paymentConfirmationPending()).isTrue();
+        assertThatThrownBy(() -> paymentService.createOrder(1L, CONFIRMATION))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        verify(orderRepository, never()).save(any());
+        server.verify();
+    }
+
+    @Test
+    void providerPendingBlocksCreationButDefinitiveFailureAllowsAConfirmedRetry() {
+        PaymentOrder order = pendingOrder(user);
+        when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+                1L, PaymentOrderStatus.PENDING, NOW.minusDays(2))).thenReturn(List.of(order));
+        expectPayment("salus_order1", "{\"status\":\"PENDING\"}");
+        expectPayment("salus_order1", "{\"status\":\"FAILED\"}");
+
+        assertThatThrownBy(() -> paymentService.createOrder(1L, CONFIRMATION))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(paymentService.createOrder(1L, CONFIRMATION).paymentId()).startsWith("salus_");
+        verify(orderRepository).save(any());
         server.verify();
     }
 
@@ -289,7 +339,7 @@ class PaymentServiceTest {
     @Test
     void paymentInProgressBlocksOnlyRecentUnfinishedOrders() {
         PaymentOrder notPaid = order("salus_order2", user, 11L);
-        when(orderRepository.findTop5ByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+        when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
                 1L, PaymentOrderStatus.PENDING, NOW.minusDays(2))).thenReturn(List.of(notPaid));
         when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
                 1L, PaymentOrderStatus.PENDING, NOW.minusMinutes(30))).thenReturn(List.of(notPaid));
@@ -299,7 +349,7 @@ class PaymentServiceTest {
         assertThat(paymentService.hasPaymentInProgress(1L)).isTrue();
         server.verify();
 
-        when(orderRepository.findTop5ByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+        when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
                 1L, PaymentOrderStatus.PENDING, NOW.minusDays(2))).thenReturn(List.of());
         when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
                 1L, PaymentOrderStatus.PENDING, NOW.minusMinutes(30))).thenReturn(List.of());
@@ -380,6 +430,7 @@ class PaymentServiceTest {
     @Test
     void cancelledPaymentRevertsPlusPeriod() {
         PaymentOrder order = paidOrder();
+        order.setPlusStartsAt(NOW.minusDays(1));
         Payment ledger = Payment.builder().impUid("tx_123").status("paid").build();
         when(paymentRepository.findByImpUid("tx_123")).thenReturn(Optional.of(ledger));
         user.setGrade(UserGrade.PLUS);
@@ -398,12 +449,47 @@ class PaymentServiceTest {
         // 앞 기간이 남아 있던 경우(30일 + 이전 10일)에는 10일만 남깁니다.
         order.setStatus(PaymentOrderStatus.PAID);
         user.setGrade(UserGrade.PLUS);
+        order.setPlusStartsAt(NOW.plusDays(10));
         user.setPlusExpiresAt(NOW.plusDays(40));
         server.reset();
         expectCancelledPayment();
         sendWebhook(webhookBody("Transaction.Cancelled", "salus_order1"));
         assertThat(user.getGrade()).isEqualTo(UserGrade.PLUS);
         assertThat(user.getPlusExpiresAt()).isEqualTo(NOW.plusDays(10));
+    }
+
+    @Test
+    void repeatedRefundOfExpiredOrderPreservesNewPass() {
+        PaymentOrder expired = paidOrder();
+        expired.setPlusStartsAt(NOW.minusDays(75));
+        user.setGrade(UserGrade.PLUS);
+        user.setPlusExpiresAt(NOW.plusDays(15));
+
+        assertThat(paymentTxHelper.cancelOrder(expired.getId(), "tx_123")).isTrue();
+        assertThat(paymentTxHelper.cancelOrder(expired.getId(), "tx_123")).isFalse();
+        assertThat(user.getPlusExpiresAt()).isEqualTo(NOW.plusDays(15));
+        assertThat(user.getGrade()).isEqualTo(UserGrade.PLUS);
+    }
+
+    @Test
+    void ambiguousLegacyRefundPreservesCurrentPass() {
+        PaymentOrder legacy = paidOrder();
+        user.setGrade(UserGrade.PLUS);
+        user.setPlusExpiresAt(NOW.plusDays(15));
+        assertThat(paymentTxHelper.cancelOrder(legacy.getId(), "tx_123")).isTrue();
+        assertThat(legacy.getStatus()).isEqualTo(PaymentOrderStatus.CANCELLED);
+        assertThat(user.getPlusExpiresAt()).isEqualTo(NOW.plusDays(15));
+    }
+
+    @Test
+    void refundOfActivePassPreservesQueuedPassDuration() {
+        PaymentOrder active = paidOrder();
+        active.setPlusStartsAt(NOW.minusDays(20));
+        user.setGrade(UserGrade.PLUS);
+        user.setPlusExpiresAt(NOW.plusDays(40));
+        assertThat(paymentTxHelper.cancelOrder(active.getId(), "tx_123")).isTrue();
+        verify(orderRepository).advanceQueuedPeriods(1L, NOW.plusDays(10), -864000L);
+        assertThat(user.getPlusExpiresAt()).isEqualTo(NOW.plusDays(30));
     }
 
     // 끝내지 않은 주문이 하루 10건이면 새 주문을 만들지 않습니다(주문 테이블 부풀리기 방지).

@@ -3,6 +3,7 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.config.CoopHeaderFilter;
 import com.salus.healthytable.config.SecurityConfig;
 import com.salus.healthytable.domain.HealthProfile;
+import com.salus.healthytable.domain.User;
 import com.salus.healthytable.exception.GlobalExceptionHandler;
 import com.salus.healthytable.repository.HealthProfileRepository;
 import com.salus.healthytable.repository.UserRepository;
@@ -33,6 +34,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -103,9 +105,20 @@ class HealthProfileSecurityTest {
         verifyNoInteractions(healthProfileRepository);
     }
 
+    @Test
+    void guestCannotUpdateHealthProfileSection() throws Exception {
+        mockMvc.perform(patch("/api/users/me/health-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"section\":\"allergies\",\"previousItems\":[],\"items\":[\"수박\"]}"))
+                .andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(healthProfileRepository);
+    }
+
     // 로그인 사용자는 정리된 값으로 건강 프로필을 저장할 수 있어야 합니다.
     @Test
     void authenticatedUserCanSaveCleanedHealthProfile() throws Exception {
+        when(userRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(new User()));
         when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.empty());
         when(healthProfileRepository.save(any(HealthProfile.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -138,6 +151,7 @@ class HealthProfileSecurityTest {
     // 항목이 너무 길면 로그인 사용자에게도 400 JSON 오류를 반환해야 합니다.
     @Test
     void authenticatedUserGetsJsonErrorWhenProfileItemIsTooLong() throws Exception {
+        when(userRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(new User()));
         mockMvc.perform(put("/api/users/me/health-profile")
                         .with(authentication(userAuthentication()))
                         .contentType(MediaType.APPLICATION_JSON)

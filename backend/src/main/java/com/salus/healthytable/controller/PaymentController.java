@@ -40,8 +40,8 @@ public class PaymentController {
 
     /** 결제 전에 서버가 주문을 만듭니다. 앱은 돌려받은 주문번호·금액·상품명으로 결제창을 엽니다. */
     @PostMapping("/orders")
-    public PaymentDto.Order createOrder() {
-        return paymentService.createOrder(authenticatedUserProvider.requireUserId());
+    public PaymentDto.Order createOrder(@RequestBody PaymentDto.OrderConfirmation confirmation) {
+        return paymentService.createOrder(authenticatedUserProvider.requireUserId(), confirmation);
     }
 
     /**

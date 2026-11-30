@@ -2,5 +2,7 @@ import apiClient, { authHeaders } from './client';
 
 // 건강 프로필(알레르기, 질환, 식단 제한, 복용 약, 목표) 조회
 export const getHealthProfile = token => apiClient.get('/users/me/health-profile', { headers: authHeaders(token) });
-// 건강 프로필 저장(전체 덮어쓰기)
-export const updateHealthProfile = (profile, token) => apiClient.put('/users/me/health-profile', profile, { headers: authHeaders(token) });
+
+// 현재 편집하는 항목만 저장. 같은 항목을 다른 곳에서 바꿨으면 서버가 409로 응답합니다.
+export const updateHealthProfileSection = (section, previousItems, items, token) =>
+    apiClient.patch('/users/me/health-profile', { section, previousItems, items }, { headers: authHeaders(token) });

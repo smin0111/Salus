@@ -328,7 +328,7 @@ class ChatControllerTest {
 
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
         when(chatSessionRepository.findByIdAndUserId(7L, 1L)).thenReturn(Optional.of(session));
-        when(chatMessageRepository.findBySessionOrderByCreatedAtAsc(session))
+        when(chatMessageRepository.findBySessionOrderByCreatedAtAscIdAsc(session))
                 .thenReturn(List.of(userMessage, modelMessage));
 
         List<ChatHistoryMessageDTO> response = controller.getMessages(7L);
@@ -429,13 +429,19 @@ class ChatControllerTest {
 
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
         when(chatSessionRepository.findByIdAndUserId(7L, 1L)).thenReturn(Optional.of(session));
-        when(chatMessageRepository.findBySessionOrderByCreatedAtAsc(session))
+        when(chatMessageRepository.findBySessionOrderByCreatedAtAscIdAsc(session))
                 .thenReturn(List.of(userMessage, oldReply, cardReply));
         when(chatRecipeCardService.findCardsByMessageIds(List.of(101L, 102L))).thenReturn(java.util.Map.of(102L, card));
+        when(chatService.pendingCookingFeedback(1L, 7L)).thenReturn(java.util.Map.of(
+                101L, new ChatDto.CookingFeedbackProposal(100L, false)));
 
         List<ChatHistoryMessageDTO> response = controller.getMessages(7L);
 
         assertThat(response).extracting(ChatHistoryMessageDTO::recipe).containsExactly(null, null, card);
+        assertThat(response).extracting(ChatHistoryMessageDTO::cookingFeedbackProposalId)
+                .containsExactly(null, 100L, null);
+        assertThat(response).extracting(ChatHistoryMessageDTO::cookingFeedbackCanSaveCooked)
+                .containsExactly(null, false, null);
         assertThat(response.get(2).recipe().getCardId()).isEqualTo("11111111-1111-1111-1111-111111111111");
         // 사용자 메시지 ID로는 카드를 찾지 않습니다.
         verify(chatRecipeCardService).findCardsByMessageIds(List.of(101L, 102L));

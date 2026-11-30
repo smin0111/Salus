@@ -1,11 +1,16 @@
 package com.salus.healthytable.controller;
 
 import com.salus.healthytable.domain.HealthProfile;
+import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.HealthProfileDto;
 import com.salus.healthytable.repository.HealthProfileRepository;
+import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -27,10 +32,49 @@ class HealthProfileControllerTest {
     private final AuthenticatedUserProvider authenticatedUserProvider = mock(AuthenticatedUserProvider.class);
     private final HealthProfileRepository healthProfileRepository = mock(HealthProfileRepository.class);
     private final ConsentService consentService = mock(ConsentService.class);
+    private final UserRepository userRepository = mock(UserRepository.class);
     private final HealthProfileController controller = new HealthProfileController(
             authenticatedUserProvider,
             consentService,
-            healthProfileRepository);
+            healthProfileRepository,
+            userRepository);
+
+    @BeforeEach
+    void allowUserLock() {
+        when(userRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(new User()));
+    }
+
+    @Test
+    void updatesOnlyEditedSectionAndKeepsCurrentAllergies() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        var profile = new HealthProfile();
+        profile.setAllergies(List.of("우유", "땅콩"));
+        profile.setMedications(List.of("등록한 약"));
+        when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.of(profile));
+        when(healthProfileRepository.save(profile)).thenReturn(profile);
+
+        var updated = controller.updateMyHealthProfileSection(
+                new HealthProfileController.SectionUpdate("medications", List.of("등록한 약"), List.of("수정한 약")));
+
+        assertThat(updated.getAllergies()).containsExactly("우유", "땅콩");
+        assertThat(updated.getMedications()).containsExactly("수정한 약");
+        verify(consentService).requireConsent(1L);
+    }
+
+    @Test
+    void rejectsStaleAllergyEditWithoutRevertingNewAllergy() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        var profile = new HealthProfile();
+        profile.setAllergies(List.of("우유", "땅콩"));
+        when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.of(profile));
+
+        assertThatThrownBy(() -> controller.updateMyHealthProfileSection(
+                new HealthProfileController.SectionUpdate("allergies", List.of("우유"), List.of("우유", "새우"))))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(profile.getAllergies()).containsExactly("우유", "땅콩");
+        verify(healthProfileRepository, never()).save(any(HealthProfile.class));
+    }
 
     // 저장된 프로필이 없으면 모든 항목이 빈 목록인 응답을 반환해야 합니다.
     @Test

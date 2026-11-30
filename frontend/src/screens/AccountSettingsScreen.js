@@ -4,6 +4,8 @@ import { Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
 import config from '../config';
 import { colors } from '../theme/colors';
+import { personalPage } from '../theme/personalPage';
+import { spacing, typography } from '../theme/tokens';
 import { getThemePreference, isThemeSelectable, setThemePreference, subscribeThemePreference } from '../theme/webTheme';
 import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
@@ -35,9 +37,10 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
     const { user, token, logout, getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation,
         acquireDeletionCredential } = useAuth();
     const [loginMethods, setLoginMethods] = useState([]);
+    const [loginMethodsStatus, setLoginMethodsStatus] = useState('loading');
     const [linkingProvider, setLinkingProvider] = useState(null);
     const [summary, setSummary] = useState(null);
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(Boolean(token));
     const [deleting, setDeleting] = useState(false);
     // 탈퇴 본인 확인: 서버가 알려 준 확인 수단(EMAIL=비밀번호, 소셜 제공자)과 비밀번호 입력 칸 상태
     const [deletionMethods, setDeletionMethods] = useState(null);
@@ -66,13 +69,14 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
         }
     };
 
-    // 되돌릴 수 없는 작업이므로 확인 창을 먼저 띄웁니다.
     const loadLoginMethods = async () => {
+        setLoginMethodsStatus('loading');
         try {
             setLoginMethods(await getLoginMethods());
+            setLoginMethodsStatus('ready');
         } catch (error) {
             if (!isAuthError(error)) {
-                console.error('Failed to load login methods:', error);
+                setLoginMethodsStatus('error');
             }
         }
     };
@@ -216,93 +220,47 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                 </View>
             </View>}
 
-            <ScrollView style={styles.content} contentContainerStyle={styles.contentContainer}>
-                <Text accessibilityRole="header" style={styles.pageTitle}>계정과 개인정보</Text>
-                {/* 닉네임: 커뮤니티 활동에 보이는 이름(소셜 실명은 공개하지 않음) */}
-                <View style={styles.nicknameRow}>
-                    <View style={{ flex: 1 }}>
-                        <Text style={styles.membershipLabel}>닉네임</Text>
-                        <Text style={styles.nicknameValue}>{user?.nickname || '아직 정하지 않았어요'}</Text>
+            <ScrollView style={styles.content} contentContainerStyle={[personalPage.content, styles.contentContainer]}>
+                <View>
+                    <Text accessibilityRole="header" aria-level={1} style={personalPage.title}>계정과 개인정보</Text>
+                    <Text style={personalPage.description}>로그인 수단, 멤버십, 저장된 데이터를 관리해요.</Text>
+                </View>
+
+                <View style={[personalPage.section, styles.nicknameRow]}>
+                    <View style={styles.rowCopy}>
+                        <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>프로필</Text>
+                        <Text style={styles.nicknameValue}>{user?.nickname || '닉네임을 아직 정하지 않았어요'}</Text>
                     </View>
                     <TouchableOpacity
-                        style={styles.nicknameButton}
+                        style={styles.outlineButton}
                         onPress={() => onNavigate('nickname')}
                         accessibilityRole="button"
                         accessibilityLabel={user?.nickname ? '닉네임 바꾸기' : '닉네임 정하기'}
                     >
-                        <Text style={styles.nicknameButtonText}>{user?.nickname ? '바꾸기' : '정하기'}</Text>
+                        <Text style={styles.outlineButtonText}>{user?.nickname ? '닉네임 바꾸기' : '닉네임 정하기'}</Text>
                     </TouchableOpacity>
                 </View>
 
-                {/* 나의 멤버십 섹션 */}
-                <View style={styles.membershipCard}>
-                    <View style={styles.membershipHeader}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={styles.membershipLabel}>나의 멤버십 등급</Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, flexWrap: 'wrap', gap: 6 }}>
-                                <Text style={styles.membershipGrade}>
-                                    {user?.grade === 'PLUS' ? 'SALUS PLUS 프리미엄' : 'SALUS BASIC 일반'}
-                                </Text>
-                                <View style={[
-                                    styles.gradeBadge, 
-                                    { backgroundColor: user?.grade === 'PLUS' ? colors.primary : colors.disabled }
-                                ]}>
-                                    <Text style={[
-                                        styles.gradeBadgeText, 
-                                        { color: user?.grade === 'PLUS' ? colors.onPrimary : colors.textSecondary }
-                                    ]}>
-                                        {user?.grade === 'PLUS' ? 'PLUS' : 'BASIC'}
-                                    </Text>
-                                </View>
-                            </View>
-                        </View>
-                        <Ionicons 
-                            name={user?.grade === 'PLUS' ? "sparkles" : "shield-outline"} 
-                            size={28} 
-                            color={user?.grade === 'PLUS' ? colors.primary : colors.textTertiary}
-                        />
-                    </View>
-
-                    {user?.grade !== 'PLUS' ? (
-                        <View style={styles.upgradeSection}>
-                            <Text style={styles.upgradeDesc}>
-                                PLUS 이용권으로 처음 보는 요리 찾기를 하루 횟수 제한 없이 이용할 수 있어요. 자동으로 다시 결제되지 않아요.
-                            </Text>
-                            <TouchableOpacity 
-                                style={styles.upgradeButton} 
-                                onPress={() => onNavigate('upgrade')}
-                            >
-                                <Ionicons name="chatbubble-outline" size={16} color={colors.onPrimary} style={{ marginRight: 6 }} />
-                                <Text style={styles.upgradeButtonText}>PLUS 이용권 보기</Text>
-                            </TouchableOpacity>
-                        </View>
-                    ) : (
-                        <View style={styles.upgradeSection}>
-                            <View style={styles.activePremiumRow}>
-                                <Ionicons name="checkmark-circle-outline" size={18} color={colors.primary} />
-                                <Text style={styles.activePremiumText}>
-                                    PLUS 이용 중이에요{user?.plusExpiresAt ? ` (${String(user.plusExpiresAt).slice(0, 10)}까지)` : ''}. 처음 보는 요리 찾기를 제한 없이 이용할 수 있어요.
-                                </Text>
-                            </View>
+                <View style={[personalPage.section, styles.section]}>
+                    <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>로그인 수단</Text>
+                    {loginMethodsStatus === 'ready' && loginMethods.some(method => method.provider === 'EMAIL') && (
+                        <View style={styles.loginMethodRow}>
+                            <Text style={styles.loginMethodName}>이메일</Text>
+                            <Text style={styles.loginMethodLinked}>연결됨</Text>
                         </View>
                     )}
-                </View>
-
-                <View style={styles.noticeBand}>
-                    <View style={styles.noticeIcon}>
-                        <Ionicons name="shield-checkmark-outline" size={22} color={colors.onPrimary} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                        <Text style={styles.noticeTitle}>건강 데이터는 민감정보입니다</Text>
-                        <Text style={styles.noticeText}>
-                            Salus는 입력한 건강정보와 검진 수치를 식단 추천 참고 정보로 사용합니다. 의료 진단이나 치료를 대체하지 않습니다.
-                        </Text>
-                    </View>
-                </View>
-
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>로그인 수단</Text>
-                    {AVAILABLE_PROVIDERS.map((provider) => {
+                    {loginMethodsStatus === 'loading' && (
+                        <Text accessibilityLiveRegion="polite" style={styles.paragraph}>로그인 수단을 불러오는 중이에요.</Text>
+                    )}
+                    {loginMethodsStatus === 'error' && (
+                        <View>
+                            <Text accessibilityLiveRegion="polite" style={styles.paragraph}>로그인 수단을 불러오지 못했어요.</Text>
+                            <TouchableOpacity accessibilityRole="button" onPress={loadLoginMethods} style={styles.outlineButton}>
+                                <Text style={styles.outlineButtonText}>로그인 수단 다시 불러오기</Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
+                    {loginMethodsStatus === 'ready' && AVAILABLE_PROVIDERS.map((provider) => {
                         const linked = loginMethods.some((method) => method.provider === provider);
                         return (
                             <View key={provider} style={styles.loginMethodRow}>
@@ -311,13 +269,13 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                                     <Text style={styles.loginMethodLinked}>연결됨</Text>
                                 ) : (
                                     <TouchableOpacity
-                                        style={[styles.loginMethodButton, linkingProvider && styles.disabledButton]}
+                                        style={[styles.outlineButton, linkingProvider && styles.disabledButton]}
                                         onPress={() => connectLoginMethod(provider)}
                                         disabled={Boolean(linkingProvider)}
                                         accessibilityRole="button"
                                         accessibilityLabel={`${PROVIDER_NAMES[provider]} 로그인 연결`}
                                     >
-                                        <Text style={styles.loginMethodButtonText}>
+                                        <Text style={styles.outlineButtonText}>
                                             {linkingProvider === provider ? '연결 중...' : '연결하기'}
                                         </Text>
                                     </TouchableOpacity>
@@ -330,17 +288,46 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                     </Text>
                 </View>
 
+                <View style={[personalPage.section, styles.section]}>
+                    <View style={styles.membershipRow}>
+                        <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>멤버십</Text>
+                        <Text style={styles.membershipGrade}>{user?.grade === 'PLUS' ? 'SALUS PLUS' : 'SALUS BASIC'}</Text>
+                    </View>
+                    {user?.grade === 'PLUS' ? (
+                        <Text style={styles.paragraph}>
+                            처음 보는 요리를 횟수 제한 없이 찾을 수 있어요.
+                            {user?.plusExpiresAt ? ` 이용 기간은 ${String(user.plusExpiresAt).slice(0, 10)}까지예요.` : ''}
+                        </Text>
+                    ) : (
+                        <>
+                            <Text style={styles.paragraph}>
+                                PLUS를 이용하면 처음 보는 요리를 하루 횟수 제한 없이 찾을 수 있어요.
+                            </Text>
+                            <TouchableOpacity
+                                style={[styles.outlineButton, styles.upgradeButton]}
+                                onPress={() => onNavigate('upgrade')}
+                                accessibilityRole="button"
+                            >
+                                <Text style={styles.outlineButtonText}>PLUS 이용권 보기</Text>
+                            </TouchableOpacity>
+                        </>
+                    )}
+                    {user?.grade === 'PLUS' && <TouchableOpacity accessibilityRole="button" style={styles.outlineButton} onPress={() => onNavigate('upgrade')}>
+                        <Text style={styles.outlineButtonText}>이용권·구독 관리</Text>
+                    </TouchableOpacity>}
+                </View>
+
                 {isThemeSelectable() && <ThemeSelector />}
 
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>저장된 내 데이터</Text>
+                <View style={[personalPage.section, styles.section]}>
+                    <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>저장된 내 데이터</Text>
                     {loading ? (
                         <View style={styles.loadingRow}>
                             <ActivityIndicator color={colors.primary} />
                             <Text style={styles.loadingText}>데이터 요약을 불러오는 중...</Text>
                         </View>
-                    ) : (
-                        <View style={styles.summaryGrid}>
+                    ) : summary ? (
+                        <View style={styles.summaryList}>
                             {SUMMARY_LABELS.filter(([key, , hideWhenZero]) => !hideWhenZero || (summary?.[key] ?? 0) > 0).map(([key, label]) => (
                                 <View key={key} style={styles.summaryItem}>
                                     <Text style={styles.summaryLabel}>{label}</Text>
@@ -348,16 +335,20 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                                 </View>
                             ))}
                         </View>
+                    ) : (
+                        <View>
+                            <Text style={styles.paragraph}>저장된 데이터 요약을 불러오지 못했어요.</Text>
+                            <TouchableOpacity accessibilityRole="button" onPress={fetchSummary} style={styles.outlineButton}>
+                                <Text style={styles.outlineButtonText}>데이터 요약 다시 불러오기</Text>
+                            </TouchableOpacity>
+                        </View>
                     )}
                 </View>
 
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>개인정보와 이용 안내</Text>
-                    <PolicyRow icon="trash-outline" text="아래 계정 삭제로 계정과 개인 데이터를 지울 수 있습니다." />
-                    <PolicyRow icon="medkit-outline" text="건강검진 기반 추천은 참고용이며 의료 전문가의 판단을 대체하지 않습니다." />
+                <View style={[personalPage.section, styles.section]}>
+                    <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>개인정보와 이용 안내</Text>
                     <Text style={styles.paragraph}>
-                        SALUS는 건강한 식단 선택을 돕는 정보 서비스입니다. 질병의 진단, 치료, 예방을 목적으로 하지 않으며,
-                        건강 상태에 대한 의학적 판단은 의사 등 전문가와 상담해 주세요.
+                        건강정보와 검진 수치는 맞춤 식단 추천에 쓰이는 민감정보예요. 추천은 참고용이며 의료 진단이나 치료를 대체하지 않아요.
                     </Text>
                     <TouchableOpacity
                         style={styles.policyLink}
@@ -370,61 +361,65 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                     </TouchableOpacity>
                 </View>
 
-                <TouchableOpacity
-                    style={[styles.deleteButton, deleting && styles.disabledButton]}
-                    onPress={confirmDeleteAccount}
-                    disabled={deleting}
-                    accessibilityRole="button"
-                >
-                    <Ionicons name="person-remove-outline" size={18} color={colors.error} />
-                    <Text style={styles.deleteButtonText}>{deleting ? '삭제 중...' : '계정 및 개인 데이터 삭제'}</Text>
-                </TouchableOpacity>
-                {deletionMethods && (
-                    <View style={styles.deletionReauth}>
-                        <Text style={styles.paragraph}>보안을 위해 비밀번호를 다시 입력하면 바로 삭제돼요.</Text>
-                        <TextInput
-                            style={styles.deletionPasswordInput}
-                            value={deletionPassword}
-                            onChangeText={setDeletionPassword}
-                            placeholder="비밀번호"
-                            placeholderTextColor={colors.textTertiary}
-                            secureTextEntry
-                            autoCapitalize="none"
-                            autoComplete="current-password"
-                            textContentType="password"
-                            onSubmitEditing={submitDeletionPassword}
-                            accessibilityLabel="탈퇴 확인 비밀번호"
-                        />
-                        <View style={styles.deletionReauthActions}>
-                            <TouchableOpacity
-                                style={[styles.deleteButton, styles.deletionReauthButton, deleting && styles.disabledButton]}
-                                onPress={submitDeletionPassword}
-                                disabled={deleting}
-                                accessibilityRole="button"
-                            >
-                                <Text style={styles.deleteButtonText}>확인하고 삭제</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                style={styles.deletionCancelButton}
-                                onPress={() => { setDeletionMethods(null); setDeletionPassword(''); }}
-                                accessibilityRole="button"
-                            >
-                                <Text style={styles.deletionCancelText}>취소</Text>
-                            </TouchableOpacity>
+                <View style={[personalPage.section, styles.section]}>
+                    <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>회원탈퇴</Text>
+                    <Text style={styles.paragraph}>계정과 개인 데이터를 삭제하면 되돌릴 수 없어요.</Text>
+                    <TouchableOpacity
+                        style={[styles.deleteButton, deleting && styles.disabledButton]}
+                        onPress={confirmDeleteAccount}
+                        disabled={deleting}
+                        accessibilityRole="button"
+                    >
+                        <Ionicons name="person-remove-outline" size={18} color={colors.error} />
+                        <Text style={styles.deleteButtonText}>{deleting ? '삭제 중...' : '계정 및 개인 데이터 삭제'}</Text>
+                    </TouchableOpacity>
+                    {deletionMethods && (
+                        <View style={styles.deletionReauth}>
+                            <Text style={styles.paragraph}>보안을 위해 비밀번호를 다시 입력하면 바로 삭제돼요.</Text>
+                            <TextInput
+                                style={styles.deletionPasswordInput}
+                                value={deletionPassword}
+                                onChangeText={setDeletionPassword}
+                                placeholder="비밀번호"
+                                placeholderTextColor={colors.textTertiary}
+                                secureTextEntry
+                                autoCapitalize="none"
+                                autoComplete="current-password"
+                                textContentType="password"
+                                onSubmitEditing={submitDeletionPassword}
+                                accessibilityLabel="탈퇴 확인 비밀번호"
+                            />
+                            <View style={styles.deletionReauthActions}>
+                                <TouchableOpacity
+                                    style={[styles.deleteButton, styles.deletionReauthButton, deleting && styles.disabledButton]}
+                                    onPress={submitDeletionPassword}
+                                    disabled={deleting}
+                                    accessibilityRole="button"
+                                >
+                                    <Text style={styles.deleteButtonText}>확인하고 삭제</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    style={styles.deletionCancelButton}
+                                    onPress={() => { setDeletionMethods(null); setDeletionPassword(''); }}
+                                    accessibilityRole="button"
+                                >
+                                    <Text style={styles.deletionCancelText}>취소</Text>
+                                </TouchableOpacity>
+                            </View>
+                            {deletionMethods.filter((method) => PROVIDER_NAMES[method]).map((provider) => (
+                                <TouchableOpacity
+                                    key={provider}
+                                    style={styles.policyLink}
+                                    onPress={() => deleteWithSocialProof(provider)}
+                                    disabled={deleting}
+                                    accessibilityRole="button"
+                                >
+                                    <Text style={styles.policyLinkText}>{PROVIDER_NAMES[provider]}로 대신 확인</Text>
+                                </TouchableOpacity>
+                            ))}
                         </View>
-                        {deletionMethods.filter((method) => PROVIDER_NAMES[method]).map((provider) => (
-                            <TouchableOpacity
-                                key={provider}
-                                style={styles.policyLink}
-                                onPress={() => deleteWithSocialProof(provider)}
-                                disabled={deleting}
-                                accessibilityRole="button"
-                            >
-                                <Text style={styles.policyLinkText}>{PROVIDER_NAMES[provider]}로 대신 확인</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </View>
-                )}
+                    )}
+                </View>
             </ScrollView>
         </SafeAreaView>
     );
@@ -462,7 +457,6 @@ function askConfirm(title, message, confirmText) {
     });
 }
 
-// 개인정보 처리 원칙 한 줄(아이콘 + 설명)
 // 화면 테마 선택(웹 전용). 선택은 이 브라우저에만 저장되고, "시스템 설정"이면 기기의 다크모드 설정을 따릅니다.
 const THEME_OPTIONS = [
     { value: 'system', label: '시스템 설정', icon: 'phone-portrait-outline' },
@@ -475,8 +469,8 @@ function ThemeSelector() {
     useEffect(() => subscribeThemePreference(setPreference), []);
 
     return (
-        <View style={styles.section}>
-            <Text style={styles.sectionTitle}>화면 테마</Text>
+        <View style={[personalPage.section, styles.section]}>
+            <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>화면 테마</Text>
             <View style={styles.themeOptions} accessibilityRole="radiogroup">
                 {THEME_OPTIONS.map(option => {
                     const selected = preference === option.value;
@@ -500,224 +494,49 @@ function ThemeSelector() {
     );
 }
 
-function PolicyRow({ icon, text }) {
-    return (
-        <View style={styles.policyRow}>
-            <Ionicons name={icon} size={18} color={colors.primary} />
-            <Text style={styles.policyText}>{text}</Text>
-        </View>
-    );
-}
-
 const styles = StyleSheet.create({
-    pageTitle: { fontSize: 26, lineHeight: 35, color: colors.text, fontWeight: '600', marginBottom: 28 },
     container: { flex: 1, backgroundColor: colors.background },
-    themeOptions: { flexDirection: 'row', gap: 8 },
-    themeOption: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-    themeOptionSelected: { borderColor: colors.primary, backgroundColor: colors.primaryLight },
-    themeOptionText: { fontSize: 13, fontWeight: '700', color: colors.textSecondary },
-    themeOptionTextSelected: { color: colors.primary },
-    policyLink: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: 12, paddingVertical: 6 },
-    policyLinkText: { color: colors.primary, fontSize: 14, fontWeight: '700' },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 14,
-        paddingTop: Platform.OS === 'android' ? 40 : 14,
-        backgroundColor: colors.surface,
-        borderBottomWidth: 1,
-        borderBottomColor: colors.border,
-    },
+    header: { flexDirection: 'row', paddingHorizontal: spacing.lg, paddingVertical: spacing.md, paddingTop: Platform.OS === 'android' ? 40 : spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border },
     headerLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-    nicknameRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 16, marginBottom: 16 },
-    nicknameValue: { fontSize: 17, fontWeight: '700', color: colors.text, marginTop: 4 },
-    nicknameButton: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt },
-    nicknameButtonText: { fontSize: 14, fontWeight: '700', color: colors.primary },
-    menuButton: { width: 40, height: 40, borderRadius: 12, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center', marginRight: 12, borderWidth: 1, borderColor: colors.border },
-    headerTitle: { fontSize: 20, fontWeight: '600', color: colors.text },
-    headerSubtitle: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
+    headerTitle: { ...typography.h3, color: colors.text },
+    headerSubtitle: { ...typography.bodySmall, color: colors.textSecondary },
+    menuButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: spacing.sm },
     content: { flex: 1 },
-    contentContainer: { padding: 16, paddingBottom: 32 },
-    noticeBand: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        padding: 16,
-        backgroundColor: colors.surface,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: colors.border,
-        marginBottom: 14,
-    },
-    noticeIcon: {
-        width: 42,
-        height: 42,
-        borderRadius: 8,
-        backgroundColor: colors.primary,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginRight: 12,
-    },
-    noticeTitle: { fontSize: 16, fontWeight: '600', color: colors.text, marginBottom: 4 },
-    noticeText: { fontSize: 13, color: colors.textSecondary, lineHeight: 19 },
-    section: {
-        backgroundColor: colors.surface,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: colors.border,
-        padding: 16,
-        marginBottom: 14,
-    },
-    sectionTitle: { fontSize: 15, fontWeight: '600', color: colors.text, marginBottom: 12 },
-    loadingRow: { flexDirection: 'row', alignItems: 'center' },
-    loadingText: { color: colors.textSecondary, marginLeft: 10 },
-    summaryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    summaryItem: {
-        width: Platform.OS === 'web' ? '31%' : '48%',
-        padding: 12,
-        backgroundColor: colors.surfaceAlt,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: colors.border,
-    },
-    summaryLabel: { fontSize: 12, color: colors.textSecondary, marginBottom: 6 },
-    summaryValue: { fontSize: 20, fontWeight: '600', color: colors.text },
-    policyRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 10 },
-    policyText: { flex: 1, marginLeft: 8, color: colors.text, lineHeight: 20 },
-    paragraph: { color: colors.textSecondary, lineHeight: 21 },
-    deleteButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 8,
-        paddingVertical: 14,
-        borderRadius: 8,
-        backgroundColor: colors.errorLight,
-        borderWidth: 1,
-        borderColor: colors.error,
-    },
+    contentContainer: { gap: spacing.md },
+    section: { gap: spacing.sm },
+    nicknameRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md },
+    rowCopy: { flex: 1, minWidth: 116 },
+    nicknameValue: { ...typography.body, color: colors.textSecondary, marginTop: 4 },
+    outlineButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
+    outlineButtonText: { ...typography.label, color: colors.primary },
+    loginMethodRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: 52, borderBottomWidth: 1, borderBottomColor: colors.divider },
+    loginMethodName: { ...typography.body, color: colors.text },
+    loginMethodLinked: { ...typography.label, color: colors.primary },
+    loginMethodHint: { ...typography.bodySmall, color: colors.textSecondary },
+    membershipRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm },
+    membershipGrade: { ...typography.caption, color: colors.primary, backgroundColor: colors.primaryLight, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
+    upgradeButton: { alignSelf: 'flex-start' },
+    themeOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+    themeOption: { flexGrow: 1, flexBasis: 92, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 4 },
+    themeOptionSelected: { borderColor: colors.primary, backgroundColor: colors.primaryLight },
+    themeOptionText: { ...typography.bodySmall, color: colors.textSecondary },
+    themeOptionTextSelected: { color: colors.primary, fontWeight: '600' },
+    loadingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    loadingText: { ...typography.body, color: colors.textSecondary },
+    summaryList: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+    summaryItem: { width: '48%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs, paddingVertical: spacing.xs, borderBottomWidth: 1, borderBottomColor: colors.divider },
+    summaryLabel: { ...typography.bodySmall, flex: 1, color: colors.textSecondary },
+    summaryValue: { ...typography.label, color: colors.text },
+    policyLink: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+    policyLinkText: { ...typography.label, color: colors.primary },
+    paragraph: { ...typography.body, color: colors.textSecondary },
+    deleteButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start', gap: 8, paddingHorizontal: spacing.md, borderRadius: 8, borderWidth: 1, borderColor: colors.error },
+    deleteButtonText: { ...typography.label, color: colors.error },
     disabledButton: { opacity: 0.7 },
-    deletionReauth: { marginTop: 12, gap: 10 },
-    deletionPasswordInput: {
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-        fontSize: 15,
-        color: colors.text,
-        backgroundColor: colors.surface,
-    },
-    deletionReauthActions: { flexDirection: 'row', gap: 8 },
-    deletionReauthButton: { flex: 1, paddingVertical: 12 },
-    deletionCancelButton: { paddingHorizontal: 16, justifyContent: 'center', borderRadius: 8, borderWidth: 1, borderColor: colors.border },
-    deletionCancelText: { fontSize: 15, fontWeight: '600', color: colors.textSecondary },
-    loginMethodRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingVertical: 10,
-        borderBottomWidth: 1,
-        borderBottomColor: colors.border,
-    },
-    loginMethodName: { fontSize: 15, fontWeight: '700', color: colors.text },
-    loginMethodLinked: { fontSize: 14, fontWeight: '700', color: colors.primary },
-    loginMethodButton: {
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: colors.primary,
-    },
-    loginMethodButtonText: { fontSize: 14, fontWeight: '700', color: colors.primary },
-    loginMethodHint: { marginTop: 10, fontSize: 13, lineHeight: 19, color: colors.textSecondary },
-    deleteButtonText: { color: colors.error, fontSize: 15, fontWeight: '600' },
-    membershipCard: {
-        backgroundColor: colors.surface,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: colors.border,
-        padding: 20,
-        marginBottom: 14,
-        shadowColor: colors.text,
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-        elevation: 2,
-    },
-    membershipHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        borderBottomWidth: 1,
-        borderBottomColor: colors.divider,
-        paddingBottom: 16,
-        marginBottom: 16,
-    },
-    membershipLabel: {
-        fontSize: 12,
-        color: colors.textSecondary,
-        fontWeight: '600',
-        textTransform: 'uppercase',
-        letterSpacing: 0.5,
-    },
-    membershipGrade: {
-        fontSize: 18,
-        fontWeight: '600',
-        color: colors.text,
-    },
-    gradeBadge: {
-        paddingHorizontal: 8,
-        paddingVertical: 2,
-        borderRadius: 6,
-    },
-    gradeBadgeText: {
-        fontSize: 11,
-        fontWeight: '600',
-    },
-    upgradeSection: {
-        backgroundColor: colors.primaryLight,
-        borderRadius: 12,
-        padding: 16,
-        borderWidth: 1,
-        borderColor: colors.primary,
-    },
-    upgradeDesc: {
-        fontSize: 13,
-        color: colors.primary,
-        lineHeight: 20,
-        marginBottom: 14,
-        fontWeight: '500',
-    },
-    upgradeButton: {
-        backgroundColor: colors.primary,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingVertical: 12,
-        borderRadius: 10,
-        shadowColor: colors.primary,
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.15,
-        shadowRadius: 4,
-        elevation: 3,
-    },
-    upgradeButtonText: {
-        color: colors.onPrimary,
-        fontSize: 14,
-        fontWeight: '700',
-    },
-    activePremiumRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-    },
-    activePremiumText: {
-        flex: 1,
-        fontSize: 13,
-        color: colors.text,
-        fontWeight: '600',
-        lineHeight: 18,
-    },
+    deletionReauth: { gap: spacing.sm },
+    deletionPasswordInput: { minHeight: 44, borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: spacing.sm, ...typography.body, color: colors.text, backgroundColor: colors.surface },
+    deletionReauthActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    deletionReauthButton: { alignSelf: 'stretch' },
+    deletionCancelButton: { minHeight: 44, paddingHorizontal: 16, justifyContent: 'center', borderRadius: 8, borderWidth: 1, borderColor: colors.border },
+    deletionCancelText: { ...typography.label, color: colors.textSecondary },
 });

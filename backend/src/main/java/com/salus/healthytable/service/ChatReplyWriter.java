@@ -58,6 +58,8 @@ public class ChatReplyWriter {
         // 부모를 추측하면 동시 요청·저장 실패 시 다른 레시피에 연결되므로 확인 전까지 NULL로 둡니다.
         entity.setParentCardId(null);
         entity.setProvenance(card.provenance());
+        entity.setApprovedVersion(card.approvedVersion());
+        entity.setApprovedSpice(card.approvedSpice());
         entity.setCardJson(card.cardJson());
         entity.setSourcesJson(card.sourcesJson());
         entity.setCreatedAt(LocalDateTime.now(clock));
@@ -74,6 +76,12 @@ public class ChatReplyWriter {
             String publicId,
             RecipeCardProvenance provenance,
             String cardJson,
-            String sourcesJson) {
+            String sourcesJson,
+            Integer approvedVersion,
+            String approvedSpice) {
+
+        public PreparedCard(String publicId, RecipeCardProvenance provenance, String cardJson, String sourcesJson) {
+            this(publicId, provenance, cardJson, sourcesJson, null, null);
+        }
     }
 }

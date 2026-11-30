@@ -27,7 +27,7 @@
   - 예전 평문 덤프(`~/salus-beta-backups/*.sql`)는 `BACKUP_KEY_FILE=... scripts/beta/encrypt-legacy-backups.sh`로 암호화해 옮깁니다(`DRY_RUN=1`로 먼저 확인). 원래 날짜를 유지해 14일 정리 대상이 됩니다.
   - 주기: [작성 필요] (예: 매일 새벽 launchd/cron)
 - 복구 확인(임시 컨테이너, 운영 DB 불변): `BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`
-  - 체크섬, 복구, 테이블 수, Flyway 마지막 버전·실패 0건을 확인합니다. 2026-10-29 임시 DB로 리허설 통과(V26, 테이블 38개).
+  - 체크섬, 복구, 테이블 수, Flyway 마지막 버전·실패 0건을 확인합니다. 2026-11-30 합성 데이터로 채운 임시 DB에서 암호화 백업과 별도 컨테이너 복구 리허설을 통과했습니다(V35, 테이블 44개, Flyway 실패 기록 0건).
 - 실제 복구(운영 DB 교체)는 데이터 손실이 생기므로 운영 책임자가 직접 판단합니다.
   1. 쓰기 중단(MySQL은 유지): `C stop web admin backend`
   2. 현재 DB 백업: `BACKUP_KEY_FILE=... scripts/beta/backup-mysql.sh` (MySQL 컨테이너가 살아 있어야 함)
