@@ -35,19 +35,20 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
     const [sdkError, setSdkError] = useState(false);
     const [sdkAttempt, setSdkAttempt] = useState(0);
     const [orderError, setOrderError] = useState(false);
-    // 결제는 됐는데 서버 확인이 실패한 경우 "다시 확인" 버튼을 보여 줍니다.
-    const [needsRecheck, setNeedsRecheck] = useState(false);
+    // 결제창을 연 주문 번호로 서버 확인을 다시 시도합니다.
+    const [pendingPaymentId, setPendingPaymentId] = useState(null);
     // 미리 만들어 둔 결제 주문(버튼을 누르면 바로 결제창을 열기 위함)
     const [order, setOrder] = useState(null);
     // 결제창을 연 뒤 서버 확인이 끝날 때까지는 새 주문을 만들지 않습니다(결제 직후 대기 주문이 쌓이던 문제).
     const [paying, setPaying] = useState(false);
     const payingRef = useRef(false);
+    const recheckingRef = useRef(false);
     // 주문 만들기 요청이 겹쳐 나가지 않게 합니다.
     const preparingRef = useRef(false);
     // 화면에 보여 줄 안내·오류 { tone: 'error' | 'info' | 'success', text }
     const [notice, setNotice] = useState(null);
     const [purchaseConfirmed, setPurchaseConfirmed] = useState(false);
-    const confirmationPending = needsRecheck || Boolean(status?.paymentConfirmationPending);
+    const confirmationPending = Boolean(pendingPaymentId || status?.paymentConfirmationPending);
 
     // 웹은 화면 알림 상자로, 앱은 Alert로 알립니다.
     const notify = (tone, title, text) => {
@@ -158,46 +159,45 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
 
     // 결제 확인이 실패했을 때: 서버가 주문번호로 포트원에 다시 조회해 마무리합니다.
     const recheckPayment = async () => {
+        if (payingRef.current || recheckingRef.current) return;
+        recheckingRef.current = true;
         setLoading(true);
-        const latest = await reconcile();
-        setLoading(false);
-        if (latest?.plusActive) {
-            setNeedsRecheck(false);
-            notify('success', '결제 확인 완료', `PLUS가 적용되었어요(${formatDate(latest.plusExpiresAt)}까지).`);
-            if (onSuccess) onSuccess();
-        } else if (latest && !latest.paymentConfirmationPending) {
-            setNeedsRecheck(false);
+        try {
+            if (pendingPaymentId && await verifyPayment(pendingPaymentId)) return;
+            const latest = await reconcile();
+            if (!latest || latest.paymentConfirmationPending) {
+                notify('info', '확인 중', '아직 결제가 확인되지 않았어요. 잠시 후 다시 시도해 주세요.');
+                return;
+            }
+            setPendingPaymentId(null);
             setNotice(null);
-        } else {
-            notify('info', '확인 중', '아직 결제가 확인되지 않았어요. 잠시 후 다시 시도해 주세요.');
+        } finally {
+            recheckingRef.current = false;
+            setLoading(false);
         }
     };
 
     const verifyPayment = async (paymentId) => {
-        setLoading(true);
         try {
             const response = await axios.post(`${config.API_BASE_URL}/payments/verify`,
                 { paymentId }, { headers: authHeaders });
             if (response.data?.success && response.data.plus?.plusActive) {
                 setStatus(response.data.plus);
-                setNeedsRecheck(false);
+                setPendingPaymentId(null);
                 await refreshUser();
                 notify('success', '결제 완료', `PLUS가 적용되었어요(${formatDate(response.data.plus?.plusExpiresAt)}까지).`);
                 if (onSuccess) onSuccess();
+                return true;
             } else {
-                setNeedsRecheck(true);
                 notify('error', '결제 확인 실패', response.data?.message || '결제를 확인하지 못했습니다.');
             }
         } catch (error) {
-            if (isAuthError(error)) return;
-            console.error('Payment validation failed:', error);
-            // 결제는 됐을 수 있으므로 "다시 확인"으로 서버가 포트원에 재조회하게 합니다.
-            setNeedsRecheck(true);
-            notify('error', '결제 확인 실패', getErrorMessage(error,
-                '결제는 됐지만 확인이 끝나지 않았을 수 있어요. 아래 "결제 다시 확인"을 눌러 주세요.'));
-        } finally {
-            setLoading(false);
+            if (!isAuthError(error)) {
+                notify('error', '결제 확인 실패', getErrorMessage(error,
+                    '결제는 됐지만 확인이 끝나지 않았을 수 있어요. 아래 "결제 다시 확인"을 눌러 주세요.'));
+            }
         }
+        return false;
     };
 
     const canPay = Platform.OS === 'web' && isLoggedIn && !!token && !statusError
@@ -253,6 +253,7 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
         const current = order;
         payingRef.current = true;
         setPaying(true);
+        setPendingPaymentId(current.paymentId);
         setPurchaseConfirmed(false);
         let response;
         try {
@@ -273,14 +274,12 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
             });
         } catch {
             setOrder(null);
-            setNeedsRecheck(true);
             payingRef.current = false;
             setPaying(false);
             notify('info', '결제 결과 확인 필요', '결제창 응답이 끊겼어요. 새로 결제하기 전에 이 주문의 상태를 확인해 주세요.');
             return;
         }
         setOrder(null);
-        setNeedsRecheck(true);
         try {
             if (!response || response.code != null) {
                 notify('info', '결제 결과 확인 필요', '새로 결제하기 전에 이 주문의 상태를 확인해 주세요.');
@@ -301,8 +300,8 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
         if (confirmationPending) {
             return <View>
                 <Text accessibilityLiveRegion="polite" style={styles.footerNote}>이전 주문의 결제 결과를 확인한 뒤 새로 결제할 수 있어요.</Text>
-                <Button label="결제 다시 확인" variant="secondary" loading={loading}
-                    disabled={loading} onPress={recheckPayment} />
+                <Button label="결제 다시 확인" variant="secondary" loading={loading || paying}
+                    disabled={loading || paying} onPress={recheckPayment} />
             </View>;
         }
         if (!status || statusError) {

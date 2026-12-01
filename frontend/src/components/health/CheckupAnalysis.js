@@ -60,6 +60,15 @@ export default function CheckupAnalysis({ latest, analysis, onStartInput, onAskA
     );
   }
 
+  if (!analysis) {
+    return (
+      <View style={styles.sectionBlock}>
+        <SectionHeader title="최근 검진 수치" />
+        <CheckupSnapshot latest={latest} wide={wide} />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <Card style={styles.summaryCard}>

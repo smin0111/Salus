@@ -48,22 +48,20 @@ const parseDetails = value => {
  * 월간 AI 식단 총평을 함께 표시합니다. 식사 추가 버튼은 AI 채팅으로 이동해 추천을 요청합니다.
  */
 export default function CalendarScreen({ mealData, setMealData, onToggleSidebar, onNavigate, webMode = false }) {
-  const { isLoggedIn, token } = useAuth();
+  const { isLoggedIn, token, user } = useAuth();
   const [view, setView] = useState('today');
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [displayMonth, setDisplayMonth] = useState(new Date());
   const [activityData, setActivityData] = useState({});
-  const [monthlyAnalysis, setMonthlyAnalysis] = useState('');
+  const [monthlyAnalysis, setMonthlyAnalysis] = useState(null);
+  const analysisRequest = useRef(null);
   const [loading, setLoading] = useState(true);
-  // 월간 AI 코멘트는 LLM을 불러 오래 걸릴 수 있어 식단 기록과 따로 기다립니다(기록 화면을 먼저 보여 줌).
-  const [analysisState, setAnalysisState] = useState('idle'); // 'idle' | 'loading' | 'error'
   const loadSeqRef = useRef(0);
   const [mealError, setMealError] = useState(null);
   const [activityError, setActivityError] = useState(null);
   const [expandedMeal, setExpandedMeal] = useState(null);
 
   // 식단 기록과 활동 기록을 불러와 화면에서 쓰기 쉬운 "날짜 → 기록" 형태로 바꿉니다.
-  // 월간 분석은 LLM을 부르는 느린 요청이라 기다리지 않고 따로 받습니다. 늦게 온 다른 달의 결과는 버립니다.
   const loadData = async () => {
     if (!token) return;
     const seq = loadSeqRef.current + 1;
@@ -71,20 +69,6 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
     setLoading(true);
     setMealError(null);
     setActivityError(null);
-    const year = displayMonth.getFullYear();
-    const month = displayMonth.getMonth() + 1;
-    setMonthlyAnalysis('');
-    setAnalysisState('loading');
-    getMonthlyMealAnalysis(year, month, token)
-      .then(response => {
-        if (seq !== loadSeqRef.current) return;
-        setMonthlyAnalysis(response.data || '');
-        setAnalysisState('idle');
-      })
-      .catch(error => {
-        if (seq !== loadSeqRef.current) return;
-        setAnalysisState(isAuthError(error) ? 'idle' : 'error');
-      });
     const [mealsResult, activitiesResult] = await Promise.allSettled([
       getMealLogs(token),
       getActivities(token),
@@ -119,12 +103,12 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
     setLoading(false);
   };
 
-  // 로그인 상태나 표시 중인 연/월이 바뀌면 다시 불러옵니다.
+  // 식사와 활동은 전체 날짜를 조회하므로 달을 넘겨도 다시 요청하지 않습니다.
   useEffect(() => {
     if (isLoggedIn && token) loadData();
     else setLoading(false);
     return () => { loadSeqRef.current += 1; };
-  }, [isLoggedIn, token, displayMonth.getFullYear(), displayMonth.getMonth()]);
+  }, [isLoggedIn, token]);
 
   const mealLoadFailed = mealError && Object.keys(mealData).length === 0;
   let partialNotice = '';
@@ -149,17 +133,52 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
   const calorieTotal = ['breakfastCalories', 'lunchCalories', 'dinnerCalories'].reduce((sum, key) => sum + (Number(selectedMeal[key]) || 0), 0);
   const recordedSlots = ['breakfast', 'lunch', 'dinner'].filter(key => selectedMeal[key]).length + (Array.isArray(selectedMeal.snacks) && selectedMeal.snacks.length ? 1 : 0);
 
-  const displayedMonthKey = formatDate(displayMonth).slice(0, 7);
+  const summaryMonth = view === 'month' ? displayMonth : selectedDate;
+  const displayedMonthKey = formatDate(summaryMonth).slice(0, 7);
   const recordedDays = Object.entries(mealData).filter(([date, meal]) =>
     date.startsWith(displayedMonthKey) && (meal.breakfast || meal.lunch || meal.dinner || meal.snacks?.length)
   ).length;
+  const analysisKey = isLoggedIn && user?.id != null ? `${user.id}/${displayedMonthKey}` : null;
+  const visibleAnalysis = monthlyAnalysis?.key === analysisKey ? monthlyAnalysis : null;
+
+  useEffect(() => {
+    setMonthlyAnalysis(current => current?.key === analysisKey ? current : null);
+    return () => { analysisRequest.current = null; };
+  }, [analysisKey]);
+
+  const loadMonthlyAnalysis = async () => {
+    if (!analysisKey || !token || !recordedDays || analysisRequest.current) return;
+    const request = {};
+    analysisRequest.current = request;
+    setMonthlyAnalysis({ key: analysisKey, state: 'loading' });
+    try {
+      const response = await getMonthlyMealAnalysis(summaryMonth.getFullYear(), summaryMonth.getMonth() + 1, token);
+      if (analysisRequest.current !== request) return;
+      setMonthlyAnalysis({ key: analysisKey, state: 'ready', text: response.data || '' });
+    } catch (error) {
+      if (analysisRequest.current !== request) return;
+      setMonthlyAnalysis(isAuthError(error) ? null : { key: analysisKey, state: 'error' });
+    } finally {
+      if (analysisRequest.current === request) analysisRequest.current = null;
+    }
+  };
 
   const chooseDate = date => {
     setSelectedDate(date);
     setExpandedMeal(null);
   };
 
-  const navigateMonth = delta => setDisplayMonth(previous => new Date(previous.getFullYear(), previous.getMonth() + delta, 1));
+  const navigateMonth = delta => {
+    const nextMonth = new Date(displayMonth.getFullYear(), displayMonth.getMonth() + delta, 1);
+    setDisplayMonth(nextMonth);
+    chooseDate(nextMonth);
+  };
+
+  const changeView = mode => {
+    if (mode === 'today') chooseDate(new Date());
+    if (mode === 'month') setDisplayMonth(selectedDate);
+    setView(mode);
+  };
 
   // AI 채팅 화면으로 이동하면서 입력창에 미리 채울 메시지를 넘깁니다.
   const askAi = message => onNavigate?.('chat', { prompt: message });
@@ -225,7 +244,7 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
             <Text accessibilityRole="header" aria-level={1} style={personalPage.title}>식사 기록</Text>
             <Text style={personalPage.description}>먹은 음식을 기록하고 날짜별로 확인해요.</Text>
           </View>
-          <Tabs items={VIEW_ITEMS} value={view} onChange={setView} style={styles.viewTabs} />
+          <Tabs items={VIEW_ITEMS} value={view} onChange={changeView} style={styles.viewTabs} />
         </View>
 
         {!mealLoadFailed && partialNotice ? (
@@ -328,25 +347,28 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
             </Card>
 
             <View style={styles.analysisSection}>
-              <SectionHeader title={`${displayMonth.getMonth() + 1}월 식사 요약`}
+              <SectionHeader title={`${summaryMonth.getMonth() + 1}월 식사 요약`}
                 description={`${recordedDays}일 기록 · 식사 기록을 돌아보는 참고 정보예요. 의료 진단을 대신하지 않아요.`} />
-              {monthlyAnalysis ? (
+              {visibleAnalysis?.text ? (
                 <Card style={styles.monthlyComment}>
                   <Text style={personalPage.sectionTitle}>AI 코멘트</Text>
-                  <Text style={styles.monthlyText}>{String(monthlyAnalysis)}</Text>
+                  <Text style={styles.monthlyText}>{String(visibleAnalysis.text)}</Text>
                 </Card>
-              ) : analysisState === 'loading' ? (
+              ) : visibleAnalysis?.state === 'loading' ? (
                 <Card style={styles.monthlyComment}>
                   <ActivityIndicator size="small" color={color.brand} />
                   <Text style={styles.monthlyText}>월간 AI 코멘트를 만들고 있어요.</Text>
                 </Card>
-              ) : analysisState === 'error' ? (
-                <EmptyState compact title="월간 AI 코멘트를 불러오지 못했어요" description="식단 기록은 그대로 볼 수 있어요. 잠시 뒤 다시 열어 주세요." />
+              ) : visibleAnalysis?.state === 'error' ? (
+                <ErrorState compact title="월간 AI 코멘트를 불러오지 못했어요"
+                  actionLabel="AI 코멘트 다시 불러오기" onAction={loadMonthlyAnalysis} />
+              ) : recordedDays > 0 ? (
+                <Button variant="secondary" size="sm" label="월간 AI 코멘트 보기" onPress={loadMonthlyAnalysis} />
               ) : (
-                <EmptyState compact title="아직 월간 AI 코멘트가 없어요" description="식사 기록이 쌓이면 여기에 표시돼요." />
+                <EmptyState compact title="이번 달에 기록한 식사가 없어요" />
               )}
               <Button variant="secondary" size="sm" label="AI에게 식단 상담하기"
-                onPress={() => askAi(`최근 식단 기록을 바탕으로 다음 식사를 상담해줘${monthlyAnalysis ? `. 월간 코멘트: ${monthlyAnalysis}` : ''}`)}
+                onPress={() => askAi(`최근 식단 기록을 바탕으로 다음 식사를 상담해줘${visibleAnalysis?.text ? `. 월간 코멘트: ${visibleAnalysis.text}` : ''}`)}
                 style={styles.analysisButton} />
             </View>
           </>

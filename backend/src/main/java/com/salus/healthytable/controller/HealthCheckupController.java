@@ -8,11 +8,15 @@ import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
 import com.salus.healthytable.service.HealthCheckupAnalysisService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.UUID;
 
 /**
  * 건강검진 결과 API(/api/health-checkups)입니다.
@@ -41,7 +45,8 @@ public class HealthCheckupController {
      * 건강검진 결과를 저장합니다. BMI를 보내지 않으면 키와 몸무게로 계산합니다.
      */
     @PostMapping
-    public ResponseEntity<HealthCheckup> saveCheckup(@RequestBody HealthCheckupDTO dto) {
+    public ResponseEntity<HealthCheckup> saveCheckup(@RequestBody HealthCheckupDTO dto,
+            @RequestHeader(value = "Idempotency-Key", required = false) String requestKey) {
         Long userId = authenticatedUserProvider.requireUserId();
         // 건강정보(민감정보) 수집 동의 없이는 저장하지 않습니다.
         consentService.requireConsent(userId);
@@ -49,6 +54,7 @@ public class HealthCheckupController {
 
         HealthCheckup checkup = new HealthCheckup();
         checkup.setUserId(userId);
+        checkup.setClientRequestId(normalizeRequestKey(requestKey));
         checkup.setCheckupDate(dto.getCheckupDate());
         checkup.setHeight(dto.getHeight());
         checkup.setWeight(dto.getWeight());
@@ -63,7 +69,50 @@ public class HealthCheckupController {
         checkup.setAst(dto.getAst());
         checkup.setAlt(dto.getAlt());
 
-        return ResponseEntity.ok(healthCheckupRepository.save(checkup));
+        return ResponseEntity.ok(saveOrReplay(checkup));
+    }
+
+    private HealthCheckup saveOrReplay(HealthCheckup checkup) {
+        String key = checkup.getClientRequestId();
+        if (key == null) {
+            return healthCheckupRepository.save(checkup);
+        }
+        var existing = healthCheckupRepository.findByUserIdAndClientRequestId(checkup.getUserId(), key);
+        if (existing.isPresent()) {
+            return replayCheckup(existing.get(), checkup);
+        }
+        try {
+            return healthCheckupRepository.save(checkup);
+        } catch (DataIntegrityViolationException failure) {
+            // save의 트랜잭션이 끝난 뒤 다시 조회해 동시에 성공한 같은 요청을 찾습니다.
+            var winner = healthCheckupRepository.findByUserIdAndClientRequestId(checkup.getUserId(), key)
+                    .orElseThrow(() -> failure);
+            return replayCheckup(winner, checkup);
+        }
+    }
+
+    private static HealthCheckup replayCheckup(HealthCheckup existing, HealthCheckup requested) {
+        if (!existing.hasSameMeasurements(requested)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이 저장 요청은 이미 다른 검진 값으로 처리됐어요.");
+        }
+        return existing;
+    }
+
+    private static String normalizeRequestKey(String requestKey) {
+        if (requestKey == null) {
+            return null;
+        }
+        if (requestKey.length() == 36) {
+            try {
+                String canonical = UUID.fromString(requestKey).toString();
+                if (canonical.equalsIgnoreCase(requestKey)) {
+                    return canonical;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // 아래의 안내된 검증 오류를 반환합니다.
+            }
+        }
+        throw new IllegalArgumentException("검진 저장 요청 번호가 올바르지 않아요.");
     }
 
     /**

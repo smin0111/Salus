@@ -1,5 +1,6 @@
 package com.salus.healthytable.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -7,6 +8,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 /**
  * 사용자가 입력한 건강검진 결과 한 건을 저장하는 엔티티입니다(health_checkups 테이블).
@@ -24,6 +26,10 @@ public class HealthCheckup {
 
     @Column(name = "user_id", nullable = false)
     private Long userId;
+
+    @JsonIgnore
+    @Column(name = "client_request_id", length = 36)
+    private String clientRequestId;
 
     @Column(name = "checkup_date", nullable = false)
     private LocalDate checkupDate;
@@ -58,4 +64,20 @@ public class HealthCheckup {
 
     @Column(name = "created_at")
     private LocalDateTime createdAt = LocalDateTime.now();
+
+    public boolean hasSameMeasurements(HealthCheckup other) {
+        return Objects.equals(checkupDate, other.checkupDate)
+                && Objects.equals(height, other.height)
+                && Objects.equals(weight, other.weight)
+                && Objects.equals(bmi, other.bmi)
+                && Objects.equals(systolicBp, other.systolicBp)
+                && Objects.equals(diastolicBp, other.diastolicBp)
+                && Objects.equals(fastingGlucose, other.fastingGlucose)
+                && Objects.equals(totalCholesterol, other.totalCholesterol)
+                && Objects.equals(hdl, other.hdl)
+                && Objects.equals(ldl, other.ldl)
+                && Objects.equals(triglyceride, other.triglyceride)
+                && Objects.equals(ast, other.ast)
+                && Objects.equals(alt, other.alt);
+    }
 }

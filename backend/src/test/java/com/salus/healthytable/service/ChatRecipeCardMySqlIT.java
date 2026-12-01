@@ -343,7 +343,7 @@ class ChatRecipeCardMySqlIT {
 
         var page = org.springframework.data.domain.PageRequest.of(0, 6);
         assertThat(cookingFeedback.findCookedOn(userId, record.getCookedOn(), page)).isEmpty();
-        assertThat(cookingFeedback.findPreferred(userId, page)).isEmpty();
+        assertThat(cookingFeedback.findNamedConfirmed(userId, null, "김치찌개", page)).isEmpty();
         assertThatThrownBy(() -> feedbackWriter.confirm(newSession(otherUserId), record.getMessageId(),
                 ChatDto.CookingFeedbackChoice.BOTH)).isInstanceOf(IllegalArgumentException.class);
         assertThat(feedbackWriter.confirm(session, record.getMessageId(), ChatDto.CookingFeedbackChoice.BOTH))
@@ -353,7 +353,7 @@ class ChatRecipeCardMySqlIT {
                 .isEqualTo("이미 저장한 변경이에요.");
         assertThat(cookingFeedback.findCookedOn(userId, record.getCookedOn(), page))
                 .extracting(RecipeCookingFeedback::getMessageId).containsExactly(record.getMessageId());
-        assertThat(cookingFeedback.findPreferred(otherUserId, page)).isEmpty();
+        assertThat(cookingFeedback.findNamedConfirmed(otherUserId, null, "김치찌개", page)).isEmpty();
         assertThat(feedbackWriter.confirmServings(record.getMessageId(), 2)).isTrue();
         assertThat(feedbackWriter.confirmServings(record.getMessageId(), 3)).isFalse();
         assertThat(cookingFeedback.findById(record.getMessageId()).orElseThrow().getCookedServings()).isEqualTo(2);
@@ -373,6 +373,45 @@ class ChatRecipeCardMySqlIT {
 
         jdbc.update("DELETE FROM chat_sessions WHERE id = ?", session.getId());
         assertThat(cookingFeedback.findById(record.getMessageId())).isEmpty();
+    }
+
+    @Test
+    void filtersOwnedConfirmedMemoryByDishBeforeLimitingResults() {
+        var date = LocalDate.of(2026, 11, 27);
+        var session = newSession(userId);
+        var otherSession = newSession(otherUserId);
+        Long older = cookingRecord(session, "돼지고기 김치찌개", date, true);
+        Long newer = cookingRecord(session, "돼지고기 김치찌개", date.plusDays(1), true);
+        for (int i = 0; i < 7; i++) {
+            cookingRecord(session, "된장찌개", date, true);
+        }
+        cookingRecord(session, "돼지고기 김치찌개", date, false);
+        cookingRecord(otherSession, "돼지고기 김치찌개", date, true);
+
+        var page = org.springframework.data.domain.PageRequest.of(0, 2);
+        assertThat(cookingFeedback.findNamedConfirmed(userId, null, "돼지고기김치찌개3인분", page))
+                .extracting(RecipeCookingFeedback::getMessageId).containsExactly(newer, older);
+        assertThat(cookingFeedback.findNamedConfirmed(userId, date, "어제돼지고기김치찌개3인분", page))
+                .extracting(RecipeCookingFeedback::getMessageId).containsExactly(older);
+        assertThat(cookingFeedback.findNamedConfirmed(userId, date, "어제만든거3인분", page)).isEmpty();
+    }
+
+    private Long cookingRecord(ChatSession session, String title, LocalDate date, boolean confirmed) {
+        chatRecipeCardService.saveModelReply(session, responseWithCard(title), new ChatRecipeCardService.CardContext(
+                RecipeCardProvenance.APPROVED_CATALOG, List.of(), null, 4, "NORMAL"));
+        var source = cards.findTop5ByChatSessionIdAndUserIdOrderByIdDesc(session.getId(), session.getUserId()).get(0);
+        var record = new RecipeCookingFeedback();
+        record.setCardId(source.getId());
+        record.setCookedOn(date);
+        record.setIngredient("고추");
+        record.setAmount(BigDecimal.ONE);
+        record.setUnit("개");
+        record.setPreferred(true);
+        Long id = feedbackWriter.save(session, "고추 1개 추가해서 먹었어", "저장할까요?", record);
+        if (confirmed) {
+            feedbackWriter.confirm(session, id, ChatDto.CookingFeedbackChoice.BOTH);
+        }
+        return id;
     }
 
     private ChatReplyWriter.PreparedCard prepared(String publicId) throws Exception {

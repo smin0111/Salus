@@ -196,4 +196,6 @@ services:
 
 volumes:
   salus-mysql-data:
+    name: ${SALUS_MYSQL_VOLUME:-${COMPOSE_PROJECT_NAME}_salus-mysql-data}
+    external: ${SALUS_MYSQL_VOLUME_EXTERNAL:-false}
   salus-redis-data:

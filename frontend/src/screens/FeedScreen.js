@@ -125,7 +125,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   const [reportSending, setReportSending] = useState(false);
   const [reportTitle, setReportTitle] = useState(''); // 창이 닫히는 동안에도 제목이 비지 않도록 따로 둡니다.
   const reportBusyRef = useRef(false);
-  // 차단: 요청 중 잠금, 차단 목록 창({ items, loading } 또는 null), 창 세대·조회 세대·창 열림 여부와 해제 후 목록 다시 불러오기 여부
+  // 차단: 요청 중 잠금, 차단 목록 창 상태, 창 세대·조회 세대·창 열림 여부와 해제 후 목록 다시 불러오기 여부
   const blockBusyRef = useRef(false);
   const [blockList, setBlockList] = useState(null);
   const blockListGenRef = useRef(0);
@@ -496,13 +496,13 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   const fetchBlockList = async (windowGen) => {
     const fetchGen = ++blockFetchGenRef.current;
     const isCurrent = () => blockListGenRef.current === windowGen && blockFetchGenRef.current === fetchGen;
+    setBlockList(prev => prev && { ...prev, loading: true, error: null });
     try {
       const response = await getFeedBlocks(token);
-      if (isCurrent()) setBlockList({ items: response.data || [], loading: false });
+      if (isCurrent()) setBlockList({ items: response.data || [], loading: false, error: null });
     } catch (e) {
       if (!isCurrent()) return;
-      setBlockList(prev => (prev ? { ...prev, loading: false } : prev));
-      if (!isAuthError(e)) notify('차단 목록', getApiErrorMessage(e, '불러오지 못했어요.'));
+      setBlockList(prev => prev && { ...prev, loading: false, error: e });
     }
   };
 
@@ -510,7 +510,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
     const gen = ++blockListGenRef.current;
     blockListOpenRef.current = true;
     blockListChangedRef.current = false;
-    setBlockList({ items: [], loading: true });
+    setBlockList({ items: [], loading: true, error: null });
     fetchBlockList(gen);
   };
 
@@ -547,8 +547,13 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
         <Card style={styles.modalCard}>
           <Text style={styles.sectionTitleInCard}>차단 목록</Text>
           <Text style={styles.hint}>차단한 사용자의 공유와 댓글은 내 화면에서만 보이지 않아요. 상대에게는 알리지 않아요.</Text>
-          {blockList?.loading ? <ActivityIndicator color={colors.primary} /> : null}
-          {!blockList?.loading && (blockList?.items || []).length === 0 ? <Text style={styles.hint}>차단한 사용자가 없어요.</Text> : null}
+          {blockList?.loading ? <ActivityIndicator accessibilityLabel="차단 목록 불러오는 중" color={colors.primary} /> : null}
+          {blockList?.error ? (
+            <ErrorState compact title="차단 목록을 불러오지 못했어요" description={getApiErrorMessage(blockList.error, '')}
+              onAction={() => fetchBlockList(blockListGenRef.current)} />
+          ) : null}
+          {blockList && !blockList.loading && !blockList.error && blockList.items.length === 0
+            ? <Text style={styles.hint}>차단한 사용자가 없어요.</Text> : null}
           <ScrollView style={styles.blockScroll}>
             {(blockList?.items || []).map(item => (
               <View key={item.blockId} style={styles.blockRow}>
@@ -833,7 +838,10 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
         <>
           {header('공유 레시피', closeDetail)}
           <ScrollView contentContainerStyle={styles.content}>
-            {linkedPostError ? (
+            {linkedPostError?.response?.status === 404 ? (
+              <EmptyState title="이 공유 레시피를 볼 수 없어요"
+                description="다른 공유 레시피는 피드에서 볼 수 있어요." actionLabel="피드 목록 보기" onAction={closeDetail} />
+            ) : linkedPostError ? (
               <ErrorState description={getApiErrorMessage(linkedPostError, '공유 레시피를 불러오지 못했어요.')}
                 onAction={() => openDetail(initialPostId, true)} />
             ) : (

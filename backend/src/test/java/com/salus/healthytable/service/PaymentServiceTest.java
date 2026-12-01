@@ -14,6 +14,8 @@ import com.salus.healthytable.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpMethod;
@@ -411,6 +413,41 @@ class PaymentServiceTest {
         assertThat(order.getStatus()).isEqualTo(PaymentOrderStatus.PAID);
         assertThat(order.getImpUid()).isEqualTo("tx_123");
         assertThat(user.getPlusExpiresAt()).isEqualTo(NOW.plusDays(30));
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"total\":1000,\"paid\":1000,\"cancelled\":0",
+            "\"total\":9900,\"paid\":1000,\"cancelled\":0",
+            "\"total\":9900,\"paid\":9900,\"cancelled\":8900",
+            "\"total\":9900,\"cancelled\":0",
+            "\"total\":9900,\"paid\":9900",
+            "\"total\":9900,\"paid\":9900.0,\"cancelled\":0",
+            "\"total\":18446744073709561516,\"paid\":9900,\"cancelled\":0"
+    })
+    void allConfirmationPathsRejectPaidResponsesWithoutTheFullUncancelledAmount(String amount) {
+        PaymentOrder order = pendingOrder(user);
+        when(orderRepository.findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
+                1L, PaymentOrderStatus.PENDING, NOW.minusDays(2))).thenReturn(List.of(order));
+        String detail = paid("salus_order1", 9900).replace(
+                "\"total\":9900,\"paid\":9900,\"cancelled\":0", amount);
+        for (int confirmation = 0; confirmation < 3; confirmation++) {
+            expectPayment("salus_order1", detail);
+        }
+
+        sendWebhook(webhookBody("Transaction.Paid", "salus_order1"));
+        assertThat(order.getStatus()).isEqualTo(PaymentOrderStatus.PENDING);
+        assertThatThrownBy(() -> paymentService.verify("salus_order1", 1L))
+                .isInstanceOf(IllegalArgumentException.class);
+        var reconciled = paymentService.reconcile(1L);
+
+        assertThat(reconciled.paymentConfirmationPending()).isTrue();
+        assertThat(reconciled.plusActive()).isFalse();
+        assertThat(order.getStatus()).isEqualTo(PaymentOrderStatus.PENDING);
+        assertThat(user.getGrade()).isEqualTo(UserGrade.BASIC);
+        assertThat(user.getPlusExpiresAt()).isNull();
+        verify(paymentRepository, never()).save(any(Payment.class));
         server.verify();
     }
 

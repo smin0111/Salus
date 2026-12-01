@@ -272,6 +272,90 @@ class RecipeContinuityServiceTest {
         assertNull(handle("어제 내가 해먹은 거 3인분으로 알려줘"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"COOKED_YESTERDAY", "PREFERRED"})
+    void namedMemoryLoadsBeforeRecentLimitsAndSurvivesTheServingsQuestion(String action) {
+        session.setId(11L);
+        var change = new RecipeCookingFeedback();
+        change.setMessageId(46L);
+        change.setCardId(originCard.getId());
+        var yesterday = LocalDate.of(2026, 11, 27);
+        var preferred = "PREFERRED".equals(action);
+        change.setCookedOn(preferred ? null : yesterday);
+        change.setPreferred(preferred);
+        change.setIngredient("고추");
+        change.setAmount(new java.math.BigDecimal("2"));
+        change.setUnit("개");
+        when(feedback.findNamedConfirmed(eq(20L), eq(preferred ? null : yesterday),
+                contains("김치찌개"), any())).thenReturn(List.of(change));
+        when(cards.findAllById(List.of(30L))).thenReturn(List.of(originCard));
+        when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
+                new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
+        when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
+        interpret("{\"action\":\"%s\",\"feedbackId\":46}".formatted(action));
+
+        String replay = preferred ? "내 방식대로 김치 찌개 3인분 알려줘" : "어제 끓인 김치 찌개 3인분 알려줘";
+        var question = handle(replay);
+        assertTrue(question.getReply().contains("몇 인분이었나요"));
+        if (!preferred) {
+            verify(feedback, never()).findCookedOn(any(), any(), any());
+        }
+        when(messages.resolveHistoryForAi(session, request)).thenReturn(List.of(
+                new ChatDto.Message("user", replay), new ChatDto.Message("model", question.getReply())));
+        when(writer.confirmServings(46L, 2)).thenReturn(true);
+
+        var replayed = handle("2인분");
+        assertNotNull(replayed.getRecipe());
+        assertTrue(replayed.getReply().contains("고추 3개"));
+        verify(writer).confirmServings(46L, 2);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "고추 2개 넣은, 청양고추, 2, 46, true",
+            "고추를 두 개 넣은, 고추, 3, 46, true",
+            "고추2개 넣은, 고추, 3, 46, true",
+            "고추 2개 넣은, 고추, 3, 47, false",
+            "고추 2개 넣은, 고추, 2, 46, false",
+            "청양고추 2개 넣은, 고추, 3, 46, false",
+            "익숙한 방식으로 끓인, 고추, 3, 46, false"
+    })
+    void resolvesSameDishOnlyWithUniqueAmountAndIngredientEvidence(
+            String evidence, String secondIngredient, int secondAmount, long modelSelection, boolean expectedRecipe) {
+        var yesterday = LocalDate.of(2026, 11, 27);
+        var first = confirmedCooking(46L, yesterday, "고추", 2);
+        var second = confirmedCooking(47L, yesterday, secondIngredient, secondAmount);
+        when(feedback.findNamedConfirmed(eq(20L), eq(yesterday), contains("김치찌개"), any()))
+                .thenReturn(List.of(second, first));
+        when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
+                new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
+        when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
+        interpret("{\"action\":\"COOKED_YESTERDAY\",\"feedbackId\":%d}".formatted(modelSelection));
+
+        var result = handle("어제 김치찌개에 " + evidence + " 버전을 3인분으로 알려줘");
+
+        if (expectedRecipe) {
+            assertNotNull(result.getRecipe());
+            assertTrue(result.getReply().contains("고추 3개"));
+        } else {
+            assertNull(result.getRecipe());
+            assertTrue(result.getReply().contains("기록이 여러 건"));
+        }
+        verifyNoInteractions(writer);
+    }
+
+    private RecipeCookingFeedback confirmedCooking(long id, LocalDate date, String ingredient, int amount) {
+        var change = new RecipeCookingFeedback();
+        change.setMessageId(id);
+        change.setCardId(originCard.getId());
+        change.setCookedOn(date);
+        change.setCookedServings(2);
+        change.setIngredient(ingredient);
+        change.setAmount(java.math.BigDecimal.valueOf(amount));
+        change.setUnit("개");
+        return change;
+    }
+
     private void interpret(String json) {
         when(llm.getChatResponse(eq(LlmService.Task.RECIPE_CONTINUITY), anyString(), anyList())).thenReturn(Mono.just(json));
     }

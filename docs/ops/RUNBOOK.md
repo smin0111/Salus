@@ -20,23 +20,26 @@
 
 ## 3. 백업과 복구
 - 백업: `BACKUP_KEY_FILE=~/.salus-backup.key scripts/beta/backup-mysql.sh`
-  - 저장: `~/salus-backups/salus-mysql-<시각>.sql.gz.enc`(AES-256, 키 파일 필수) + `.sha256`
+  - 저장: `~/salus-backups/salus-mysql-<시각>.<고유값>.sql.gz.enc`(AES-256, 키 파일 필수)과 같은 이름의 `.sha256` 파일. 같은 초에 여러 번 실행해도 각각 보관하며, 체크섬을 먼저 저장한 뒤 백업 파일이 나타납니다.
   - 보관: `BACKUP_RETENTION_DAYS`(기본 14일). 처리방침 4절 "백업 보관 기간"과 같은 값으로 정합니다: 14일(2026-10-31 확정)
   - 외부 보관 위치: [작성 필요]. 키 파일은 백업과 다른 곳에 둡니다.
   - 배포 전 백업도 이 스크립트로만 만듭니다. `mysqldump > *.sql` 같은 평문 덤프는 만들지 않습니다.
+  - Docker 응답 제한에 `python3`를 사용합니다. 컨테이너 조회는 최대 15초, 데이터 덤프는 최대 15분입니다. 조회나 덤프가 중단되면 기존 백업을 유지하고 이번 실행의 작업 파일을 정리합니다.
   - 예전 평문 덤프(`~/salus-beta-backups/*.sql`)는 `BACKUP_KEY_FILE=... scripts/beta/encrypt-legacy-backups.sh`로 암호화해 옮깁니다(`DRY_RUN=1`로 먼저 확인). 원래 날짜를 유지해 14일 정리 대상이 됩니다.
   - 주기: [작성 필요] (예: 매일 새벽 launchd/cron)
 - 복구 확인(임시 컨테이너, 운영 DB 불변): `BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`
   - 백업과 같은 위치에 `.sha256` 파일을 둡니다. Docker 응답 제한에 `python3`를 사용합니다. 데이터 적재는 최대 15분이며, 임시 컨테이너 정리를 확인하지 못하면 이름을 표시하고 실패로 종료합니다.
-  - CI의 MySQL 통합 테스트가 끝난 뒤 같은 테스트 DB를 암호화해 별도 컨테이너에 복구합니다. 복구된 Flyway 버전이 저장소의 마지막 마이그레이션과 일치해야 통과합니다.
+  - 예전 덤프에 DB 생성·선택 구문이 없으면 `RESTORE_DATABASE` 환경변수에 원래 Salus DB 이름을 지정합니다. 예를 들어 원래 이름이 `mychefai`라면 `RESTORE_DATABASE=mychefai BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`을 실행합니다. 임시 컨테이너에서만 이 이름으로 DB를 준비합니다.
+  - CI의 MySQL 통합 테스트가 끝난 뒤 같은 테스트 DB의 암호화 백업을 동시에 두 건 생성합니다. 두 건의 체크섬을 확인한 뒤 한 건을 별도 컨테이너에 복구합니다. DB 선택 구문이 없는 옛 방식 덤프도 별도 컨테이너에 복구합니다. 두 복구의 Flyway 버전이 저장소의 마지막 마이그레이션과 일치해야 통과합니다.
   - 체크섬, 복구, 테이블 수, Flyway 마지막 버전·실패 0건을 확인합니다. 2026-11-30 합성 데이터로 채운 임시 DB에서 암호화 백업과 별도 컨테이너 복구 리허설을 통과했습니다(V35, 테이블 44개, Flyway 실패 기록 0건).
   - 2026-12-01에는 로컬 MySQL 8.4의 임시 DB에서 V36을 적용한 뒤 암호화 백업을 별도 인스턴스에 복구해 테이블 수, Flyway 이력, 합성 데이터가 일치하는 것을 확인했습니다.
-- 실제 복구(운영 DB 교체)는 데이터 손실이 생기므로 운영 책임자가 직접 판단합니다.
-  1. 쓰기 중단(MySQL은 유지): `C stop web admin backend`
-  2. 현재 DB 백업: `BACKUP_KEY_FILE=... scripts/beta/backup-mysql.sh` (MySQL 컨테이너가 살아 있어야 함)
-  3. 복구할 백업을 `restore-mysql-check.sh`로 먼저 확인
-  4. 복구 실행: [작성 필요 — 볼륨 교체 또는 덤프 적재 방식을 정해 리허설 후 적기]
-  5. `C start backend admin web` 후 로그인·대화·내 레시피 확인
+- 실제 복구(운영 DB 교체)는 복원 시점 이후 쓰기를 잃을 수 있어 운영 책임자가 결정합니다.
+  1. 복구할 백업과 함께 돌아갈 코드 커밋 및 그 커밋의 마지막 Flyway 버전을 기록합니다. 원본 컨테이너가 살아 있으면 현재 마운트를 기록합니다. `docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/mysql"}}{{.Name}}{{end}}{{end}}' "$(C ps -q mysql)"`
+  2. 복구본을 미리 준비합니다. `BACKUP_KEY_FILE=... scripts/beta/stage-mysql-restore.sh <백업> .env.beta <Flyway 숫자 버전>`을 실행합니다. 별도 프로젝트에서 MySQL만 사용하며, 서비스 계정의 접속과 Flyway 버전·실패 건수·핵심 테이블을 확인한 후 새 볼륨을 남깁니다. 같은 DB 이름과 접속 설정을 유지합니다.
+  3. 쓰기를 멈춥니다. `C stop web admin backend` 뒤 원본 MySQL이 읽히면 `BACKUP_KEY_FILE=... scripts/beta/backup-mysql.sh`로 현재 데이터를 보관합니다. 기존 볼륨과 기존 볼륨 지정값도 원복용으로 유지합니다.
+  4. `.env.beta`의 `SALUS_MYSQL_VOLUME`과 `SALUS_MYSQL_VOLUME_EXTERNAL`을 준비 명령이 출력한 두 값으로 저장합니다. 셸에 같은 이름의 변수가 설정되어 있으면 제거한 뒤 `C up -d --no-deps --force-recreate --wait mysql`을 실행합니다. 1단계의 마운트 확인 명령으로 새 볼륨 이름이 실제로 연결됐는지 확인합니다.
+  5. 복구 대상 코드로 `C up -d --build --wait backend`를 실행하고 백엔드 로그에서 Flyway 오류가 없는지 확인합니다. 점검 중에는 1회 결제와 월 구독을 비활성 상태로 둡니다. 검증이 끝나면 `C up -d --build --wait admin web`을 실행해 로그인·대화·내 레시피를 확인합니다.
+  6. 원복이 필요하면 웹·어드민·백엔드를 다시 멈추고 기존 코드와 기존 볼륨 지정값을 복원합니다. 원래 두 변수를 쓰지 않았다면 `.env.beta`에서 제거합니다. 4단계와 같은 MySQL 재생성 명령으로 원본 마운트를 확인한 뒤 5단계로 복귀합니다. 두 볼륨은 후속 확인이 끝날 때까지 보존합니다.
 - Redis(AOF 영속)는 6시간짜리 작업 세션만 있어 백업하지 않습니다. 탈퇴자의 사본은 TTL 만료로 사라집니다.
 
 ## 4. 배포와 롤백

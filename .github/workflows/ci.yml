@@ -112,16 +112,79 @@ jobs:
           export BACKUP_DIR="$work/archives"
           export LEGACY_BACKUP_DIR="$work/no-legacy"
           openssl rand -base64 48 > "$BACKUP_KEY_FILE"
-          bash ../scripts/beta/backup-mysql.sh
+          bash ../scripts/beta/backup-mysql.sh &
+          first_backup=$!
+          bash ../scripts/beta/backup-mysql.sh &
+          second_backup=$!
+          backup_status=0
+          wait "$first_backup" || backup_status=1
+          wait "$second_backup" || backup_status=1
+          test "$backup_status" -eq 0
 
           expected_version="$(printf '%s\n' src/main/resources/db/migration/V*__*.sql \
             | sed -nE 's|.*/V([0-9]+)__.*|\1|p' | sort -n | tail -n 1)"
           test -n "$expected_version"
           shopt -s nullglob
           archives=("$BACKUP_DIR"/*.sql.gz.enc)
-          test "${#archives[@]}" -eq 1
+          test "${#archives[@]}" -eq 2
+          for archive in "${archives[@]}"; do
+            test "$(shasum -a 256 "$archive" | awk '{print $1}')" = "$(cat "$archive.sha256")"
+          done
           bash ../scripts/beta/restore-mysql-check.sh "${archives[0]}" | tee "$work/restore.log"
           grep -Fq "Flyway 마지막 버전=V$expected_version 실패 기록=0" "$work/restore.log"
+
+          # 예전 mysqldump 형식에는 CREATE DATABASE/USE가 없습니다.
+          legacy_archive="$work/legacy.sql.gz.enc"
+          docker exec "$MYSQL_CONTAINER" sh -c \
+            'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --set-gtid-purged=OFF "$MYSQL_DATABASE"' \
+            | gzip -9 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" -out "$legacy_archive"
+          shasum -a 256 "$legacy_archive" | awk '{print $1}' > "$legacy_archive.sha256"
+          RESTORE_DATABASE=salus_it bash ../scripts/beta/restore-mysql-check.sh "$legacy_archive" | tee "$work/legacy-restore.log"
+          grep -Fq "Flyway 마지막 버전=V$expected_version 실패 기록=0" "$work/legacy-restore.log"
+
+      - name: 복구 볼륨 전환과 원복 확인
+        timeout-minutes: 10
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          MYSQL_DATABASE: salus_it
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/salus-switch.XXXXXX")"
+          staged_volume=
+          C() { docker compose -p salus-ci-switch --env-file ../.env.example -f ../docker-compose.prod.yml "$@"; }
+          cleanup() {
+            C down --volumes >/dev/null 2>&1 || true
+            if [ -n "$staged_volume" ]; then docker volume rm "$staged_volume" >/dev/null 2>&1 || true; fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          export BACKUP_KEY_FILE="$work/key" BACKUP_DIR="$work/archives" LEGACY_BACKUP_DIR="$work/no-legacy"
+          openssl rand -base64 48 > "$BACKUP_KEY_FILE"
+          sql='exec mysql --protocol=TCP -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --database="$MYSQL_DATABASE" -NB -e "$1"'
+          docker exec "$MYSQL_CONTAINER" sh -ec "$sql" sh \
+            'CREATE TABLE ci_restore_marker (value INT NOT NULL); INSERT INTO ci_restore_marker VALUES (41)'
+          bash ../scripts/beta/backup-mysql.sh
+          expected_version="$(printf '%s\n' src/main/resources/db/migration/V*__*.sql \
+            | sed -nE 's|.*/V([0-9]+)__.*|\1|p' | sort -n | tail -n 1)"
+          shopt -s nullglob
+          archives=("$BACKUP_DIR"/*.sql.gz.enc)
+          test "${#archives[@]}" -eq 1
+          stage_result="$(bash ../scripts/beta/stage-mysql-restore.sh "${archives[0]}" ../.env.example "$expected_version")"
+          staged_volume="$(printf '%s\n' "$stage_result" | sed -nE 's/^SALUS_MYSQL_VOLUME=(salus-restore-[0-9a-f]{16}_salus-mysql-data)$/\1/p')"
+          test -n "$staged_volume"
+
+          C up -d --no-deps --wait --wait-timeout 90 mysql
+          C exec -T mysql sh -ec "$sql" sh \
+            'CREATE TABLE ci_restore_marker (value INT NOT NULL); INSERT INTO ci_restore_marker VALUES (17)'
+          read_marker() { C exec -T mysql sh -ec "$sql" sh 'SELECT value FROM ci_restore_marker'; }
+          test "$(read_marker)" = 17
+          SALUS_MYSQL_VOLUME="$staged_volume" SALUS_MYSQL_VOLUME_EXTERNAL=true \
+            C up -d --no-deps --force-recreate --wait --wait-timeout 90 mysql
+          test "$(SALUS_MYSQL_VOLUME="$staged_volume" SALUS_MYSQL_VOLUME_EXTERNAL=true read_marker)" = 41
+          C up -d --no-deps --force-recreate --wait --wait-timeout 90 mysql
+          test "$(read_marker)" = 17
 
   admin-build:
     name: 어드민 빌드와 보안 검사

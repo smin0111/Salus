@@ -57,6 +57,7 @@ class RecipeContinuityService {
             cards는 현재 대화에 나온 레시피입니다. cookedYesterday와 preferred는 다른 대화에서 저장한 기록도 포함할 수 있습니다.
             cards가 비어도 저장된 기록을 요청하면 cookedYesterday 또는 preferred에서 찾으세요. 현재 대화의 카드가 없다면 RECORD를 선택하지 마세요.
             어제 만든 요리가 여러 개면 현재 발화에 이름이나 구체적인 변경이 있을 때만 하나를 고르세요.
+            같은 요리의 조리 기록이 여러 건이면 사용자가 말한 재료와 양이 addition과 일치하는 기록을 고르세요.
             RECORD는 실제로 조리한 변경을 말하거나, 특정 레시피의 변경을 앞으로도 적용해 달라고 할 때입니다.
             먼저 현재 userText에 실제 조리 경험 또는 다음에도 적용하라는 요청이 있는지 판단하세요.
             본인의 조리 변경이나 이후 적용 요청 없이 이번 답만 수정하는 요청, 가정, 질문, 단순 평가, 타인의 조리 이야기, 실행하지 않은 변경은 NONE입니다.
@@ -211,8 +212,23 @@ class RecipeContinuityService {
         return Mono.defer(() -> {
             var stored = cards.findTop5ByChatSessionIdAndUserIdOrderByIdDesc(session.getId(), session.getUserId());
             LocalDate today = LocalDate.now(clock);
-            var cooked = feedback.findCookedOn(session.getUserId(), today.minusDays(1), PageRequest.of(0, 6));
-            var preferred = feedback.findPreferred(session.getUserId(), PageRequest.of(0, 5));
+            var history = messages.resolveHistoryForAi(session, request);
+            String lookupText = compact(text);
+            if (requestedServings(text) != null && history.size() >= 2) {
+                var previous = history.get(history.size() - 2);
+                var answer = history.get(history.size() - 1);
+                if ("user".equals(previous.getRole()) && "model".equals(answer.getRole())
+                        && answer.getContent().contains("인분을 계산할게요.")
+                        && (answer.getContent().endsWith("몇 인분이었나요?") || answer.getContent().endsWith("몇 인분 기준인가요?"))) {
+                    lookupText += " " + compact(previous.getContent());
+                }
+            }
+            LocalDate yesterday = today.minusDays(1);
+            var cookedPage = PageRequest.of(0, 6);
+            var namedCooked = feedback.findNamedConfirmed(session.getUserId(), yesterday, lookupText, cookedPage);
+            var cooked = namedCooked.isEmpty() ? feedback.findCookedOn(session.getUserId(), yesterday, cookedPage) : namedCooked;
+            var preferred = feedback.findNamedConfirmed(session.getUserId(), null, lookupText, PageRequest.of(0, 5));
+            boolean narrowedCookingByTitle = !namedCooked.isEmpty();
             Long latest = stored.isEmpty() ? null : stored.get(0).getId();
             Map<Long, Origin> sessionOrigins = new LinkedHashMap<>();
             stored.forEach(card -> readOrigin(card).ifPresent(origin -> sessionOrigins.put(card.getId(), origin)));
@@ -227,7 +243,6 @@ class RecipeContinuityService {
             if (origins.isEmpty()) {
                 return Mono.empty();
             }
-            var history = messages.resolveHistoryForAi(session, request);
             if (DIRECT_SERVINGS_ANSWER.matcher(text).matches()) {
                 var confirmed = confirmServings(session, text, context, null, origins, cooked, preferred, history);
                 if (confirmed != null) {
@@ -259,7 +274,7 @@ class RecipeContinuityService {
                                             sessionOrigins.get(decision.cardId()), today));
                         }
                         return Mono.justOrEmpty(decide(decision, session, text, context,
-                                latest, origins, cooked, preferred, history));
+                                latest, origins, cooked, preferred, history, narrowedCookingByTitle));
                     });
         });
     }
@@ -286,7 +301,7 @@ class RecipeContinuityService {
 
     private ChatDto.Response decide(Decision decision, ChatSession session, String text, SafetyContext context,
             Long latest, Map<Long, Origin> origins, List<RecipeCookingFeedback> cooked,
-            List<RecipeCookingFeedback> preferred, List<ChatDto.Message> history) {
+            List<RecipeCookingFeedback> preferred, List<ChatDto.Message> history, boolean narrowedCookingByTitle) {
         if (decision == null || decision.action() == null) {
             return null;
         }
@@ -301,12 +316,15 @@ class RecipeContinuityService {
                         : render(session, text, context, origins.get(latest.equals(decision.cardId()) ? latest : null), null, servings);
             }
             case COOKED_YESTERDAY -> {
-                if (cooked.size() > 1 && (cooked.size() == 6 || !confirmedDish(text, decision.feedbackId(), cooked, origins))) {
+                if (cooked.size() > 1 && (cooked.size() == 6 || !identifiedCooking(text, decision.feedbackId(), cooked, origins))) {
                     yield reply(session, text, "어제 조리한 기록이 여러 건이에요. 요리 이름이나 추가한 재료와 양을 알려 주세요.");
                 }
                 var match = select(cooked, decision.feedbackId());
-                yield match == null ? reply(session, text, "저장된 조리 기록에서 어제 만든 레시피를 찾지 못했어요. 요리 이름을 알려 주세요.")
-                        : render(session, text, context, origins.get(match.getCardId()), match, requestedServings(text));
+                if (match == null || (cooked.size() == 1 && narrowedCookingByTitle
+                        && !identifiedCooking(text, decision.feedbackId(), cooked, origins))) {
+                    yield reply(session, text, "저장된 조리 기록에서 어제 만든 레시피를 찾지 못했어요. 요리 이름을 알려 주세요.");
+                }
+                yield render(session, text, context, origins.get(match.getCardId()), match, requestedServings(text));
             }
             case PREFERRED -> {
                 var match = select(preferred, decision.feedbackId());
@@ -604,17 +622,23 @@ class RecipeContinuityService {
         if (ingredient == null || !INGREDIENT.matcher(ingredient).matches() || unit == null || !UNITS.contains(unit)
                 || amount == null || amount.signum() <= 0 || amount.compareTo(BigDecimal.valueOf(10000)) > 0
                 || amount.stripTrailingZeros().scale() > 2 || !containsEvidence(text, evidence)
-                || !Pattern.compile("(?<![가-힣A-Za-z0-9])" + Pattern.quote(ingredient)
-                + "(?:을|를|은|는|이|가|도)?(?![가-힣A-Za-z0-9])").matcher(evidence).find()) {
+                || !Pattern.compile(ingredientExpression(ingredient) + "(?![가-힣A-Za-z0-9])").matcher(evidence).find()) {
             return false;
         }
+        return Pattern.compile(quantityExpression(amount, unit)).matcher(evidence).find();
+    }
+
+    private static String ingredientExpression(String ingredient) {
+        return "(?<![가-힣A-Za-z0-9])" + Pattern.quote(ingredient) + "(?:을|를|은|는|이|가|도)?";
+    }
+
+    private static String quantityExpression(BigDecimal amount, String unit) {
         String number = Pattern.quote(amount.stripTrailingZeros().toPlainString());
         String amountExpression = number + (amount.stripTrailingZeros().scale() <= 0 ? "(?:\\.0+)?" : "0*");
         if (amount.stripTrailingZeros().scale() <= 0 && amount.intValue() >= 1 && amount.intValue() <= 5) {
             amountExpression += "|" + List.of("한", "두", "세", "네", "다섯").get(amount.intValue() - 1);
         }
-        return Pattern.compile("(?<![0-9./])(?:" + amountExpression + ")\\s*" + Pattern.quote(unit)
-                + "(?![A-Za-z])").matcher(evidence).find();
+        return "(?<![0-9./])(?:" + amountExpression + ")\\s*" + Pattern.quote(unit) + "(?![A-Za-z])";
     }
 
     private static boolean possibleSameIngredient(String catalogName, String reportedName) {
@@ -696,18 +720,15 @@ class RecipeContinuityService {
         return items.stream().filter(item -> item.getMessageId().equals(id)).findFirst().orElse(null);
     }
 
-    private static boolean confirmedDish(String text, Long id, List<RecipeCookingFeedback> items, Map<Long, Origin> origins) {
-        var selected = select(items, id);
-        if (selected == null || !describesCooking(text, selected, origins)) {
-            return false;
-        }
-        return items.stream().filter(item -> item != selected).noneMatch(item -> describesCooking(text, item, origins));
-    }
-
-    private static boolean describesCooking(String text, RecipeCookingFeedback item, Map<Long, Origin> origins) {
-        Origin origin = origins.get(item.getCardId());
-        boolean mentionsAddition = compact(text).contains(compact(addition(item)));
-        return origin != null && (namesDish(text, origin) || mentionsAddition);
+    private static boolean identifiedCooking(String text, Long id, List<RecipeCookingFeedback> items, Map<Long, Origin> origins) {
+        var readable = items.stream().filter(item -> origins.containsKey(item.getCardId())).toList();
+        var named = readable.stream().filter(item -> namesDish(text, origins.get(item.getCardId()))).toList();
+        var mentionedChanges = (named.isEmpty() ? readable : named).stream()
+                .filter(item -> Pattern.compile(ingredientExpression(item.getIngredient()) + "\\s*"
+                        + quantityExpression(item.getAmount(), item.getUnit())).matcher(text).find())
+                .toList();
+        var matches = mentionedChanges.isEmpty() ? named : mentionedChanges;
+        return matches.size() == 1 && matches.get(0).getMessageId().equals(id);
     }
 
     private static boolean namesDish(String text, Origin origin) {

@@ -21,13 +21,18 @@ public interface RecipeCookingFeedbackRepository extends JpaRepository<RecipeCoo
             """)
     List<RecipeCookingFeedback> findCookedOn(Long userId, LocalDate date,
             Pageable page);
-    @Query("""
-            select f from RecipeCookingFeedback f, ChatRecipeCard c
-            where f.cardId = c.id and c.userId = :userId
-                and f.confirmed = true and f.preferred = true
-            order by f.messageId desc
-            """)
-    List<RecipeCookingFeedback> findPreferred(Long userId, Pageable page);
+    // 날짜 없이 조회하면 요리별 선호, 날짜를 주면 그날 실제 조리한 기록입니다.
+    @Query(value = """
+            select f.* from recipe_cooking_feedback f join chat_recipe_cards c on f.card_id = c.id
+            where c.user_id = :userId and f.confirmed = true and c.provenance = 'APPROVED_CATALOG'
+                and ((:date is null and f.preferred = true) or f.cooked_on = :date)
+                and locate(
+                    nullif(regexp_replace(c.card_json->>'$.title', '[[:space:]]+', ''), '') collate utf8mb4_bin,
+                    cast(:text as char character set utf8mb4) collate utf8mb4_bin
+                ) > 0
+            order by f.message_id desc
+            """, nativeQuery = true)
+    List<RecipeCookingFeedback> findNamedConfirmed(Long userId, LocalDate date, String text, Pageable page);
 
     @Query("""
             select f from RecipeCookingFeedback f, ChatRecipeCard c

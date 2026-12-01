@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
@@ -42,6 +42,8 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
     const [summary, setSummary] = useState(null);
     const [loading, setLoading] = useState(Boolean(token));
     const [deleting, setDeleting] = useState(false);
+    const deleteRequestInFlight = useRef(false);
+    const [deletionError, setDeletionError] = useState('');
     // 탈퇴 본인 확인: 서버가 알려 준 확인 수단(EMAIL=비밀번호, 소셜 제공자)과 비밀번호 입력 칸 상태
     const [deletionMethods, setDeletionMethods] = useState(null);
     const [deletionPassword, setDeletionPassword] = useState('');
@@ -140,7 +142,9 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
     // 서버에서 계정과 개인 데이터를 삭제한 뒤, 앱의 로그인 정보도 지우고 채팅 화면으로 이동합니다.
     // 최근 10분 안에 로그인하지 않았으면 서버가 403 REAUTH_REQUIRED와 확인 수단을 돌려주므로 본인 확인을 받습니다.
     const deleteAccount = async (proof = null) => {
-        if (!token) return;
+        if (!token || deleteRequestInFlight.current) return;
+        deleteRequestInFlight.current = true;
+        setDeletionError('');
         setDeleting(true);
         try {
             await axios.delete(`${config.API_BASE_URL}/users/me`, {
@@ -156,14 +160,19 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
             if (isAuthError(error)) return;
             const data = error?.response?.data;
             if (data?.error === 'REAUTH_REQUIRED') {
+                // 이어지는 소셜 재인증이 끝나면 인증 정보를 담은 새 요청을 보냅니다.
+                deleteRequestInFlight.current = false;
                 await startDeletionReauth(Array.isArray(data.methods) ? data.methods : []);
                 return;
             }
-            if (data?.error !== 'REAUTH_FAILED' && data?.error !== 'PAYMENT_IN_PROGRESS') {
-                console.error('계정 삭제 실패:', error);
+            if (data?.error === 'REAUTH_FAILED' || data?.error === 'PAYMENT_IN_PROGRESS') {
+                setDeletionError(getErrorMessage(error, '계정 삭제를 완료하지 못했어요.'));
+            } else {
+                // 요청 오류 객체에는 본인 확인 정보가 담길 수 있습니다.
+                setDeletionError('삭제 결과를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
             }
-            showMessage('삭제 실패', getErrorMessage(error, '계정 삭제 중 문제가 발생했습니다.'));
         } finally {
+            deleteRequestInFlight.current = false;
             setDeleting(false);
         }
     };
@@ -193,10 +202,12 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
     };
 
     const submitDeletionPassword = async () => {
+        if (deleting || deleteRequestInFlight.current) return;
         if (!deletionPassword) {
-            showMessage('계정 삭제', '비밀번호를 입력해 주세요.');
+            setDeletionError('비밀번호를 입력해 주세요.');
             return;
         }
+        setDeletionPassword('');
         await deleteAccount({ password: deletionPassword });
     };
 
@@ -373,13 +384,18 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                         <Ionicons name="person-remove-outline" size={18} color={colors.error} />
                         <Text style={styles.deleteButtonText}>{deleting ? '삭제 중...' : '계정 및 개인 데이터 삭제'}</Text>
                     </TouchableOpacity>
+                    {!!deletionError && <Text accessibilityRole="alert" style={styles.paragraph}>{deletionError}</Text>}
                     {deletionMethods && (
                         <View style={styles.deletionReauth}>
                             <Text style={styles.paragraph}>보안을 위해 비밀번호를 다시 입력하면 바로 삭제돼요.</Text>
                             <TextInput
                                 style={styles.deletionPasswordInput}
                                 value={deletionPassword}
-                                onChangeText={setDeletionPassword}
+                                onChangeText={(value) => {
+                                    setDeletionPassword(value);
+                                    setDeletionError('');
+                                }}
+                                editable={!deleting}
                                 placeholder="비밀번호"
                                 placeholderTextColor={colors.textTertiary}
                                 secureTextEntry
@@ -400,7 +416,8 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                     style={styles.deletionCancelButton}
-                                    onPress={() => { setDeletionMethods(null); setDeletionPassword(''); }}
+                                    onPress={() => { setDeletionMethods(null); setDeletionPassword(''); setDeletionError(''); }}
+                                    disabled={deleting}
                                     accessibilityRole="button"
                                 >
                                     <Text style={styles.deletionCancelText}>취소</Text>

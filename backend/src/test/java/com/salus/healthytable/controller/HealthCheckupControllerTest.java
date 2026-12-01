@@ -9,18 +9,23 @@ import com.salus.healthytable.service.ConsentService;
 import com.salus.healthytable.service.HealthCheckupAnalysisService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Locale;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -30,6 +35,7 @@ import static org.mockito.Mockito.when;
  */
 class HealthCheckupControllerTest {
 
+    private static final String REQUEST_ID = "98f8fa04-46fb-433f-a01c-2fca11bb38d7";
     private final HealthCheckupRepository healthCheckupRepository = mock(HealthCheckupRepository.class);
     private final HealthCheckupAnalysisService analysisService = mock(HealthCheckupAnalysisService.class);
     private final AuthenticatedUserProvider authenticatedUserProvider = mock(AuthenticatedUserProvider.class);
@@ -53,7 +59,7 @@ class HealthCheckupControllerTest {
         when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
         when(healthCheckupRepository.save(any(HealthCheckup.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        ResponseEntity<HealthCheckup> response = controller.saveCheckup(dto);
+        ResponseEntity<HealthCheckup> response = controller.saveCheckup(dto, null);
 
         ArgumentCaptor<HealthCheckup> captor = ArgumentCaptor.forClass(HealthCheckup.class);
         verify(healthCheckupRepository).save(captor.capture());
@@ -66,6 +72,52 @@ class HealthCheckupControllerTest {
         assertThat(saved.getBmi()).isEqualTo(23.5);
     }
 
+    @Test
+    void duplicateInsertReturnsTheConcurrentWinnersRecord() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
+        var stored = new HealthCheckup();
+        stored.setId(12L);
+        stored.setUserId(7L);
+        stored.setCheckupDate(validDto().getCheckupDate());
+        stored.setHeight(170.0);
+        stored.setWeight(68.0);
+        stored.setBmi(23.5);
+        stored.setSystolicBp(120);
+        stored.setDiastolicBp(80);
+        stored.setFastingGlucose(90);
+        when(healthCheckupRepository.findByUserIdAndClientRequestId(7L, REQUEST_ID))
+                .thenReturn(Optional.empty(), Optional.of(stored));
+        when(healthCheckupRepository.save(any(HealthCheckup.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"));
+
+        assertThat(controller.saveCheckup(validDto(), REQUEST_ID.toUpperCase(Locale.ROOT)).getBody())
+                .isSameAs(stored);
+        verify(consentService).requireConsent(7L);
+    }
+
+    @Test
+    void sameRequestKeyWithDifferentMeasurementsIsRejected() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
+        var stored = new HealthCheckup();
+        stored.setCheckupDate(validDto().getCheckupDate());
+        stored.setWeight(81.0);
+        when(healthCheckupRepository.findByUserIdAndClientRequestId(7L, REQUEST_ID)).thenReturn(Optional.of(stored));
+
+        assertThatThrownBy(() -> controller.saveCheckup(validDto(), REQUEST_ID))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        verify(healthCheckupRepository, never()).save(any(HealthCheckup.class));
+    }
+
+    @Test
+    void invalidRequestKeyIsRejectedBeforeReadingOrSavingRecords() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
+
+        assertThatThrownBy(() -> controller.saveCheckup(validDto(), "invalid"))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(healthCheckupRepository);
+    }
+
     // 검진일이 없으면 저장 전에 거부해야 합니다.
     @Test
     void saveCheckupRejectsMissingDateBeforeSaving() {
@@ -73,7 +125,7 @@ class HealthCheckupControllerTest {
         dto.setCheckupDate(null);
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
 
-        assertThatThrownBy(() -> controller.saveCheckup(dto))
+        assertThatThrownBy(() -> controller.saveCheckup(dto, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("검진일을 입력해 주세요.");
 
@@ -87,7 +139,7 @@ class HealthCheckupControllerTest {
         dto.setCheckupDate(LocalDate.of(2026, 7, 7));
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
 
-        assertThatThrownBy(() -> controller.saveCheckup(dto))
+        assertThatThrownBy(() -> controller.saveCheckup(dto, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("검진일은 오늘 이후 날짜로 입력할 수 없습니다.");
 
@@ -101,7 +153,7 @@ class HealthCheckupControllerTest {
         dto.setHeight(999.0);
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
 
-        assertThatThrownBy(() -> controller.saveCheckup(dto))
+        assertThatThrownBy(() -> controller.saveCheckup(dto, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("키 값이 올바르지 않습니다.");
 

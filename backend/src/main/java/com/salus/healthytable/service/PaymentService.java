@@ -56,6 +56,8 @@ public class PaymentService {
     private static final long WEBHOOK_TOLERANCE_SECONDS = 5 * 60;
     private static final String WEBHOOK_SECRET_PREFIX = "whsec_";
 
+    private record ConfirmedPayment(String transactionId, int paidAmount) {}
+
     private final PaymentOrderRepository paymentOrderRepository;
     private final UserRepository userRepository;
     private final RestTemplate restTemplate;
@@ -158,8 +160,8 @@ public class PaymentService {
             logPaymentValidationFailure("payment_not_found", userId);
             return new IllegalArgumentException("결제가 완료되지 않은 거래입니다.");
         });
-        String transactionId = requirePaidForOrder(payment, order, userId);
-        paymentTxHelper.completeOrder(order.getId(), transactionId, order.getAmount());
+        ConfirmedPayment confirmed = requirePaidForOrder(payment, order, userId);
+        paymentTxHelper.completeOrder(order.getId(), confirmed.transactionId(), confirmed.paidAmount());
         log.info("Payment verified. userId={}", userId);
         return status(userId);
     }
@@ -195,14 +197,14 @@ public class PaymentService {
                 }
                 continue;
             }
-            String transactionId;
+            ConfirmedPayment confirmed;
             try {
-                transactionId = requirePaidForOrder(found.get(), order, userId);
+                confirmed = requirePaidForOrder(found.get(), order, userId);
             } catch (IllegalArgumentException e) {
                 confirmationPending = true;
                 continue;
             }
-            paymentTxHelper.completeOrder(order.getId(), transactionId, order.getAmount());
+            paymentTxHelper.completeOrder(order.getId(), confirmed.transactionId(), confirmed.paidAmount());
             log.info("Payment reconciled. userId={}", userId);
         }
         PaymentDto.PlusStatus status = status(userId);
@@ -283,14 +285,14 @@ public class PaymentService {
         String status = text(payment.get(), "status");
         Long userId = order.get().getUser() == null ? null : order.get().getUser().getId();
         if ("PAID".equals(status) && order.get().getStatus() == PaymentOrderStatus.PENDING) {
-            String transactionId;
+            ConfirmedPayment confirmed;
             try {
-                transactionId = requirePaidForOrder(payment.get(), order.get(), userId);
+                confirmed = requirePaidForOrder(payment.get(), order.get(), userId);
             } catch (IllegalArgumentException e) {
                 log.warn("Payment webhook ignored. reason=payment_mismatch");
                 return;
             }
-            paymentTxHelper.completeOrder(order.get().getId(), transactionId, order.get().getAmount());
+            paymentTxHelper.completeOrder(order.get().getId(), confirmed.transactionId(), confirmed.paidAmount());
             log.info("Payment completed by webhook.");
         } else if ("CANCELLED".equals(status)) {
             String transactionId = text(payment.get(), "transactionId");
@@ -317,10 +319,10 @@ public class PaymentService {
     }
 
     /**
-     * 포트원 결제 내역이 주문과 맞는지 봅니다. 맞으면 포트원 거래 번호(transactionId)를 돌려줍니다.
+     * 포트원 결제 내역이 주문과 맞는지 봅니다. 맞으면 포트원 거래 번호와 실제 결제액을 돌려줍니다.
      * 값이 없거나 읽을 수 없으면 맞지 않는 것으로 봅니다.
      */
-    private String requirePaidForOrder(JsonNode payment, PaymentOrder order, Long userId) {
+    private ConfirmedPayment requirePaidForOrder(JsonNode payment, PaymentOrder order, Long userId) {
         if (!"PAID".equals(text(payment, "status"))) {
             logPaymentValidationFailure("status_not_paid", userId);
             throw new IllegalArgumentException("결제가 완료되지 않은 거래입니다.");
@@ -337,10 +339,13 @@ public class PaymentService {
             logPaymentValidationFailure("currency_mismatch", userId);
             throw new IllegalArgumentException("결제 통화가 일치하지 않습니다.");
         }
-        JsonNode total = payment.path("amount").path("total");
-        if (!total.isIntegralNumber() || total.longValue() != order.getAmount()) {
-            log.warn("Payment validation failed. reason=amount_mismatch, userId={}, expectedAmount={}, actualAmount={}",
-                    userId, order.getAmount(), total.isIntegralNumber() ? total.longValue() : null);
+        JsonNode amount = payment.path("amount");
+        Integer total = paymentAmount(amount.path("total"));
+        Integer paid = paymentAmount(amount.path("paid"));
+        Integer cancelled = paymentAmount(amount.path("cancelled"));
+        if (!Integer.valueOf(order.getAmount()).equals(total) || !total.equals(paid) || !Integer.valueOf(0).equals(cancelled)) {
+            log.warn("Payment validation failed. reason=amount_mismatch, userId={}, expectedAmount={}, total={}, paid={}, cancelled={}",
+                    userId, order.getAmount(), total, paid, cancelled);
             throw new IllegalArgumentException("결제 금액이 일치하지 않습니다. 의심되는 거래입니다.");
         }
         String transactionId = text(payment, "transactionId");
@@ -348,7 +353,11 @@ public class PaymentService {
             logPaymentValidationFailure("transaction_id_missing", userId);
             throw new IllegalArgumentException("결제 정보가 올바르지 않습니다.");
         }
-        return transactionId;
+        return new ConfirmedPayment(transactionId, paid);
+    }
+
+    private static Integer paymentAmount(JsonNode node) {
+        return node.isIntegralNumber() && node.canConvertToInt() ? node.intValue() : null;
     }
 
     /**
