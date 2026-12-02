@@ -27,7 +27,7 @@
   - 배포 전 백업도 이 스크립트로만 만듭니다. `mysqldump > *.sql` 같은 평문 덤프는 만들지 않습니다.
   - Docker 응답 제한에 `python3`를 사용합니다. 컨테이너 조회는 최대 15초, 데이터 덤프는 최대 15분입니다. 조회나 덤프가 중단되면 기존 백업을 유지하고 이번 실행의 작업 파일을 정리합니다.
   - 예전 평문 덤프(`~/salus-beta-backups/*.sql`)는 `BACKUP_KEY_FILE=... scripts/beta/encrypt-legacy-backups.sh`로 암호화해 옮깁니다(`DRY_RUN=1`로 먼저 확인). 원래 날짜를 유지해 14일 정리 대상이 됩니다.
-  - 주기: [작성 필요] (예: 매일 새벽 launchd/cron)
+  - 정기 실행은 아래 macOS LaunchAgent를 사용합니다.
 - 최신 백업 점검은 `python3 scripts/beta/check-mysql-backup.py`로 실행합니다. `BACKUP_DIR` 또는 기본 백업 폴더에서 가장 최근 암호화 백업의 파일 수정 시각과 체크섬을 확인합니다. 백업을 다른 장치에 복사할 때 원래 수정 시각을 보존합니다. 기본 허용 경과 시간은 24시간이며 `--max-age-hours`로 지정할 수 있습니다. 최신 백업이 없거나 오래됐거나 손상되면 실패로 종료합니다. 실제 복구 가능 여부는 아래 복구 확인으로 검증합니다.
 - 복구 확인(임시 컨테이너, 운영 DB 불변): `BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`
   - 백업과 같은 위치에 `.sha256` 파일을 둡니다. Docker 응답 제한에 `python3`를 사용합니다. 데이터 적재는 최대 15분이며, 임시 컨테이너 정리를 확인하지 못하면 이름을 표시하고 실패로 종료합니다.
@@ -43,6 +43,26 @@
   5. 복구 대상 코드로 `C up -d --build --wait backend`를 실행하고 백엔드 로그에서 Flyway 오류가 없는지 확인합니다. 점검 중에는 1회 결제와 월 구독을 비활성 상태로 둡니다. 검증이 끝나면 `C up -d --build --wait admin web`을 실행해 로그인·대화·내 레시피를 확인합니다.
   6. 원복이 필요하면 웹·어드민·백엔드를 다시 멈추고 기존 코드와 기존 볼륨 지정값을 복원합니다. 원래 두 변수를 쓰지 않았다면 `.env.beta`에서 제거합니다. 4단계와 같은 MySQL 재생성 명령으로 원본 마운트를 확인한 뒤 5단계로 복귀합니다. 두 볼륨은 후속 확인이 끝날 때까지 보존합니다.
 - Redis(AOF 영속)는 6시간짜리 작업 세션과 단기 검색 카운터를 보관하며 별도로 백업하지 않습니다. 작업 세션 사본은 TTL 만료로 사라집니다.
+
+### macOS 정기 백업
+
+기본 일정은 매일 현지 시각 03:00입니다. `--at 19:30`처럼 Docker Desktop과 베타 MySQL이 실행 중인 시간으로 조정할 수 있습니다. 로그인한 사용자에게 등록됩니다. 잠든 동안 놓친 일정은 깨어날 때 실행되고, 전원이 꺼져 있던 동안 놓친 일정은 소급 실행되지 않습니다. [Apple launchd 일정 문서](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html)
+
+1. 베타 호스트에서 `DOCKER_CONTEXT=desktop-linux BACKUP_KEY_FILE=~/.salus-backup.key scripts/beta/backup-mysql.sh`와 최신 백업 점검이 먼저 통과해야 합니다. 정기 작업도 같은 Docker Desktop 컨텍스트의 베타 MySQL을 사용합니다. 등록이나 갱신 전에 기존 작업이 있으면 4단계 명령으로 내립니다.
+2. 저장소 루트에서 실행 파일을 사용자 전용 디렉터리에 두고 설정을 생성합니다. 키는 원래 위치에 두며 plist에는 경로만 저장됩니다. 기본과 다른 위치를 쓰면 생성 명령에 `BACKUP_KEY_FILE`과 `BACKUP_DIR`를 지정합니다.
+
+   ```sh
+   support="$HOME/Library/Application Support/Salus"
+   logs="$HOME/Library/Logs/Salus"
+   agent="$HOME/Library/LaunchAgents/com.salus.mysql-backup.plist"
+   mkdir -p -m 700 "$support" "$logs" "$HOME/Library/LaunchAgents"
+   install -m 700 scripts/beta/backup-mysql.sh scripts/beta/docker-deadline.sh "$support/"
+   (umask 077 && python3 scripts/beta/render-backup-launch-agent.py --at 03:00 > "$agent")
+   plutil -lint "$agent"
+   ```
+
+3. `launchctl bootstrap "gui/$(id -u)" "$agent"`로 등록합니다. `launchctl kickstart "gui/$(id -u)/com.salus.mysql-backup"`로 첫 백업을 실행하고, 완료 후 `launchctl print "gui/$(id -u)/com.salus.mysql-backup"`의 마지막 종료 코드와 `$logs/mysql-backup.log`, `$logs/mysql-backup-error.log`를 확인합니다. 최신 백업 점검도 같은 백업 경로로 실행합니다.
+4. 중지는 `launchctl bootout "gui/$(id -u)/com.salus.mysql-backup"`로 합니다. 다음 로그인 때도 중지하려면 등록 파일을 `LaunchAgents` 폴더 밖으로 옮깁니다.
 
 ## 4. 배포와 롤백
 - 배포: 베타에서 확인한 커밋만 올립니다. `git log -1` 커밋 해시를 기록한 뒤 `start-beta.sh`(compose `--build`).
