@@ -120,14 +120,27 @@ const normalizePaymentId = (value) => {
   return id && id.length <= 100 && !/[\s/\\?#%]/.test(id) ? id : null;
 };
 
+const normalizeLoginReturn = (route) => {
+  const screen = route?.screen;
+  if (screen === 'payment-result') {
+    const paymentId = normalizePaymentId(route.paymentId);
+    return paymentId ? { screen, paymentId } : null;
+  }
+  if (!PROTECTED_SCREENS.includes(screen)) return null;
+  return screen === 'feed' ? { screen, postId: normalizeFeedPostId(route.postId) } : { screen };
+};
+
 const readWebRoute = () => {
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   const path = LEGACY_WEB_PATH_REDIRECTS[pathname] || pathname;
   const query = new URLSearchParams(window.location.search);
   const feedPostId = path === '/feed' ? normalizeFeedPostId(query.get('post')) : null;
-  const paymentId = normalizePaymentId(path === '/payment-result' ? query.get('paymentId')
-    : path === '/login' ? window.history.state?.salusPaymentId : null);
-  return { path, feedPostId, paymentId, screen: WEB_PATH_TO_SCREEN[path] || 'not-found', redirected: path !== pathname };
+  const paymentId = path === '/payment-result' ? normalizePaymentId(query.get('paymentId')) : null;
+  const loginReturn = path === '/login'
+    ? normalizeLoginReturn(window.history.state?.salusLoginReturn
+      ?? { screen: 'payment-result', paymentId: window.history.state?.salusPaymentId })
+    : null;
+  return { path, feedPostId, paymentId, loginReturn, screen: WEB_PATH_TO_SCREEN[path] || 'not-found', redirected: path !== pathname };
 };
 
 // 화면 id → 웹 URL 경로(WEB_PATH_TO_SCREEN의 반대 방향). 목록에 없으면 "/화면id"를 사용합니다.
@@ -168,13 +181,13 @@ export default function AppNavigator() {
     Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().screen : 'chat'
   ));
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [loginDestination, setLoginDestination] = useState(null);
+  const [loginReturn, setLoginReturn] = useState(() =>
+    Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().loginReturn : null);
   const [feedPostId, setFeedPostId] = useState(() =>
     Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().feedPostId : null);
   const [paymentId, setPaymentId] = useState(() =>
     Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().paymentId : null);
   const upgradeReturn = useRef('chat');
-  const loginRouteData = useRef(null);
   const [desktopHistoryOpen, setDesktopHistoryOpen] = useState(readHistoryOpen);
   const [newChatRequested, setNewChatRequested] = useState(false);
   const [chatWasOpened, setChatWasOpened] = useState(false);
@@ -293,10 +306,11 @@ export default function AppNavigator() {
   useEffect(() => {
     if (Platform.OS === 'web') {
       const syncPath = () => {
-        const { path, screen, feedPostId: linkedPostId, paymentId: linkedPaymentId, redirected } = readWebRoute();
+        const { path, screen, feedPostId: linkedPostId, paymentId: linkedPaymentId, loginReturn: resume, redirected } = readWebRoute();
         if (redirected) window.history.replaceState({}, '', path);
         setFeedPostId(linkedPostId);
         setPaymentId(linkedPaymentId);
+        setLoginReturn(resume);
         setCurrentScreen(screen);
       };
 
@@ -319,12 +333,12 @@ export default function AppNavigator() {
     }
 
     // 저장소 복원 중에는 기다리고, 복원이 끝났는데 세션이 없으면 로그인 화면으로 보냅니다.
-    loginRouteData.current = currentScreen === 'feed' && feedPostId ? { postId: feedPostId } : null;
-    setLoginDestination(currentScreen);
+    const resume = normalizeLoginReturn({ screen: currentScreen, postId: feedPostId });
+    setLoginReturn(resume);
     setPaymentId(null);
     setCurrentScreen('login');
     if (Platform.OS === 'web') {
-      window.history.replaceState({}, '', getWebPathForScreen('login'));
+      window.history.replaceState({ salusLoginReturn: resume }, '', '/login');
     }
   }, [authLoading, currentScreen, feedPostId, hasSession]);
 
@@ -361,23 +375,21 @@ export default function AppNavigator() {
    * data: 이동할 화면에 넘길 값(닉네임 화면이면 돌아갈 곳 { returnTo, returnData, cancelTo, cancelData })
    * 웹에서는 history.pushState로 URL도 함께 바꿔 브라우저 뒤로가기가 동작하게 합니다.
    */
-  const handleNavigate = (screen, data = null) => {
+  const handleNavigate = (screen, data = null, { replace = false } = {}) => {
     const linkedPostId = screen === 'feed' ? normalizeFeedPostId(data?.postId) : null;
-    const linkedPaymentId = screen === 'payment-result' || (screen === 'login' && data?.returnTo === 'payment-result')
-      ? normalizePaymentId(data?.paymentId)
-      : null;
+    const linkedPaymentId = screen === 'payment-result' ? normalizePaymentId(data?.paymentId) : null;
     if (!authLoading && isProtectedScreen(screen) && !hasSession) {
       // 클라이언트 보호는 사용자 경험을 위한 1차 방어입니다.
       // 실제 데이터 보호는 백엔드 JWT 인증이 담당하지만, 화면에서도 불필요한 API 호출을 줄입니다.
-      loginRouteData.current = linkedPostId ? { postId: linkedPostId } : null;
-      setLoginDestination(screen);
+      const resume = normalizeLoginReturn({ screen, postId: linkedPostId });
+      setLoginReturn(resume);
       setPaymentId(null);
       if (Platform.OS === 'web') {
         document.activeElement?.blur?.();
       }
       setCurrentScreen('login');
       if (Platform.OS === 'web') {
-        window.history.pushState({}, '', '/login');
+        window.history.pushState({ salusLoginReturn: resume }, '', '/login');
       }
       return;
     }
@@ -385,10 +397,7 @@ export default function AppNavigator() {
     if (screen === 'upgrade' && currentScreen !== 'upgrade') {
       upgradeReturn.current = currentScreen;
     }
-    if (screen === 'login') {
-      loginRouteData.current = null;
-      setLoginDestination(null);
-    }
+    const resume = screen === 'login' ? normalizeLoginReturn({ screen: data?.returnTo, paymentId: data?.paymentId }) : null;
     if (screen === 'nickname') {
       // 다른 화면에서 닉네임이 필요해 넘어온 경우, 정한 뒤(또는 취소하면) 원래 화면으로 돌아갑니다.
       setNicknameReturn(data?.returnTo ? {
@@ -407,14 +416,15 @@ export default function AppNavigator() {
     }
     setFeedPostId(linkedPostId);
     setPaymentId(linkedPaymentId);
+    setLoginReturn(resume);
     setCurrentScreen(screen);
     if (Platform.OS === 'web') {
       const path = getWebPathForScreen(screen);
       const query = screen === 'payment-result' && linkedPaymentId
         ? `?paymentId=${encodeURIComponent(linkedPaymentId)}`
         : linkedPostId ? `?post=${encodeURIComponent(linkedPostId)}` : '';
-      const historyState = screen === 'login' && linkedPaymentId ? { salusPaymentId: linkedPaymentId } : {};
-      if (screen === 'payment-result' && currentScreen === 'login' && data?.replaceLogin) {
+      const historyState = resume ? { salusLoginReturn: resume } : {};
+      if (replace) {
         window.history.replaceState(historyState, '', path + query);
       } else {
         window.history.pushState(historyState, '', path + query);
@@ -517,19 +527,9 @@ export default function AppNavigator() {
         return <AccountSettingsScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'login':
         return <LoginScreen
-          destinationLabel={paymentId ? '결제 결과' : WEB_SCREEN_TITLES[loginDestination]?.[0]}
-          onLogin={() => {
-            const routeData = loginRouteData.current;
-            loginRouteData.current = null;
-            setLoginDestination(null);
-            if (paymentId) handleNavigate('payment-result', { paymentId, replaceLogin: true });
-            else handleNavigate(loginDestination || 'chat', routeData);
-          }}
-          onGuest={() => {
-            loginRouteData.current = null;
-            setLoginDestination(null);
-            handleNavigate('chat');
-          }}
+          destinationLabel={loginReturn?.screen === 'payment-result' ? '결제 결과' : WEB_SCREEN_TITLES[loginReturn?.screen]?.[0]}
+          onLogin={() => handleNavigate(loginReturn?.screen || 'chat', loginReturn, { replace: true })}
+          onGuest={() => handleNavigate('chat', null, { replace: true })}
           onOpenPrivacy={() => handleNavigate('privacy')}
           onOpenTerms={() => handleNavigate('terms')} />;
       case 'upgrade':
