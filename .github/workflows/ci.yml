@@ -149,6 +149,7 @@ jobs:
           for archive in "${archives[@]}"; do
             test "$(shasum -a 256 "$archive" | awk '{print $1}')" = "$(cat "$archive.sha256")"
           done
+          python3 ../scripts/beta/check-mysql-backup.py
           bash ../scripts/beta/restore-mysql-check.sh "${archives[0]}" | tee "$work/restore.log"
           grep -Fq "Flyway 마지막 버전=V$expected_version 실패 기록=0" "$work/restore.log"
 
