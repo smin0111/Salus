@@ -323,9 +323,13 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh salus-web:ci -c 'test "$(id -u)" != "0"'
+          docker run --rm salus-web:ci nginx -t
           docker run -d --name salus-web-ci-check -p 127.0.0.1:18082:8080 salus-web:ci
           trap 'docker rm -f salus-web-ci-check >/dev/null' EXIT
-          curl --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18082/ >/dev/null
+          if ! curl --retry 8 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18082/ >/dev/null; then
+            docker logs salus-web-ci-check
+            exit 1
+          fi
 
       - name: 어드민 이미지 빌드
         run: docker build --build-arg VITE_API_BASE_URL=/api -t salus-admin:ci ./admin
