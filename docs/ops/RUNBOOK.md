@@ -29,6 +29,7 @@
   - 예전 평문 덤프(`~/salus-beta-backups/*.sql`)는 `BACKUP_KEY_FILE=... scripts/beta/encrypt-legacy-backups.sh`로 암호화해 옮깁니다(`DRY_RUN=1`로 먼저 확인). 원래 날짜를 유지해 14일 정리 대상이 됩니다.
   - 정기 실행은 아래 macOS LaunchAgent를 사용합니다.
 - 최신 백업 점검은 `python3 scripts/beta/check-mysql-backup.py`로 실행합니다. `BACKUP_DIR` 또는 기본 백업 폴더에서 가장 최근 암호화 백업의 파일 수정 시각과 체크섬을 확인합니다. 백업을 다른 장치에 복사할 때 원래 수정 시각을 보존합니다. 기본 허용 경과 시간은 24시간이며 `--max-age-hours`로 지정할 수 있습니다. 최신 백업이 없거나 오래됐거나 손상되면 실패로 종료합니다. 실제 복구 가능 여부는 아래 복구 확인으로 검증합니다.
+  - Docker 없이 키와 압축 파일을 확인하려면 `BACKUP_KEY_FILE=~/.salus-backup.key python3 scripts/beta/check-mysql-backup.py --verify-key`를 실행합니다. 복호화한 데이터는 gzip 검사로만 전달되며 파일이나 로그에 저장하지 않습니다.
 - 복구 확인(임시 컨테이너, 운영 DB 불변): `BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`
   - 백업과 같은 위치에 `.sha256` 파일을 둡니다. Docker 응답 제한에 `python3`를 사용합니다. 데이터 적재는 최대 15분이며, 임시 컨테이너 정리를 확인하지 못하면 이름을 표시하고 실패로 종료합니다.
   - 예전 덤프에 DB 생성·선택 구문이 없으면 `RESTORE_DATABASE` 환경변수에 원래 Salus DB 이름을 지정합니다. 예를 들어 원래 이름이 `mychefai`라면 `RESTORE_DATABASE=mychefai BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`을 실행합니다. 임시 컨테이너에서만 이 이름으로 DB를 준비합니다.
