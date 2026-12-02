@@ -2,7 +2,7 @@
 
 # 사용자용 웹 화면(Expo web)을 정적 파일로 만들어 nginx로 내보냅니다.
 # src/secrets.js(gitignored)가 있어야 빌드됩니다. 웹 번들에 들어가는 값은 브라우저에 공개되는 클라이언트 ID뿐이어야 합니다.
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 
 WORKDIR /app
 COPY package*.json ./

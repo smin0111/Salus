@@ -1,6 +1,9 @@
 {
   "name": "salus",
   "version": "1.0.0",
+  "engines": {
+    "node": ">=22"
+  },
   "main": "index.js",
   "scripts": {
     "start": "expo start",
@@ -34,6 +37,12 @@
   },
   "private": true,
   "overrides": {
-    "postcss": "^8.5.10"
+    "postcss": "^8.5.10",
+    "@expo/cli": {
+      "tar": "^8.0.5"
+    },
+    "@react-native/dev-middleware": {
+      "ws": "^6.2.7"
+    }
   }
 }

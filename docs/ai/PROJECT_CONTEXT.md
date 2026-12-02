@@ -101,7 +101,7 @@ Ollama settings live in `application.properties` (`ollama.*`: model `qwen3:8b`, 
 | Run backend | `set -a; source .env; set +a; cd backend && mvn spring-boot:run` (needs MySQL, Redis, secrets) |
 | Live recipe accuracy (needs Ollama, off by default) | `mvn -Dtest=RecipeAccuracyLiveTest -D레시피정확도실행=true test` |
 | (WIP) LLM eval harness | `./eval.sh --mode replay` (no Ollama) / `./eval.sh` |
-| Frontend web export | `cd frontend && npm ci && cp src/secrets.example.js src/secrets.js && npx expo export --platform web --output-dir dist` |
+| Frontend web export (Node.js 22+) | `cd frontend && npm ci && cp src/secrets.example.js src/secrets.js && npx expo export --platform web --output-dir dist` |
 | Admin build | `cd admin && npm ci && npm run build` |
 | Compose/image checks | `docker compose --env-file .env.example -f docker-compose.prod.yml config`; `docker build ./backend` |
 
