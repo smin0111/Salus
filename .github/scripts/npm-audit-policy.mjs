@@ -13,20 +13,6 @@ const severityRank = {
 const policies = {
   frontend: new Map([
     [
-      'https://github.com/advisories/GHSA-w3rx-r6r6-pgpr',
-      {
-        dependency: 'image-size',
-        reason: 'Expo Metro의 빌드 전용 전이 의존성이며 현재 공개된 패치 버전이 없습니다.',
-      },
-    ],
-    [
-      'https://github.com/advisories/GHSA-5p2g-fcmc-qvqq',
-      {
-        dependency: 'image-size',
-        reason: 'Expo Metro의 빌드 전용 전이 의존성이며 현재 공개된 패치 버전이 없습니다.',
-      },
-    ],
-    [
       'https://github.com/advisories/GHSA-vfj7-8cjw-p6xm',
       {
         dependency: 'braces',
