@@ -1,4 +1,4 @@
-# 백업·복구 스크립트에서 쓰는 Docker CLI 시간 제한입니다.
+# 베타 운영 스크립트에서 쓰는 Docker CLI 시간 제한입니다.
 docker_with_deadline() {
     local seconds="$1"
     shift

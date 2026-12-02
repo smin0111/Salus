@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 맥북 베타 서버를 켭니다: Ollama 확인 -> Docker(prod compose) -> 상태 확인 -> Tailscale Funnel -> 잠자기 방지.
-# 사용법: scripts/beta/start-beta.sh   (끄기: scripts/beta/stop-beta.sh)
+# 사용법: scripts/beta/start-beta.sh [--check]   (끄기: scripts/beta/stop-beta.sh)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+source scripts/beta/docker-deadline.sh
 
 ENV_FILE=".env.beta"
 PROJECT="salus-beta"
@@ -12,6 +13,14 @@ CAFFEINATE_PID_FILE="${TMPDIR:-/tmp}/salus-beta-caffeinate.pid"
 REQUIRED_MODELS=("qwen3:8b" "gemma3:4b")
 
 fail() { echo "[중단] $*" >&2; exit 1; }
+
+CHECK_ONLY=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--check) CHECK_ONLY=1 ;;
+    *) fail "사용법: scripts/beta/start-beta.sh [--check]" ;;
+esac
+command -v python3 >/dev/null || fail "Docker 응답 시간 제한에 python3가 필요합니다."
 
 [ -f "$ENV_FILE" ] || fail "$ENV_FILE 이 없습니다. scripts/beta/beta.env.example 을 복사해 값을 채우세요."
 for key in MYSQL_PASSWORD MYSQL_ROOT_PASSWORD JWT_SECRET APP_CORS_ALLOWED_ORIGINS; do
@@ -21,7 +30,7 @@ grep -q "salus.example.ts.net" "$ENV_FILE" && echo "[주의] APP_CORS_ALLOWED_OR
 [ -f searxng/settings.yml ] || fail "searxng/settings.yml 이 없습니다."
 [ -f frontend/src/secrets.js ] || fail "frontend/src/secrets.js 가 없습니다(웹 빌드에 필요)."
 
-WEB_PORT="$(grep -E '^WEB_PORT=' "$ENV_FILE" | cut -d= -f2)"
+WEB_PORT="$(sed -n 's/^WEB_PORT=//p' "$ENV_FILE")"
 WEB_PORT="${WEB_PORT:-8090}"
 
 # 개발 서버(백엔드 8080, Expo 8081)가 켜져 있으면 포트가 겹칩니다.
@@ -31,34 +40,53 @@ for port in 8080 8081 "$WEB_PORT"; do
     fi
 done
 
-docker info >/dev/null 2>&1 || fail "Docker Desktop 이 켜져 있지 않습니다."
+if docker_with_deadline 12 info >/dev/null 2>&1; then
+    :
+else
+    [ "$?" -ne 124 ] || fail "Docker Desktop 이 12초 안에 응답하지 않았습니다."
+    fail "Docker Desktop 상태를 확인할 수 없습니다."
+fi
+docker_with_deadline 15 compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml config --quiet >/dev/null 2>&1 \
+    || fail "Compose 설정을 확인할 수 없습니다. .env.beta 값과 Docker Compose 상태를 점검하세요."
 
 # 1. Ollama: Docker 밖(맥)에서 돌려야 맥북 GPU를 씁니다.
-if ! curl -sf http://localhost:11434/api/tags >/dev/null; then
+ollama_tags() { curl -fs --connect-timeout 2 --max-time 4 http://localhost:11434/api/tags; }
+
+if ! TAGS="$(ollama_tags)"; then
+    [ "$CHECK_ONLY" -eq 0 ] || fail "Ollama 가 응답하지 않습니다. 앱을 켠 뒤 다시 점검하세요."
     echo "Ollama 를 켭니다..."
     if [ -d /Applications/Ollama.app ]; then open -a Ollama; else nohup ollama serve >/dev/null 2>&1 & fi
-    for _ in $(seq 1 30); do curl -sf http://localhost:11434/api/tags >/dev/null && break; sleep 1; done
-    curl -sf http://localhost:11434/api/tags >/dev/null || fail "Ollama 가 응답하지 않습니다."
+    ollama_deadline=$((SECONDS + 30))
+    until TAGS="$(ollama_tags)"; do
+        [ "$SECONDS" -lt "$ollama_deadline" ] || fail "Ollama 가 응답하지 않습니다."
+        sleep 1
+    done
 fi
-TAGS="$(curl -sf http://localhost:11434/api/tags)"
 for model in "${REQUIRED_MODELS[@]}"; do
-    echo "$TAGS" | grep -q "\"$model\"" || fail "Ollama 모델 $model 이 없습니다: ollama pull $model"
+    grep -Fq "\"$model\"" <<< "$TAGS" || fail "Ollama 모델 $model 이 없습니다: ollama pull $model"
 done
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    echo "사전 점검을 통과했습니다."
+    exit 0
+fi
 
 # 2. 서비스 실행(처음이거나 코드가 바뀌었으면 이미지를 다시 만듭니다).
 echo "서비스를 시작합니다(처음에는 빌드에 몇 분 걸립니다)..."
-docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d --build
+docker_with_deadline 1200 compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d --build --wait --wait-timeout 180
 
 # 3. 웹 화면과 /api 경로가 응답할 때까지 기다립니다.
 echo "응답을 기다립니다..."
-for _ in $(seq 1 90); do
-    if curl -sf "http://127.0.0.1:${WEB_PORT}/" >/dev/null \
-        && curl -sf -X POST "http://127.0.0.1:${WEB_PORT}/api/auth/nonce" >/dev/null; then
+READY=0
+ready_deadline=$((SECONDS + 180))
+while [ "$SECONDS" -lt "$ready_deadline" ]; do
+    if curl -fs --max-time 3 "http://127.0.0.1:${WEB_PORT}/" >/dev/null \
+        && curl -fs --max-time 3 -X POST "http://127.0.0.1:${WEB_PORT}/api/auth/nonce" >/dev/null; then
         READY=1; break
     fi
     sleep 2
 done
-[ "${READY:-0}" = 1 ] || fail "3분 안에 응답이 없습니다. 확인: docker compose -p $PROJECT logs backend --tail 100"
+[ "$READY" = 1 ] || fail "3분 안에 응답이 없습니다. 확인: docker compose -p $PROJECT logs backend --tail 100"
 echo "로컬 확인: http://127.0.0.1:${WEB_PORT}"
 
 # 4. 외부 공개(Tailscale Funnel).
