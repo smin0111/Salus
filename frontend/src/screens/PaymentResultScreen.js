@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
 import config from '../config';
@@ -8,11 +8,8 @@ import { Button } from '../components/common';
 import { isAuthError } from '../utils/apiError';
 import { colors } from '../theme/colors';
 
-export default function PaymentResultScreen({ onNavigate }) {
-    const { token, refreshUser, loading: authLoading } = useAuth();
-    const [paymentId] = useState(() => Platform.OS === 'web'
-        ? new URLSearchParams(window.location.search).get('paymentId')
-        : null);
+export default function PaymentResultScreen({ paymentId, onNavigate }) {
+    const { token, refreshUser, loading: authLoading, requestGeneration } = useAuth();
     const [result, setResult] = useState({ state: 'checking' });
     const [attempt, setAttempt] = useState(0);
 
@@ -34,6 +31,7 @@ export default function PaymentResultScreen({ onNavigate }) {
         axios.post(`${config.API_BASE_URL}/payments/verify`, { paymentId }, {
             headers: { Authorization: `Bearer ${token}` },
             signal: controller.signal,
+            _salusAuthGeneration: requestGeneration,
         }).then(({ data }) => {
             if (controller.signal.aborted) return;
             if (data?.success && data.plus?.plusActive) {
@@ -49,7 +47,7 @@ export default function PaymentResultScreen({ onNavigate }) {
             else setResult({ state: 'unconfirmed' });
         });
         return () => controller.abort();
-    }, [authLoading, token, paymentId, attempt]);
+    }, [authLoading, token, paymentId, attempt, requestGeneration]);
 
     const copy = {
         checking: ['결제 확인 중', '서버에서 이 주문의 결제 내역을 확인하고 있어요.'],
