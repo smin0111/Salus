@@ -92,4 +92,26 @@
 3. 정보주체 통지: 인지 후 72시간 이내 원칙(항목, 시점·경위, 피해 최소화 방법, 대응 조치, 문의처). [법률 확인 필요]
 4. 기관 신고: 1천 명 이상, 민감정보 포함, 또는 외부 불법 접근인 경우 개인정보보호위원회·KISA 신고 대상. [법률 확인 필요]
 5. 재발 방지: 원인 수정, 키 교체, 처리방침·런북 갱신, 기록 보관.
-- 키 교체 대상: `JWT_SECRET`, `JWT_ADMIN_SECRET`, `ADMIN_TOTP_ENCRYPTION_KEY`, DB 비밀번호, 소셜 로그인 클라이언트 비밀값, 백업 키. 교체 절차: [작성 필요]
+
+### 인증 키 교체와 세션 폐기
+
+1. 전체 세션을 종료해야 하는 사고라면 외부 접속을 차단하고 로그·상태를 보관한 뒤 `C stop backend`로 토큰 발급과 갱신을 멈춥니다. `.env.beta`에서 `JWT_SECRET`과 `JWT_ADMIN_SECRET`을 각각 새 난수 값으로 교체합니다. 두 키는 서로 달라야 합니다.
+2. 권한 있는 운영 MySQL 세션에서 Salus 데이터베이스를 선택하고 아래 트랜잭션을 실행합니다. 서명 키를 교체하면 기존 액세스 토큰은 거부됩니다. 이 트랜잭션은 DB에 남은 리프레시 토큰과 관리자 세션도 폐기합니다. 폐기 건수를 기록합니다.
+
+   ```sql
+   START TRANSACTION;
+   UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE revoked_at IS NULL;
+   SELECT ROW_COUNT() AS revoked_refresh_tokens;
+   UPDATE admin_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE revoked_at IS NULL;
+   SELECT ROW_COUNT() AS revoked_admin_sessions;
+   COMMIT;
+   ```
+
+3. 관리자 TOTP 암호화 키가 유출됐다면 `ADMIN_TOTP_ENCRYPTION_KEY`를 새 32바이트 난수의 Base64 값으로 교체합니다. 기존 등록은 새 키로 읽을 수 없으므로 영향받은 관리자마다 `ADMIN_ID`에 그 관리자 ID를 지정하고, 서버 전용 터미널에서 `C run --rm --no-deps backend --spring.main.web-application-type=none --admin.cli.reset="$ADMIN_ID"`를 실행합니다. 임시 비밀번호는 출력에 한 번 표시됩니다. 복구 대상을 확인한 뒤 전달하고 만료 전에 비밀번호 변경과 TOTP 재등록을 완료합니다.
+4. 교체한 설정으로 `C up -d --no-deps --force-recreate --wait backend`를 실행합니다. 외부 접속을 열기 전에 보호된 API에서 이전 액세스 토큰·리프레시 토큰을 거부하고, 새 사용자 로그인과 관리자 로그인이 정상인지 확인합니다.
+
+### 다른 자격 증명
+
+- DB 비밀번호는 서비스 계정과 root에 서로 다른 새 비밀번호를 지정하고, `.env.beta`의 `MYSQL_PASSWORD`와 `MYSQL_ROOT_PASSWORD`를 각 계정에 설정한 값으로 맞춥니다. 기존 데이터 볼륨에서는 Compose 환경 변수만 바꿔도 DB 계정의 비밀번호가 자동으로 바뀌지 않습니다. 같은 데이터 볼륨으로 MySQL과 백엔드를 재생성한 뒤 서비스 계정 연결과 암호화 백업을 확인합니다.
+- 소셜 로그인과 외부 API의 비밀값은 발급 서비스에서 교체하고 이전 값을 폐기합니다. 운영 설정을 반영한 뒤 해당 연동을 확인합니다.
+- 백업 키는 새 백업에 새 키를 사용하고, 백업 파일마다 어느 키가 필요한지 비밀값 없이 기록합니다. 기존 암호화 백업을 보관해야 하는 동안에는 이전 키를 분리해 보관하고 복구 가능 여부를 확인합니다.
