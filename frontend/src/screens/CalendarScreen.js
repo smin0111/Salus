@@ -36,10 +36,17 @@ const sameDate = (left, right) => formatDate(left) === formatDate(right);
 const addDays = (date, days) => { const next = new Date(date); next.setDate(next.getDate() + days); return next; };
 const startOfWeek = date => addDays(date, -date.getDay());
 
-// JSON 문자열로 저장된 상세 정보를 객체로 바꿉니다. 형식이 깨졌으면 빈 객체를 반환합니다.
-const parseDetails = value => {
-  if (!value) return {};
-  try { return typeof value === 'string' ? JSON.parse(value) : value; } catch { return {}; }
+// 예전 기록은 상세 정보와 간식 목록이 JSON 문자열로 저장됩니다.
+const parseStoredJson = value => {
+  try { return typeof value === 'string' ? JSON.parse(value) : value; } catch { return null; }
+};
+
+const snackNames = value => {
+  const snacks = parseStoredJson(value);
+  if (!Array.isArray(snacks)) return [];
+  return snacks.map(snack => typeof snack === 'string' ? snack : snack?.name)
+    .filter(name => typeof name === 'string' && name.trim())
+    .map(name => name.trim());
 };
 
 /**
@@ -52,33 +59,34 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
   const [view, setView] = useState('today');
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [displayMonth, setDisplayMonth] = useState(new Date());
-  const [activityData, setActivityData] = useState({});
+  const [activitySnapshot, setActivitySnapshot] = useState(null);
+  const activityData = activitySnapshot?.userId === user?.id ? activitySnapshot?.records || {} : {};
   const [monthlyAnalysis, setMonthlyAnalysis] = useState(null);
   const analysisRequest = useRef(null);
   const [loading, setLoading] = useState(true);
+  const [activityLoading, setActivityLoading] = useState(false);
   const loadSeqRef = useRef(0);
   const [mealError, setMealError] = useState(null);
   const [activityError, setActivityError] = useState(null);
   const [expandedMeal, setExpandedMeal] = useState(null);
 
   // 식단 기록과 활동 기록을 불러와 화면에서 쓰기 쉬운 "날짜 → 기록" 형태로 바꿉니다.
-  const loadData = async () => {
+  const loadData = () => {
     if (!token) return;
     const seq = loadSeqRef.current + 1;
     loadSeqRef.current = seq;
     setLoading(true);
+    setActivityLoading(true);
     setMealError(null);
     setActivityError(null);
-    const [mealsResult, activitiesResult] = await Promise.allSettled([
-      getMealLogs(token),
-      getActivities(token),
-    ]);
-    if (seq !== loadSeqRef.current) return;
+    const isCurrent = () => seq === loadSeqRef.current;
 
-    if (mealsResult.status === 'fulfilled') {
-      const transformed = {};
-      (mealsResult.value.data || []).forEach(log => {
-        transformed[log.recordDate] = {
+    getMealLogs(token).then(({ data }) => {
+      if (!isCurrent()) return;
+      const records = (data || []).filter(log => typeof log?.recordDate === 'string');
+      setMealData(Object.fromEntries(records.map(log => {
+        const details = parseStoredJson(log.mealDetails);
+        return [log.recordDate, {
           breakfast: log.breakfast,
           lunch: log.lunch,
           dinner: log.dinner,
@@ -88,27 +96,36 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
           isAiBreakfast: log.isAiBreakfast,
           isAiLunch: log.isAiLunch,
           isAiDinner: log.isAiDinner,
-          snacks: parseDetails(log.snacks) || [],
-          mealDetails: parseDetails(log.mealDetails),
-        };
-      });
-      setMealData(transformed);
-    } else if (!isAuthError(mealsResult.reason)) setMealError(mealsResult.reason);
+          snacks: snackNames(log.snacks),
+          mealDetails: details && typeof details === 'object' && !Array.isArray(details) ? details : {},
+        }];
+      })));
+    }).catch(error => {
+      if (isCurrent() && !isAuthError(error)) setMealError(error);
+    }).finally(() => {
+      if (isCurrent()) setLoading(false);
+    });
 
-    if (activitiesResult.status === 'fulfilled') {
-      const transformed = {};
-      (activitiesResult.value.data || []).forEach(log => { transformed[log.activityDate] = log; });
-      setActivityData(transformed);
-    } else if (!isAuthError(activitiesResult.reason)) setActivityError(activitiesResult.reason);
-    setLoading(false);
+    getActivities(token).then(({ data }) => {
+      if (!isCurrent()) return;
+      const records = (data || []).filter(log => typeof log?.activityDate === 'string');
+      setActivitySnapshot({ userId: user?.id, records: Object.fromEntries(records.map(log => [log.activityDate, log])) });
+    }).catch(error => {
+      if (isCurrent() && !isAuthError(error)) setActivityError(error);
+    }).finally(() => {
+      if (isCurrent()) setActivityLoading(false);
+    });
   };
 
   // 식사와 활동은 전체 날짜를 조회하므로 달을 넘겨도 다시 요청하지 않습니다.
   useEffect(() => {
     if (isLoggedIn && token) loadData();
-    else setLoading(false);
+    else {
+      setLoading(false);
+      setActivityLoading(false);
+    }
     return () => { loadSeqRef.current += 1; };
-  }, [isLoggedIn, token]);
+  }, [isLoggedIn, token, user?.id]);
 
   const mealLoadFailed = mealError && Object.keys(mealData).length === 0;
   let partialNotice = '';
@@ -186,12 +203,12 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
   // 끼니 카드 하나를 그립니다(메뉴, 칼로리, AI 추천 표시, 레시피 펼치기/식사 추가 버튼).
   const renderMealSlot = slot => {
     const content = slot.id === 'snacks'
-      ? (Array.isArray(selectedMeal.snacks) ? selectedMeal.snacks.map(value => typeof value === 'string' ? value : value.name).filter(Boolean).join(', ') : '')
+      ? selectedMeal.snacks?.join(', ')
       : selectedMeal[slot.id];
     const calorie = selectedMeal[`${slot.id}Calories`];
     const aiField = `isAi${slot.id.charAt(0).toUpperCase()}${slot.id.slice(1)}`;
     const details = selectedMeal.mealDetails?.[slot.id];
-    const fullText = details?.fullText;
+    const fullText = typeof details?.fullText === 'string' ? details.fullText : '';
     const expanded = expandedMeal === slot.id;
     return (
       <View key={slot.id} style={styles.mealRow}>
@@ -322,7 +339,9 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
                 </View>
                 <View style={styles.calendarLegend}>
                   <View style={styles.legendItem}><View style={styles.mealMarker} /><Text style={styles.legendLabel}>식사 기록</Text></View>
-                  <View style={styles.legendItem}><View style={styles.aiMarker} /><Text style={styles.legendLabel}>AI 이용</Text></View>
+                  <View style={styles.legendItem}><View style={styles.aiMarker} /><Text accessibilityLiveRegion="polite" style={styles.legendLabel}>
+                    {activityLoading ? 'AI 이용 기록 불러오는 중…' : 'AI 이용'}
+                  </Text></View>
                 </View>
               </Card>
             )}
