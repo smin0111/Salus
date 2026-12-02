@@ -292,13 +292,23 @@ export default function AppNavigator() {
   const mealOwner = useMemo(() => ({ userId: isLoggedIn ? user?.id : null }), [isLoggedIn, user?.id]);
   const currentMealOwner = useRef(mealOwner);
   currentMealOwner.current = mealOwner;
-  const [mealCache, setMealCache] = useState(() => ({ owner: mealOwner, data: {} }));
+  const [mealCache, setMealCache] = useState(() => ({ owner: mealOwner, data: {}, writeVersion: 0 }));
   const mealData = mealCache.owner === mealOwner ? mealCache.data : {};
-  const setMealData = update => {
+  const mealWriteVersion = mealCache.owner === mealOwner ? mealCache.writeVersion : 0;
+  // 저장 확인 전에 시작된 캘린더 조회가 최신 기록을 덮어쓰지 않게 합니다.
+  const onMealSaved = (update = data => data) => {
     setMealCache(previous => {
       if (currentMealOwner.current !== mealOwner) return previous;
-      const data = previous.owner === mealOwner ? previous.data : {};
-      return { owner: mealOwner, data: typeof update === 'function' ? update(data) : update };
+      const sameOwner = previous.owner === mealOwner;
+      return { owner: mealOwner, data: update(sameOwner ? previous.data : {}),
+        writeVersion: (sameOwner ? previous.writeVersion : 0) + 1 };
+    });
+  };
+  const onMealsLoaded = (data, requestedVersion) => {
+    setMealCache(previous => {
+      const writeVersion = previous.owner === mealOwner ? previous.writeVersion : 0;
+      if (currentMealOwner.current !== mealOwner || writeVersion !== requestedVersion) return previous;
+      return { owner: mealOwner, data, writeVersion };
     });
   };
 
@@ -366,7 +376,7 @@ export default function AppNavigator() {
       { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
     ]);
     setHealthProfile(createEmptyHealthProfile());
-    setMealCache(previous => previous.owner === mealOwner ? previous : { owner: mealOwner, data: {} });
+    setMealCache(previous => previous.owner === mealOwner ? previous : { owner: mealOwner, data: {}, writeVersion: 0 });
     setChatPrompt(null);
   }, [isLoggedIn, user?.id]);
 
@@ -454,7 +464,7 @@ export default function AppNavigator() {
       messages={messages}
       setMessages={setMessages}
       healthProfile={healthProfile}
-      setMealData={setMealData}
+      onMealSaved={onMealSaved}
       isSidebarOpen={isSidebarOpen}
       desktopHistoryOpen={desktopHistoryOpen}
       onCollapseDesktopHistory={() => setDesktopHistoryOpen(false)}
@@ -518,7 +528,8 @@ export default function AppNavigator() {
           }}
           webMode={true} />;
       case 'calendar':
-        return <CalendarScreen mealData={mealData} setMealData={setMealData} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
+        return <CalendarScreen mealData={mealData} mealWriteVersion={mealWriteVersion} onMealsLoaded={onMealsLoaded}
+          isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health':
         return <HealthScreen healthProfile={healthProfile} setHealthProfile={setHealthProfile} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health-checkup':

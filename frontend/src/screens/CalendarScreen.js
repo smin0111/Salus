@@ -54,7 +54,7 @@ const snackNames = value => {
  * 오늘/주간/월간 보기로 끼니별 기록과 칼로리, AI 추천 여부, 저장된 레시피 상세를 보여 주고,
  * 월간 AI 식단 총평을 함께 표시합니다. 식사 추가 버튼은 AI 채팅으로 이동해 추천을 요청합니다.
  */
-export default function CalendarScreen({ mealData, setMealData, onToggleSidebar, onNavigate, webMode = false }) {
+export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoaded, onToggleSidebar, onNavigate, webMode = false }) {
   const { isLoggedIn, token, user } = useAuth();
   const [view, setView] = useState('today');
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -65,26 +65,24 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
   const analysisRequest = useRef(null);
   const [loading, setLoading] = useState(true);
   const [activityLoading, setActivityLoading] = useState(false);
-  const loadSeqRef = useRef(0);
+  const mealLoadSeq = useRef(0);
+  const activityLoadSeq = useRef(0);
   const [mealError, setMealError] = useState(null);
   const [activityError, setActivityError] = useState(null);
   const [expandedMeal, setExpandedMeal] = useState(null);
 
   // 식단 기록과 활동 기록을 불러와 화면에서 쓰기 쉬운 "날짜 → 기록" 형태로 바꿉니다.
-  const loadData = () => {
+  const loadMeals = () => {
     if (!token) return;
-    const seq = loadSeqRef.current + 1;
-    loadSeqRef.current = seq;
+    const seq = ++mealLoadSeq.current;
     setLoading(true);
-    setActivityLoading(true);
     setMealError(null);
-    setActivityError(null);
-    const isCurrent = () => seq === loadSeqRef.current;
+    const isCurrent = () => seq === mealLoadSeq.current;
 
     getMealLogs(token).then(({ data }) => {
       if (!isCurrent()) return;
       const records = (data || []).filter(log => typeof log?.recordDate === 'string');
-      setMealData(Object.fromEntries(records.map(log => {
+      onMealsLoaded(Object.fromEntries(records.map(log => {
         const details = parseStoredJson(log.mealDetails);
         return [log.recordDate, {
           breakfast: log.breakfast,
@@ -99,13 +97,20 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
           snacks: snackNames(log.snacks),
           mealDetails: details && typeof details === 'object' && !Array.isArray(details) ? details : {},
         }];
-      })));
+      })), mealWriteVersion);
     }).catch(error => {
       if (isCurrent() && !isAuthError(error)) setMealError(error);
     }).finally(() => {
       if (isCurrent()) setLoading(false);
     });
+  };
 
+  const loadActivities = () => {
+    if (!token) return;
+    const seq = ++activityLoadSeq.current;
+    setActivityLoading(true);
+    setActivityError(null);
+    const isCurrent = () => seq === activityLoadSeq.current;
     getActivities(token).then(({ data }) => {
       if (!isCurrent()) return;
       const records = (data || []).filter(log => typeof log?.activityDate === 'string');
@@ -117,17 +122,21 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
     });
   };
 
-  // 식사와 활동은 전체 날짜를 조회하므로 달을 넘겨도 다시 요청하지 않습니다.
   useEffect(() => {
-    if (isLoggedIn && token) loadData();
-    else {
-      setLoading(false);
-      setActivityLoading(false);
-    }
-    return () => { loadSeqRef.current += 1; };
+    if (isLoggedIn && token) loadMeals();
+    else setLoading(false);
+    return () => { mealLoadSeq.current += 1; };
+  }, [isLoggedIn, token, user?.id, mealWriteVersion]);
+
+  useEffect(() => {
+    if (isLoggedIn && token) loadActivities();
+    else setActivityLoading(false);
+    return () => { activityLoadSeq.current += 1; };
   }, [isLoggedIn, token, user?.id]);
 
-  const mealLoadFailed = mealError && Object.keys(mealData).length === 0;
+  const loadData = () => { loadMeals(); loadActivities(); };
+  const hasMealData = Object.keys(mealData).length > 0;
+  const mealLoadFailed = mealError && !hasMealData;
   let partialNotice = '';
   if (mealError && activityError) partialNotice = '식사와 활동 기록을 갱신하지 못했어요.';
   else if (mealError) partialNotice = '식사 기록을 갱신하지 못했어요.';
@@ -272,7 +281,7 @@ export default function CalendarScreen({ mealData, setMealData, onToggleSidebar,
           </View>
         ) : null}
 
-        {loading ? <View style={styles.loading}><Skeleton width="42%" height={28} /><Skeleton height={110} style={{ marginTop: spacing.lg }} /><Skeleton height={160} style={{ marginTop: spacing.sm }} /><Skeleton height={160} style={{ marginTop: spacing.sm }} /></View> : mealLoadFailed ? (mealError.response ? <ErrorState description="식사 기록을 불러오지 못했어요." onAction={loadData} /> : <OfflineState onAction={loadData} />) : (
+        {loading && !hasMealData ? <View style={styles.loading}><Skeleton width="42%" height={28} /><Skeleton height={110} style={{ marginTop: spacing.lg }} /><Skeleton height={160} style={{ marginTop: spacing.sm }} /><Skeleton height={160} style={{ marginTop: spacing.sm }} /></View> : mealLoadFailed ? (mealError.response ? <ErrorState description="식사 기록을 불러오지 못했어요." onAction={loadData} /> : <OfflineState onAction={loadData} />) : (
           <>
             {view === 'week' && (
               <Card style={styles.datePicker}>

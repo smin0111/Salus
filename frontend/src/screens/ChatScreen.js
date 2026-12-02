@@ -596,11 +596,11 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
 
 /**
  * 채팅 화면 본체입니다.
- * messages/healthProfile은 부모(AppNavigator)가 가진 상태이며, 식단 저장 결과는 setMealData로 캘린더 상태에 반영합니다.
+ * messages/healthProfile은 부모(AppNavigator)가 가진 상태이며, 식단 저장 성공을 부모에 알립니다.
  */
 // active: 다른 탭을 보는 동안에도 대화·입력·기다리는 답을 잃지 않도록 부모가 이 화면을 숨겨 둔 채 유지합니다. 숨겨진 동안에는 덮는 창을 띄우지 않습니다.
 // pendingPrompt: 다른 화면(식사 기록 등)이 넘긴 질문. 보내지는 않고 새 대화 입력창에 채워 사용자가 고쳐 보낼 수 있게 합니다.
-export default function ChatScreen({ messages, setMessages, healthProfile, setMealData, isSidebarOpen, desktopHistoryOpen = true, onCollapseDesktopHistory, onToggleSidebar, onLoginPress, onNavigate, onCloseSidebar, newChatRequested = false, onNewChatHandled, pendingPrompt = null, onPromptHandled, active = true, webMode = false }) {
+export default function ChatScreen({ messages, setMessages, healthProfile, onMealSaved, isSidebarOpen, desktopHistoryOpen = true, onCollapseDesktopHistory, onToggleSidebar, onLoginPress, onNavigate, onCloseSidebar, newChatRequested = false, onNewChatHandled, pendingPrompt = null, onPromptHandled, active = true, webMode = false }) {
     const { width } = useWindowDimensions();
     const wide = width >= 768;
     const compactChat = width - (wide && desktopHistoryOpen ? 260 : 0) < 600;
@@ -1043,6 +1043,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                 const nextMessages = response.data.mealSaved ? markLatestAiRecipeSaved(prev) : prev;
                 return [...nextMessages, aiMessage];
             });
+            if (response.data.mealSaved) onMealSaved();
 
             // 레시피 답변은 "정리 중" 표시를 650ms 보여 준 뒤 레시피 카드로 바꿉니다.
             if (response.data.recipe) {
@@ -1306,7 +1307,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
             ));
 
             // 저장 결과를 화면 상태에 즉시 반영
-            setMealData(prev => ({
+            onMealSaved(prev => ({
                 ...prev,
                 [dateKey]: {
                     ...(prev[dateKey] || {}),
