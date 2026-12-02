@@ -654,6 +654,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
     const [targetDate, setTargetDate] = useState(new Date());
     const [targetMealType, setTargetMealType] = useState('lunch');
     const [recipeDetails, setRecipeDetails] = useState({ title: '', fullText: '' });
+    const [mealSaving, setMealSaving] = useState(false);
+    const [mealSaveError, setMealSaveError] = useState(null);
+    const mealSaveRequest = useRef(null);
 
     // 음성 읽기(TTS) 상태
     const [speakingMessageId, setSpeakingMessageId] = useState(null);
@@ -715,6 +718,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         setSelectedMessageId(null);
         setSelectedRecipeToAdd(null);
         setRecipeDetails({ title: '', fullText: '' });
+        mealSaveRequest.current = null;
+        setMealSaving(false);
+        setMealSaveError(null);
         setSpeakingMessageId(null);
         setLoadingSessionId(null);
         Speech.stop();
@@ -1238,32 +1244,41 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         setSelectedMessageId(message.id);
         setSelectedRecipeToAdd(title);
         setRecipeDetails({ title: title, fullText: text, recipe });
+        setMealSaveError(null);
         setModalVisible(true);
     };
 
     // 선택한 날짜/끼니로 식단 기록을 저장하고, 캘린더 화면 상태(mealData)에도 바로 반영합니다.
     const confirmAddToPlan = async () => {
-
-
-        if (!isLoggedIn) {
-            Alert.alert("로그인 필요", "식단 기록은 회원만 가능합니다.");
+        if (mealSaveRequest.current) return;
+        if (!isLoggedIn || !token) {
+            setMealSaveError('로그인한 뒤 식사를 기록해 주세요.');
             return;
         }
+        const menuName = selectedRecipeToAdd?.trim();
+        if (!menuName) {
+            setMealSaveError('메뉴 이름을 입력해 주세요.');
+            return;
+        }
+        const request = {};
+        mealSaveRequest.current = request;
+        setMealSaving(true);
+        setMealSaveError(null);
 
         // "YYYY-MM-DD" 날짜 키는 기기 현지 날짜로 만듭니다(식사 기록 화면과 같은 기준).
         // toISOString()은 UTC라 한국 시간 오전 9시 이전에 저장하면 전날로 기록됐습니다(2026-10-31 로컬 확인).
         const dateKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
 
-        // "120kcal", "120 kcal", "120 칼로리" 형식 탐색
-        const calorieMatch = recipeDetails.fullText.match(/(\d+)\s*(kcal|칼로리)/i);
-        const calories = calorieMatch ? parseInt(calorieMatch[1]) : null;
+        // 기준이 확인된 1인분 열량만 기록합니다. 예전 카드의 기준 미확인 열량은 비워 둡니다.
+        const perServing = recipeDetails.recipe?.caloriesPerServing;
+        const calories = Number.isInteger(perServing) && perServing > 0 ? perServing : null;
 
         try {
             // 식단 상세 JSON을 백엔드 저장 형식에 맞게 준비합니다.
             const nextMealDetails = {
                 [targetMealType]: { // 아침, 점심, 저녁 중 저장 대상 식사 구분입니다.
                     fullText: recipeDetails.fullText,
-                    title: selectedRecipeToAdd,
+                    title: menuName,
                     recipe: recipeDetails.recipe || undefined,
                     savedAt: new Date().toISOString()
                 }
@@ -1274,17 +1289,18 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
 
             const payload = {
                 recordDate: dateKey,
-                [targetMealType]: selectedRecipeToAdd, // 사용자가 수정한 제목
+                [targetMealType]: menuName,
                 [`${targetMealType}Calories`]: calories,
                 [`isAi${targetMealType.charAt(0).toUpperCase() + targetMealType.slice(1)}`]: true,
                 mealDetails: detailsPayload
             };
 
             await axios.post(`${config.API_BASE_URL}/meallogs`, payload, {
-                headers: token ? { Authorization: `Bearer ${token}` } : {}
+                headers: { Authorization: `Bearer ${token}` },
+                _salusAuthGeneration: requestGeneration,
             });
+            if (mealSaveRequest.current !== request || latestRequestGeneration.current !== requestGeneration) return;
 
-            Alert.alert("저장 완료", "식단에 추가되었습니다.");
             setMessages(prev => prev.map(message =>
                 message.id === selectedMessageId ? { ...message, isMealSaved: true } : message
             ));
@@ -1294,7 +1310,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                 ...prev,
                 [dateKey]: {
                     ...(prev[dateKey] || {}),
-                    [targetMealType]: selectedRecipeToAdd,
+                    [targetMealType]: menuName,
                     [`${targetMealType}Calories`]: calories,
                     [`isAi${targetMealType.charAt(0).toUpperCase() + targetMealType.slice(1)}`]: true,
                     mealDetails: {
@@ -1306,11 +1322,17 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
 
             setModalVisible(false);
             setSelectedMessageId(null);
+            if (Platform.OS !== 'web') Alert.alert('저장 완료', '식단에 추가되었습니다.');
 
         } catch (error) {
-            if (isAuthError(error)) return;
-            console.error('Failed to save meal log:', error);
-            Alert.alert("오류", "저장 실패: " + getErrorMessage(error, error.message));
+            if (mealSaveRequest.current === request && latestRequestGeneration.current === requestGeneration) {
+                setMealSaveError(getErrorMessage(error, '식사를 저장하지 못했어요. 다시 시도해 주세요.'));
+            }
+        } finally {
+            if (mealSaveRequest.current === request) {
+                mealSaveRequest.current = null;
+                setMealSaving(false);
+            }
         }
     };
 
@@ -1595,7 +1617,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                 animationType="slide"
                 transparent={true}
                 visible={active && modalVisible}
-                onRequestClose={() => setModalVisible(false)}
+                onRequestClose={() => { if (!mealSaveRequest.current) setModalVisible(false); }}
             >
                 <View style={styles.modalOverlay}>
                     <View style={styles.modalContent}>
@@ -1610,6 +1632,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                                 style={styles.titleInput}
                                 value={selectedRecipeToAdd}
                                 onChangeText={setSelectedRecipeToAdd}
+                                accessibilityLabel="메뉴 이름"
+                                editable={!mealSaving}
+                                maxLength={255}
                                 placeholder="메뉴 이름을 입력하세요"
                             />
                             <Text style={styles.recipePreviewHint}>
@@ -1622,12 +1647,14 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                             <TouchableOpacity
                                 style={[styles.selectButton, targetDate.toDateString() === new Date().toDateString() && styles.selectButtonActive]}
                                 onPress={() => setTargetDate(new Date())}
+                                disabled={mealSaving}
                             >
                                 <Text style={[styles.selectButtonText, targetDate.toDateString() === new Date().toDateString() && styles.selectButtonTextActive]}>오늘</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                                 style={[styles.selectButton, targetDate.toDateString() === new Date(Date.now() + 86400000).toDateString() && styles.selectButtonActive]}
                                 onPress={() => setTargetDate(new Date(Date.now() + 86400000))}
+                                disabled={mealSaving}
                             >
                                 <Text style={[styles.selectButtonText, targetDate.toDateString() === new Date(Date.now() + 86400000).toDateString() && styles.selectButtonTextActive]}>내일</Text>
                             </TouchableOpacity>
@@ -1640,6 +1667,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                                     key={type}
                                     style={[styles.selectButton, targetMealType === type && styles.selectButtonActive]}
                                     onPress={() => setTargetMealType(type)}
+                                    disabled={mealSaving}
                                 >
                                     <Text style={[styles.selectButtonText, targetMealType === type && styles.selectButtonTextActive]}>
                                         {type === 'breakfast' ? '아침' : type === 'lunch' ? '점심' : '저녁'}
@@ -1648,12 +1676,14 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                             ))}
                         </View>
 
+                        {mealSaveError && <Text accessibilityRole="alert" style={styles.mealSaveError}>{mealSaveError}</Text>}
                         <View style={styles.modalActions}>
-                            <TouchableOpacity onPress={() => setModalVisible(false)} style={styles.cancelButton}>
+                            <TouchableOpacity accessibilityRole="button" disabled={mealSaving} onPress={() => setModalVisible(false)} style={styles.cancelButton}>
                                 <Text style={styles.cancelButtonText}>취소</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity onPress={confirmAddToPlan} style={styles.confirmButton}>
-                                <Text style={styles.confirmButtonText}>저장</Text>
+                            <TouchableOpacity accessibilityRole="button" accessibilityState={{ busy: mealSaving }} disabled={mealSaving}
+                                onPress={confirmAddToPlan} style={[styles.confirmButton, mealSaving && { opacity: 0.65 }]}>
+                                <Text style={styles.confirmButtonText}>{mealSaving ? '저장 중…' : '저장'}</Text>
                             </TouchableOpacity>
                         </View>
                     </View>
@@ -2189,6 +2219,7 @@ const styles = StyleSheet.create({
     recipeCard: { backgroundColor: colors.surfaceAlt, padding: 16, borderRadius: 12, borderLeftWidth: 4, borderLeftColor: colors.primary, marginBottom: 20 },
     titleInput: { fontSize: 16, color: colors.text, fontWeight: 'bold', borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: 4, marginBottom: 8 },
     recipePreviewHint: { fontSize: 12, color: colors.textSecondary, marginTop: 4 },
+    mealSaveError: { color: colors.error, fontSize: 14, marginTop: 12 },
     recipePreview: { fontSize: 16, color: colors.text, fontWeight: '500' },
     inputLabel: { fontSize: 14, fontWeight: 'bold', color: colors.textSecondary, marginBottom: 8, marginLeft: 4 },
     selectionRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },
