@@ -43,6 +43,7 @@ const WEB_SHELL_EXCLUDED_SCREENS = [
   'terms',
   'not-found',
 ];
+const GUEST_SIGN_IN_SCREENS = ['login', 'privacy', 'terms'];
 
 // 넓은 화면에서 채팅 목록을 접어 두었는지 기억합니다(웹 브라우저 저장소). 읽지 못하면 펼친 상태로 시작합니다.
 const HISTORY_OPEN_KEY = 'salus.chatHistoryOpen';
@@ -167,9 +168,14 @@ export default function AppNavigator() {
   const loginRouteData = useRef(null);
   const [desktopHistoryOpen, setDesktopHistoryOpen] = useState(readHistoryOpen);
   const [newChatRequested, setNewChatRequested] = useState(false);
+  const [chatWasOpened, setChatWasOpened] = useState(false);
   // 다른 화면이 채팅으로 넘긴 질문(예: 식사 기록의 "채팅으로 추천받기"). 채팅 화면이 입력창에 채운 뒤 비웁니다.
   const [chatPrompt, setChatPrompt] = useState(null);
   const dockedHistory = width >= 768;
+
+  useEffect(() => {
+    if (currentScreen === 'chat') setChatWasOpened(true);
+  }, [currentScreen]);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -522,42 +528,45 @@ export default function AppNavigator() {
   const canRenderScreen = hasSession || !isProtectedScreen(currentScreen);
   // 넓은 웹 화면이고 제외 목록에 없는 화면이면 WebAppShell로 감쌉니다.
   const shouldUseWebShell = !WEB_SHELL_EXCLUDED_SCREENS.includes(currentScreen);
-  // 동의·닉네임 안내가 화면을 가리는 동안에는 채팅을 유지하지 않습니다(안내를 마치면 새로 엽니다).
-  const keepChatMounted = canRenderScreen && shouldUseWebShell && !shouldPromptConsent;
-  const chatVisible = keepChatMounted && currentScreen === 'chat';
+  // 게스트가 로그인이나 약관을 확인하고 돌아올 때 입력과 대화를 그대로 이어갑니다.
+  // 로그인 성공이나 계정 변경 시에는 위 인증 상태 효과에서 기존 채팅을 초기화합니다.
+  const keepGuestChat = chatWasOpened && !isLoggedIn && GUEST_SIGN_IN_SCREENS.includes(currentScreen);
+  const keepChatMounted = canRenderScreen && !shouldPromptConsent && (shouldUseWebShell || keepGuestChat);
+  const chatVisible = keepChatMounted && shouldUseWebShell && currentScreen === 'chat';
   const screenContent = canRenderScreen && !chatVisible ? renderScreen() : null;
 
   return (
     <View style={styles.container}>
       <ExpoStatusBar style="auto" />
 
-      {shouldUseWebShell ? (
-        <AppShell
-          currentScreen={currentScreen}
-          onNavigate={handleNavigate}
-          isLoggedIn={isLoggedIn}
-          user={user}
-          onLogout={handleLogout}
-          historyExpanded={dockedHistory ? desktopHistoryOpen : isSidebarOpen}
-          onOpenHistory={() => {
-            handleNavigate('chat');
-            if (dockedHistory) setDesktopHistoryOpen(open => currentScreen === 'chat' ? !open : true);
-            else setIsSidebarOpen(true);
-          }}
-          onNewChat={() => { handleNavigate('chat'); setIsSidebarOpen(false); setNewChatRequested(true); }}
-        >
-          {keepChatMounted ? (
-            <View style={styles.screens}>
-              <View style={[styles.screenLayer, !chatVisible && styles.hiddenLayer]} aria-hidden={!chatVisible}>
-                {renderChat(chatVisible)}
+      {(shouldUseWebShell || keepChatMounted) && (
+        <View style={[styles.screenLayer, !shouldUseWebShell && styles.hiddenLayer]} aria-hidden={!shouldUseWebShell}>
+          <AppShell
+            currentScreen={currentScreen}
+            onNavigate={handleNavigate}
+            isLoggedIn={isLoggedIn}
+            user={user}
+            onLogout={handleLogout}
+            historyExpanded={dockedHistory ? desktopHistoryOpen : isSidebarOpen}
+            onOpenHistory={() => {
+              handleNavigate('chat');
+              if (dockedHistory) setDesktopHistoryOpen(open => currentScreen === 'chat' ? !open : true);
+              else setIsSidebarOpen(true);
+            }}
+            onNewChat={() => { handleNavigate('chat'); setIsSidebarOpen(false); setNewChatRequested(true); }}
+          >
+            {keepChatMounted ? (
+              <View style={styles.screens}>
+                <View style={[styles.screenLayer, !chatVisible && styles.hiddenLayer]} aria-hidden={!chatVisible}>
+                  {renderChat(chatVisible)}
+                </View>
+                {shouldUseWebShell && !chatVisible && <View style={styles.screenLayer}>{screenContent}</View>}
               </View>
-              {!chatVisible && <View style={styles.screenLayer}>{screenContent}</View>}
-            </View>
-          ) : screenContent}
-        </AppShell>
-      ) : (
-        screenContent
+            ) : screenContent}
+          </AppShell>
+        </View>
       )}
+      {!shouldUseWebShell && screenContent}
 
 
     </View>
