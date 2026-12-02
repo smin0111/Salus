@@ -10,6 +10,7 @@ import java.util.Map;
 
 @Component
 public class MonthlyBillingGateway {
+    record PaymentState(String status, String transactionId) {}
     private final RestTemplate client;
     private final String secret;
     final String store;
@@ -57,12 +58,20 @@ public class MonthlyBillingGateway {
                         .anyMatch(c -> channel.equals(c.path("key").asText()));
     }
 
-    String paymentStatus(String order) {
+    PaymentState paymentStatus(String order) {
         try {
             JsonNode payment = call(HttpMethod.GET, "/payments/{id}?storeId={store}", order, null);
-            return payment == null ? "UNKNOWN" : payment.path("status").asText("UNKNOWN");
+            if (payment == null || !order.equals(payment.path("id").textValue())
+                    || !store.equals(payment.path("storeId").textValue())) {
+                return new PaymentState("UNKNOWN", null);
+            }
+            String status = payment.path("status").asText();
+            return switch (status) {
+                case "PAID", "FAILED", "CANCELLED" -> new PaymentState(status, payment.path("transactionId").textValue());
+                default -> new PaymentState("UNKNOWN", null);
+            };
         } catch (HttpClientErrorException.NotFound e) {
-            return "ABSENT";
+            return new PaymentState("ABSENT", null);
         }
     }
 

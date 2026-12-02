@@ -127,12 +127,15 @@ public class FeedService {
 
     /**
      * 내 레시피를 피드에 공유합니다. 닉네임이 없으면 428, 남의 레시피면 404입니다.
-     * 같은 요청 ID가 다시 오면(공유 화면이 열려 있는 동안의 재전송) 처음 요청 내용과 같을 때 기존 공유본을, 다르면 409입니다.
+     * 같은 요청 ID의 재전송은 기존 공유본을 반환합니다. 새 공유에는 요청된 레시피 버전이 적용됩니다.
      */
     public FeedDto.ShareResult share(Long userId, FeedDto.ShareRequest request) {
         requireEnabled();
         if (request == null || request.userRecipeId() == null) {
             throw new IllegalArgumentException("공유할 레시피가 없습니다.");
+        }
+        if (request.recipeVersion() != null && request.recipeVersion() < 0) {
+            throw new IllegalArgumentException("레시피 버전이 올바르지 않습니다.");
         }
         String requestId = blankToNull(request.clientRequestId());
         if (requestId != null && !UUID_FORMAT.matcher(requestId).matches()) {
@@ -144,29 +147,36 @@ public class FeedService {
         }
         nicknameService.requireNickname(userId);
 
-        String hash = requestHash(request.userRecipeId(), note);
+        String legacyHash = requestHash(request.userRecipeId(), note);
+        String hash = request.recipeVersion() == null ? legacyHash
+                : requestHash(request.userRecipeId(), note, request.recipeVersion());
         if (requestId != null) {
             Optional<FeedPost> existing = txHelper.findByRequest(userId, requestId);
             if (existing.isPresent()) {
-                return replayed(existing.get(), hash);
+                return replayed(existing.get(), hash, legacyHash);
             }
         }
 
-        // 남의 레시피면 여기서 404입니다(소유자 조건으로만 조회).
-        MyRecipeDto.Detail recipe = userRecipeService.get(userId, request.userRecipeId());
-        FeedPost post = FeedPost.share(userId, recipe.id(), recipe.originType(), recipe.provenance(),
-                stepsPublic(recipe.originType(), recipe.provenance()), listTitle(recipe.current().title()),
-                write(recipe.current()), write(recipe.sources() == null ? List.of() : recipe.sources()),
-                note, requestId, requestId == null ? null : hash, now());
         try {
-            return new FeedDto.ShareResult(txHelper.insert(post).getId(), true);
+            FeedPost post = txHelper.insert(userId, requestId, () -> {
+                MyRecipeDto.Detail recipe = userRecipeService.get(userId, request.userRecipeId());
+                if (request.recipeVersion() != null && !request.recipeVersion().equals(recipe.version())) {
+                    throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,
+                            "레시피가 변경됐어요. 최신 내용을 확인한 뒤 공유해 주세요.");
+                }
+                return FeedPost.share(userId, recipe.id(), recipe.originType(), recipe.provenance(),
+                        stepsPublic(recipe.originType(), recipe.provenance()), listTitle(recipe.current().title()),
+                        write(recipe.current()), write(recipe.sources() == null ? List.of() : recipe.sources()),
+                        note, requestId, requestId == null ? null : hash, now());
+            });
+            return new FeedDto.ShareResult(post.getId(), true);
         } catch (DataIntegrityViolationException | FeedTxHelper.AlreadyApplied e) {
             // UNIQUE 위반 또는 카운터 잠금 뒤 재확인에서 같은 요청을 찾은 경우(둘 다 이 요청의 차감은 롤백됨)
             if (requestId == null) {
                 throw e;
             }
             FeedPost saved = txHelper.findByRequest(userId, requestId).orElseThrow(() -> e);
-            return replayed(saved, hash);
+            return replayed(saved, hash, legacyHash);
         }
     }
 
@@ -472,16 +482,23 @@ public class FeedService {
         }
     }
 
-    private static FeedDto.ShareResult replayed(FeedPost saved, String hash) {
-        if (!hash.equals(saved.getRequestHash())) {
+    private static FeedDto.ShareResult replayed(FeedPost saved, String hash, String legacyHash) {
+        if (!hash.equals(saved.getRequestHash()) && !legacyHash.equals(saved.getRequestHash())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, REQUEST_REUSED_MESSAGE);
         }
         return new FeedDto.ShareResult(saved.getId(), false);
     }
 
-    /** 공유 요청 내용(내 레시피 ID와 메모)의 SHA-256. 재전송 판별의 비교 기준이며 공유본이 바뀌어도 그대로입니다. */
+    /** 버전 필드가 없던 요청과 호환되는 공유 요청 해시입니다. */
     static String requestHash(Long userRecipeId, String note) {
+        return requestHash(userRecipeId, note, null);
+    }
+
+    private static String requestHash(Long userRecipeId, String note, Integer version) {
         String canonical = userRecipeId + "\n" + Objects.toString(note, "");
+        if (version != null) {
+            canonical = "versioned\n" + version + "\n" + canonical;
+        }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(StandardCharsets.UTF_8)));

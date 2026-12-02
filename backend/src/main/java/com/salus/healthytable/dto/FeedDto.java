@@ -20,10 +20,13 @@ public final class FeedDto {
     }
 
     /**
-     * 내 레시피 공유 요청. 내용은 받지 않고 내 레시피 ID만 받아 서버가 공유본을 만듭니다.
-     * clientRequestId는 공유 화면이 열려 있는 동안의 재전송을 한 번만 처리하기 위한 UUID입니다(없으면 판별 안 함).
+     * 내 레시피 ID로 서버가 공유본을 만듭니다. recipeVersion이 있으면 해당 버전만 새로 공개합니다.
+     * clientRequestId는 재전송을 한 번만 처리하기 위한 UUID입니다(없으면 판별 안 함).
      */
-    public record ShareRequest(Long userRecipeId, String note, String clientRequestId) {
+    public record ShareRequest(Long userRecipeId, String note, String clientRequestId, Integer recipeVersion) {
+        public ShareRequest(Long userRecipeId, String note, String clientRequestId) {
+            this(userRecipeId, note, clientRequestId, null);
+        }
     }
 
     /** 공유 결과. created가 false면 같은 요청 ID로 이미 만든 공유본입니다. */

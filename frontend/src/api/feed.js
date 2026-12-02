@@ -11,7 +11,7 @@ export const getFeedPosts = (token, cursor) => apiClient.get('/feed/posts', {
 });
 // 상세. 조리 단계를 공개하지 않는 레시피는 steps가 null입니다.
 export const getFeedPost = (id, token) => apiClient.get(`/feed/posts/${id}`, { headers: authHeaders(token) });
-// 내 레시피 공유. 내용은 보내지 않고 내 레시피 ID만 보냅니다(서버가 공유본을 만듦). 새로 만들면 201, 같은 요청의 재전송이면 200.
+// 내 레시피 공유. 서버가 요청한 recipeVersion으로 공유본을 만듭니다. 새로 만들면 201, 재전송이면 200, 버전이 달라졌으면 412입니다.
 export const shareToFeed = (body, token) => apiClient.post('/feed/posts', body, { headers: authHeaders(token) });
 export const deleteFeedPost = (id, token) => apiClient.delete(`/feed/posts/${id}`, { headers: authHeaders(token) });
 

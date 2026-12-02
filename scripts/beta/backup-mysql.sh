@@ -69,9 +69,43 @@ if ! mv -- "$ARCHIVE" "$OUT"; then
 fi
 echo "[완료] $OUT ($(du -h "$OUT" | cut -f1))"
 
-# 보관 기간이 지난 이 스크립트의 백업만 지웁니다(파일 이름 형식이 맞는 것만).
-find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'salus-mysql-*.sql.gz.enc' -o -name 'salus-mysql-*.sql.gz.enc.sha256' \) \
-    -mtime +"$BACKUP_RETENTION_DAYS" -print -exec rm -f -- {} + | sed 's/^/[정리] /'
+# 백업 파일의 시각으로 체크섬도 함께 정리합니다. 정확히 N일을 넘겼는지 초 단위로 비교합니다.
+python3 - "$BACKUP_DIR" "$BACKUP_RETENTION_DAYS" <<'PY'
+from pathlib import Path
+from stat import S_ISREG
+from sys import argv
+from time import time
+
+directory = Path(argv[1])
+cutoff = time() - int(argv[2]) * 86400
+
+def regular_file(path):
+    try:
+        info = path.lstat()
+        return info if S_ISREG(info.st_mode) else None
+    except FileNotFoundError:
+        return None
+
+def remove(path):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return  # 다른 백업 실행이 먼저 정리했습니다.
+    print(f"[정리] {path}")
+
+for archive in directory.glob("salus-mysql-*.sql.gz.enc"):
+    info = regular_file(archive)
+    if info is not None and info.st_mtime < cutoff:
+        remove(archive)
+        checksum = archive.with_suffix(".enc.sha256")
+        if regular_file(checksum) is not None:
+            remove(checksum)
+
+for checksum in directory.glob("salus-mysql-*.sql.gz.enc.sha256"):
+    info = regular_file(checksum)
+    if info is not None and info.st_mtime < cutoff and not checksum.with_suffix("").exists():
+        remove(checksum)
+PY
 # 예전 평문 덤프가 남아 있으면 알립니다(지우지는 않음). encrypt-legacy-backups.sh로 암호화해 옮기세요.
 LEGACY_DIR="${LEGACY_BACKUP_DIR:-$HOME/salus-beta-backups}"
 if [ -d "$LEGACY_DIR" ] && ls "$LEGACY_DIR"/*.sql >/dev/null 2>&1; then

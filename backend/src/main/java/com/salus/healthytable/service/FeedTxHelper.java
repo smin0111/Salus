@@ -19,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * 피드 공유·좋아요·댓글·신고·차단의 트랜잭션 단위입니다. 서비스가 트랜잭션 밖에서 호출합니다.
@@ -58,12 +59,12 @@ public class FeedTxHelper {
 
     /** 공유본 저장(하루 한도). flush해서 UNIQUE 위반이 이 메서드 안에서 드러나게 합니다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public FeedPost insert(FeedPost post) {
-        List<FeedWriteQuota.Usage> usage = writeQuota.acquire(post.getUserId(), FeedWriteQuota.Kind.SHARE_DAY);
-        if (post.getClientRequestId() != null
-                && feedPostRepository.findByUserIdAndClientRequestId(post.getUserId(), post.getClientRequestId()).isPresent()) {
+    public FeedPost insert(Long userId, String requestId, Supplier<FeedPost> newPost) {
+        List<FeedWriteQuota.Usage> usage = writeQuota.acquire(userId, FeedWriteQuota.Kind.SHARE_DAY);
+        if (requestId != null && feedPostRepository.findByUserIdAndClientRequestId(userId, requestId).isPresent()) {
             throw new AlreadyApplied();
         }
+        FeedPost post = newPost.get();
         writeQuota.enforce(usage);
         return feedPostRepository.saveAndFlush(post);
     }

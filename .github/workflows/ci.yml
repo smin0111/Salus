@@ -110,8 +110,22 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           export BACKUP_KEY_FILE="$work/backup.key"
           export BACKUP_DIR="$work/archives"
+          export BACKUP_RETENTION_DAYS=14
           export LEGACY_BACKUP_DIR="$work/no-legacy"
           openssl rand -base64 48 > "$BACKUP_KEY_FILE"
+          # 14일 직후의 백업은 정리되고, 직전 백업의 체크섬은 더 오래돼도 함께 남아야 합니다.
+          python3 - "$BACKUP_DIR" <<'PY'
+          import os, sys, time
+          from pathlib import Path
+          directory = Path(sys.argv[1])
+          directory.mkdir()
+          cutoff = time.time() - 14 * 86400
+          for name, archive_offset, checksum_offset in [('expired', -600, 600), ('retained', 600, -600)]:
+              archive = directory / f'salus-mysql-{name}.sql.gz.enc'
+              for path, offset in [(archive, archive_offset), (archive.with_suffix('.enc.sha256'), checksum_offset)]:
+                  path.touch()
+                  os.utime(path, (cutoff + offset, cutoff + offset))
+          PY
           bash ../scripts/beta/backup-mysql.sh &
           first_backup=$!
           bash ../scripts/beta/backup-mysql.sh &
@@ -120,6 +134,11 @@ jobs:
           wait "$first_backup" || backup_status=1
           wait "$second_backup" || backup_status=1
           test "$backup_status" -eq 0
+          test ! -e "$BACKUP_DIR/salus-mysql-expired.sql.gz.enc"
+          test ! -e "$BACKUP_DIR/salus-mysql-expired.sql.gz.enc.sha256"
+          test -f "$BACKUP_DIR/salus-mysql-retained.sql.gz.enc"
+          test -f "$BACKUP_DIR/salus-mysql-retained.sql.gz.enc.sha256"
+          rm -- "$BACKUP_DIR/salus-mysql-retained.sql.gz.enc" "$BACKUP_DIR/salus-mysql-retained.sql.gz.enc.sha256"
 
           expected_version="$(printf '%s\n' src/main/resources/db/migration/V*__*.sql \
             | sed -nE 's|.*/V([0-9]+)__.*|\1|p' | sort -n | tail -n 1)"

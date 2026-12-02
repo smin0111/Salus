@@ -36,10 +36,21 @@ export const AuthProvider = ({ children }) => {
     // 갱신 직후 재시도 요청에 옛 토큰이 붙지 않게 하기 위해서입니다.
     const tokenRef = useRef(null);
     const refreshTokenRef = useRef(null);
+    const userIdRef = useRef(null);
+    const sessionGeneration = useRef(0);
+    const sessionStorageWrites = useRef(Promise.resolve());
     // 로그인 유지를 선택한 세션만 갱신된 토큰을 저장소에 다시 씁니다.
     const persistSessionRef = useRef(false);
     // 여러 요청이 동시에 401을 받아도 갱신 요청은 한 번만 보냅니다(서버는 쓴 refresh token을 즉시 폐기).
     const refreshPromiseRef = useRef(null);
+
+    const writeSessionStorage = (generation, write) => {
+        const result = sessionStorageWrites.current.then(() => {
+            if (sessionGeneration.current === generation) return write();
+        });
+        sessionStorageWrites.current = result.catch(() => {});
+        return result;
+    };
     // 계정 연결 대기 상태: 서버가 LINK_REQUIRED로 준 연결 요청 ID와, 그 로그인 흐름에서 만든 flowNonce.
     // 메모리에만 두고 URL(딥링크)로는 받지 않습니다.
     const pendingLinkRef = useRef(null);
@@ -60,18 +71,21 @@ export const AuthProvider = ({ children }) => {
 
     // 안전 저장소에서 토큰과 사용자 정보를 읽어 로그인 상태를 복원합니다.
     const loadAuthState = async () => {
+        const generation = sessionGeneration.current;
         try {
             const storedToken = await SafeStorage.getItem('user_token');
             const storedRefreshToken = await SafeStorage.getItem('refresh_token');
             const storedUser = await SafeStorage.getItem('user_data');
+            if (generation !== sessionGeneration.current) return;
 
             if (storedToken && storedUser) {
                 const storedUserData = JSON.parse(storedUser);
                 if (!isValidSession({ token: storedToken, user: storedUserData })) {
-                    await removeStoredSession();
+                    await writeSessionStorage(generation, removeStoredSession);
                     return;
                 }
                 tokenRef.current = storedToken;
+                userIdRef.current = storedUserData.id;
                 // 이전 버전에서 저장된 세션에는 refresh token이 없고, 이 경우 access 만료 시 다시 로그인합니다.
                 refreshTokenRef.current = storedRefreshToken;
                 persistSessionRef.current = true;
@@ -83,7 +97,7 @@ export const AuthProvider = ({ children }) => {
                 debugLog('[AUTH_TRACE] No session found in storage');
             }
         } catch (e) {
-            await removeStoredSession().catch(() => {});
+            await writeSessionStorage(generation, removeStoredSession);
             console.error('Failed to load auth state:', e);
         } finally {
             // 인증 복원 실패는 비로그인 상태로 처리하고 사용자가 다시 로그인할 수 있게 둡니다.
@@ -203,7 +217,9 @@ export const AuthProvider = ({ children }) => {
             throw new Error('로그인 응답을 확인하지 못했어요. 페이지를 새로고침한 뒤 다시 시도해 주세요.');
         }
         const { token: jwtToken, refreshToken, user: userData } = session;
+        const generation = ++sessionGeneration.current;
         tokenRef.current = jwtToken;
+        userIdRef.current = userData.id;
         refreshTokenRef.current = refreshToken || null;
         persistSessionRef.current = keepLoggedIn;
 
@@ -213,15 +229,19 @@ export const AuthProvider = ({ children }) => {
         sessionExpiredNotified.current = false;
 
         if (keepLoggedIn) {
-            await SafeStorage.setItem('user_token', jwtToken);
-            await SafeStorage.setItem('user_data', JSON.stringify(userData));
-            if (refreshToken) {
-                await SafeStorage.setItem('refresh_token', refreshToken);
-            }
+            await writeSessionStorage(generation, async () => {
+                await SafeStorage.setItem('user_token', jwtToken);
+                await SafeStorage.setItem('user_data', JSON.stringify(userData));
+                if (refreshToken) {
+                    await SafeStorage.setItem('refresh_token', refreshToken);
+                } else {
+                    await SafeStorage.removeItem('refresh_token');
+                }
+            });
             debugLog('Session saved for auto-login');
         } else {
             // 이전에 저장된 다른 계정의 자동 로그인 정보가 남아 있으면 다음 실행 때 그 계정으로 복원되므로 지웁니다(2026-11-06 보안 점검).
-            await removeStoredSession();
+            await writeSessionStorage(generation, removeStoredSession);
             debugLog('Session NOT saved (One-time login)');
         }
         return userData;
@@ -248,11 +268,12 @@ export const AuthProvider = ({ children }) => {
     const resetPassword = ({ email, code, newPassword }) =>
         axios.post(`${config.API_BASE_URL}/auth/email/password-reset`, { email, code, newPassword });
 
-    // refresh token으로 새 access token을 받습니다. 실패하면 null을 돌려주고 호출한 쪽이 로그아웃 처리합니다.
+    // refresh token이 없거나 거절되었을 때만 세션을 종료합니다. 연결 실패는 다음 요청에서 다시 시도합니다.
     // 서버는 쓴 refresh token을 폐기하고 새 토큰을 주므로, 응답의 refreshToken으로 반드시 교체합니다.
-    const refreshAccessToken = () => {
-        if (!refreshPromiseRef.current) {
-            refreshPromiseRef.current = (async () => {
+    const refreshAccessToken = (generation) => {
+        if (refreshPromiseRef.current?.generation !== generation) {
+            const operation = { generation };
+            operation.promise = (async () => {
                 const currentRefreshToken = refreshTokenRef.current;
                 if (!currentRefreshToken) {
                     return null;
@@ -260,28 +281,39 @@ export const AuthProvider = ({ children }) => {
                 try {
                     const response = await axios.post(`${config.API_BASE_URL}/auth/refresh`, {
                         refreshToken: currentRefreshToken,
-                    });
-                    const { token: newToken, refreshToken: newRefreshToken } = response.data;
+                    }, { timeout: 8000 });
+                    const { token: newToken, refreshToken: newRefreshToken } = response.data || {};
+                    if (generation !== sessionGeneration.current) {
+                        if (newRefreshToken) revokeRefreshToken(newRefreshToken);
+                        return null;
+                    }
+                    if (typeof newToken !== 'string' || !newToken || typeof newRefreshToken !== 'string' || !newRefreshToken) {
+                        throw new Error('로그인 연결을 확인하지 못했어요. 다시 시도해 주세요.');
+                    }
 
                     tokenRef.current = newToken;
                     refreshTokenRef.current = newRefreshToken;
                     setToken(newToken);
 
                     if (persistSessionRef.current) {
-                        await SafeStorage.setItem('user_token', newToken);
-                        await SafeStorage.setItem('refresh_token', newRefreshToken);
+                        await writeSessionStorage(generation, async () => {
+                            await SafeStorage.setItem('user_token', newToken);
+                            await SafeStorage.setItem('refresh_token', newRefreshToken);
+                        }).catch(() => debugLog('[AUTH_TRACE] Refreshed session storage failed'));
                     }
                     debugLog('[AUTH_TRACE] Access token refreshed');
                     return newToken;
                 } catch (error) {
                     debugLog('[AUTH_TRACE] Access token refresh failed');
-                    return null;
+                    if (error?.response?.status === 401) return null;
+                    throw error;
                 }
             })().finally(() => {
-                refreshPromiseRef.current = null;
+                if (refreshPromiseRef.current === operation) refreshPromiseRef.current = null;
             });
+            refreshPromiseRef.current = operation;
         }
-        return refreshPromiseRef.current;
+        return refreshPromiseRef.current.promise;
     };
 
     // 로그인 흐름마다 새로 만드는 무작위 값입니다(64자). 연결 요청을 이 흐름과 묶는 추가 방어로 서버에 보냅니다.
@@ -653,16 +685,19 @@ export const AuthProvider = ({ children }) => {
 
     // 재인증: 이 회원의 로그인 수단을 서버가 확인하면 identity_confirmed_at이 담긴 새 토큰으로 바꿉니다(다른 회원으로는 바뀌지 않음).
     const reauthenticate = async (provider) => {
+        const generation = sessionGeneration.current;
         try {
             const credential = await acquireProviderCredential(provider);
-            if (!credential) return false;
+            if (!credential || generation !== sessionGeneration.current) return false;
             const previousRefreshToken = refreshTokenRef.current;
             const response = await axios.post(`${config.API_BASE_URL}/users/me/reauth/${provider}`, credential);
+            if (generation !== sessionGeneration.current) {
+                revokeRefreshToken(response.data?.refreshToken);
+                return false;
+            }
             await applySession({ token: response.data.token, refreshToken: response.data.refreshToken, user }, persistSessionRef.current);
             // 이전 세션의 refresh token은 더 쓰지 않으므로 서버에서 폐기합니다.
-            if (previousRefreshToken) {
-                axios.post(`${config.API_BASE_URL}/auth/logout`, { refreshToken: previousRefreshToken }).catch(() => {});
-            }
+            revokeRefreshToken(previousRefreshToken);
             return true;
         } catch (error) {
             alert(error?.response?.data?.message || '다시 로그인하지 못했습니다.');
@@ -763,13 +798,24 @@ export const AuthProvider = ({ children }) => {
 
     // 저장소와 메모리의 로그인 정보를 모두 지웁니다. 화면 상태를 먼저 비워, 저장소 삭제가 실패해도 로그아웃 화면이 되게 합니다.
     const clearAuthState = async () => {
+        const generation = ++sessionGeneration.current;
         tokenRef.current = null;
+        userIdRef.current = null;
         refreshTokenRef.current = null;
         persistSessionRef.current = false;
         setToken(null);
         setUser(null);
         setIsLoggedIn(false);
-        await removeStoredSession();
+        await writeSessionStorage(generation, removeStoredSession);
+    };
+
+    const revokeRefreshToken = async (refreshToken) => {
+        if (!refreshToken) return;
+        try {
+            await axios.post(`${config.API_BASE_URL}/auth/logout`, { refreshToken }, { timeout: 5000 });
+        } catch {
+            debugLog('[AUTH_TRACE] Server token revocation failed');
+        }
     };
 
     // 로그아웃은 기기의 로그인 정보를 먼저 지운 뒤 서버의 refresh token 폐기를 요청합니다.
@@ -782,28 +828,28 @@ export const AuthProvider = ({ children }) => {
         } catch (e) {
             console.error('Logout error:', e);
         }
-        if (currentRefreshToken) {
-            try {
-                await axios.post(`${config.API_BASE_URL}/auth/logout`, { refreshToken: currentRefreshToken }, { timeout: 5000 });
-            } catch (e) {
-                debugLog('[AUTH_TRACE] Server logout failed; local session already cleared');
-            }
-        }
+        await revokeRefreshToken(currentRefreshToken);
     };
 
     // 결제처럼 사용자 등급이 바뀌는 작업 뒤에는 서버의 최신 사용자 정보를 다시 가져옵니다.
     // 서버가 돌려준 사용자 정보(예: 닉네임 저장 응답)를 화면 상태와 저장소에 반영합니다.
     const applyUser = async (userData) => {
+        if (!tokenRef.current || userData?.id !== userIdRef.current) return;
         setUser(userData);
-        await SafeStorage.setItem('user_data', JSON.stringify(userData));
+        if (persistSessionRef.current) {
+            await writeSessionStorage(sessionGeneration.current,
+                () => SafeStorage.setItem('user_data', JSON.stringify(userData)));
+        }
     };
 
     // 서버에서 사용자 정보를 다시 받습니다. 성공하면 true, 실패하면 기존 정보를 그대로 두고 false를 돌려줍니다.
     const refreshUser = async () => {
         if (!token) return false;
+        const generation = sessionGeneration.current;
         try {
             const response = await axios.get(`${config.API_BASE_URL}/users/me`);
             const userData = response.data;
+            if (generation !== sessionGeneration.current) return false;
             await applyUser(userData);
             debugLog('User data refreshed:', userData.grade);
             return true;
@@ -818,6 +864,10 @@ export const AuthProvider = ({ children }) => {
     useEffect(() => {
         const interceptor = axios.interceptors.request.use(
             (req) => {
+                if (req._salusAuthGeneration != null && req._salusAuthGeneration !== sessionGeneration.current) {
+                    throw new axios.CanceledError('로그인 세션이 변경됐어요.');
+                }
+                req._salusAuthGeneration = sessionGeneration.current;
                 if (tokenRef.current) {
                     req.headers.Authorization = `Bearer ${tokenRef.current}`;
                 }
@@ -829,7 +879,7 @@ export const AuthProvider = ({ children }) => {
     }, []);
 
     // access token이 만료되면 서버가 401을 반환합니다(공개 API도 토큰을 보냈다면 401).
-    // 먼저 refresh token으로 한 번 갱신해 원래 요청을 다시 보내고, 갱신도 실패하면 세션을 비웁니다.
+    // 갱신이 거절되거나 새 토큰도 401을 받으면 현재 세션을 비웁니다. 이전 세션의 응답은 무시합니다.
     useEffect(() => {
         const interceptor = axios.interceptors.response.use(
             (response) => response,
@@ -837,15 +887,19 @@ export const AuthProvider = ({ children }) => {
                 const status = error?.response?.status;
                 const originalRequest = error?.config;
                 const requestUrl = originalRequest?.url || '';
-                const sentAuthorization = Boolean(originalRequest?.headers?.Authorization);
+                const sentAuthorization = originalRequest?.headers?.Authorization;
+                const generation = originalRequest?._salusAuthGeneration;
 
                 // 로그인·갱신 API의 401은 "로그인 실패"이고, 기존 세션 만료와 의미가 다릅니다.
-                if (status !== 401 || !sentAuthorization || isAuthRequest(requestUrl)) {
+                if (status !== 401 || !sentAuthorization || !tokenRef.current || isAuthRequest(requestUrl)
+                    || generation !== sessionGeneration.current) {
                     return Promise.reject(error);
                 }
 
                 if (!originalRequest._authRetried) {
-                    const newToken = await refreshAccessToken();
+                    const newToken = sentAuthorization === `Bearer ${tokenRef.current}`
+                        ? await refreshAccessToken(generation) : tokenRef.current;
+                    if (generation !== sessionGeneration.current) return Promise.reject(error);
                     if (newToken) {
                         originalRequest._authRetried = true;
                         originalRequest.headers.Authorization = `Bearer ${newToken}`;
@@ -853,13 +907,15 @@ export const AuthProvider = ({ children }) => {
                     }
                 }
 
+                if (sentAuthorization !== `Bearer ${tokenRef.current}`) return Promise.reject(error);
+                const expiredGeneration = generation + 1;
                 try {
                     await clearAuthState();
                 } catch (storageError) {
                     console.error('Failed to clear expired auth state:', storageError);
                 }
 
-                if (!sessionExpiredNotified.current) {
+                if (sessionGeneration.current === expiredGeneration && !sessionExpiredNotified.current) {
                     sessionExpiredNotified.current = true;
                     Alert.alert('로그인 만료', '다시 로그인해 주세요.');
                 }
@@ -874,6 +930,7 @@ export const AuthProvider = ({ children }) => {
     return (
         <AuthContext.Provider value={{
             isLoggedIn, user, token, login, logout, refreshUser, applyUser, loading,
+            requestGeneration: sessionGeneration.current,
             getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation, acquireDeletionCredential,
             requestEmailCode, emailSignup, emailLogin, resetPassword,
         }}>

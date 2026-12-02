@@ -84,8 +84,10 @@ class HealthCheckupMySqlIT {
                 assertThat(request.get(10, TimeUnit.SECONDS)).isEqualTo(savedId);
             }
             assertThat(checkups.countByUserId(firstUser)).isEqualTo(1);
+            assertThat(controller.submissionStatus(key).getBody().saved()).isTrue();
 
             when(authenticatedUserProvider.requireUserId()).thenReturn(secondUser);
+            assertThat(controller.submissionStatus(key).getBody().saved()).isFalse();
             assertThat(controller.saveCheckup(checkup(), key).getBody().getId()).isNotEqualTo(savedId);
             controller.saveCheckup(checkup(), null);
             controller.saveCheckup(checkup(), null);

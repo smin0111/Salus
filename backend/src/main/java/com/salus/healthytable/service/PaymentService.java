@@ -276,9 +276,12 @@ public class PaymentService {
             log.warn("Payment webhook ignored. reason=unknown_order");
             return;
         }
-        // 조회 실패(502)는 그대로 올려 보내 포트원이 다시 보내게 합니다.
+        // 우리 주문의 결제 완료·전액 취소 알림은 조회 결과가 있어야 처리할 수 있습니다.
         Optional<JsonNode> payment = fetchPayment(paymentId);
         if (payment.isEmpty()) {
+            if ("Transaction.Paid".equals(type) || "Transaction.Cancelled".equals(type)) {
+                throw paymentGatewayException("webhook_payment_not_found");
+            }
             log.warn("Payment webhook ignored. reason=payment_not_found");
             return;
         }

@@ -146,9 +146,28 @@ public class PaymentTxHelper {
     @Transactional
     public boolean cancelOrder(Long orderId, String transactionId) {
         PaymentOrder order = paymentOrderRepository.findByIdForUpdate(orderId).orElse(null);
-        if (order == null) {
+        return order != null && cancelLockedOrder(order, transactionId);
+    }
+
+    @Transactional
+    public boolean closeUnsuccessfulMonthlyOrder(String orderId, Long userId, MonthlyBillingGateway.PaymentState payment) {
+        PaymentOrder order = paymentOrderRepository.findByMerchantUidForUpdate(orderId).orElse(null);
+        if (order == null || order.getUser() == null || !userId.equals(order.getUser().getId())
+                || !MonthlySubscriptionService.PRODUCT_CODE.equals(order.getProductCode())) {
             return false;
         }
+        if (order.getStatus() == PaymentOrderStatus.CANCELLED) return true;
+        if ("FAILED".equals(payment.status())) {
+            if (order.getStatus() != PaymentOrderStatus.PENDING) return false;
+            order.setStatus(PaymentOrderStatus.CANCELLED);
+            order.setCancelledAt(LocalDateTime.now(clock).withNano(0));
+            return true;
+        }
+        return "CANCELLED".equals(payment.status()) && payment.transactionId() != null && !payment.transactionId().isBlank()
+                && cancelLockedOrder(order, payment.transactionId());
+    }
+
+    private boolean cancelLockedOrder(PaymentOrder order, String transactionId) {
         LocalDateTime now = LocalDateTime.now(clock).withNano(0);
         // 결제 확인(verify)이 PAID를 본 직후 환불되고, 취소 알림이 완료 저장보다 먼저 오면 주문은 아직 PENDING입니다.
         // 이때 무시하면 뒤이어 완료가 저장돼 환불받은 결제로 PLUS가 생깁니다. 주문을 취소로 바꿔 두면 완료가 거절됩니다(2026-11-06 보안 점검).
@@ -176,7 +195,7 @@ public class PaymentTxHelper {
         }
         LocalDateTime start = order.getPlusStartsAt();
         if (start == null) {
-            log.warn("Refund recorded; entitlement requires review. orderId={}", orderId);
+            log.warn("Refund recorded; entitlement requires review. orderId={}", order.getId());
             return true;
         }
         LocalDateTime end = start.plusDays(order.getPlusDays());

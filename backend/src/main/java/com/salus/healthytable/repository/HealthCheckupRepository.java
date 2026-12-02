@@ -16,6 +16,8 @@ public interface HealthCheckupRepository extends JpaRepository<HealthCheckup, Lo
 
     Optional<HealthCheckup> findByUserIdAndClientRequestId(Long userId, String clientRequestId);
 
+    boolean existsByUserIdAndClientRequestId(Long userId, String clientRequestId);
+
     long countByUserId(Long userId);
 
     void deleteByUserId(Long userId);

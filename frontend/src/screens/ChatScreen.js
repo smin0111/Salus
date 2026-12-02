@@ -340,7 +340,7 @@ const pendingInterruptedTexts = (messages, justInterruptedId) => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
         const message = messages[i];
         if (message.sender !== 'user') break;
-        if (message.interrupted || message.id === justInterruptedId) {
+        if (!message.sendFailure && (message.interrupted || message.id === justInterruptedId)) {
             pending.unshift(message.text);
         }
     }
@@ -584,6 +584,9 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                 {item.sender === 'user' && item.interrupted && (
                     <Text style={styles.interruptedLabel}>멈춤 · 다음 메시지와 함께 답해요</Text>
                 )}
+                {item.sender === 'user' && item.sendFailure && (
+                    <Text accessibilityRole="alert" style={styles.interruptedLabel}>{item.sendFailure}</Text>
+                )}
 
                 {!recipe && renderActions()}
             </View>
@@ -601,7 +604,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
     const { width } = useWindowDimensions();
     const wide = width >= 768;
     const compactChat = width - (wide && desktopHistoryOpen ? 260 : 0) < 600;
-    const { isLoggedIn, user, token, loading: authLoading } = useAuth();
+    const { isLoggedIn, user, token, loading: authLoading, requestGeneration } = useAuth();
+    const latestRequestGeneration = useRef(requestGeneration);
+    latestRequestGeneration.current = requestGeneration;
     const [inputText, setInputText] = useState('');
     const [composerFocused, setComposerFocused] = useState(false);
     const [inputHeight, setInputHeight] = useState(Platform.OS === 'web' ? 26 : 36);
@@ -695,6 +700,10 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         authEpochRef.current += 1;
         requestSeqRef.current += 1;
         chatViewRef.current += 1;
+        const active = activeRequestRef.current;
+        activeRequestRef.current = null;
+        active?.abortController.abort();
+        stopProgressPolling();
         resumeProgressIdRef.current = null;
         setLoading(false);
         setInputText('');
@@ -757,7 +766,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         if (!active) return;
         activeRequestRef.current = null;
         active.abortController.abort();
-        axios.post(`${config.API_BASE_URL}/chat/cancel/${active.progressId}`, null, { timeout: 5000 })
+        axios.post(`${config.API_BASE_URL}/chat/cancel/${active.progressId}`, null, {
+            timeout: 5000, _salusAuthGeneration: active.requestGeneration,
+        })
             .catch(() => {});
         stopProgressPolling();
         setLoading(false);
@@ -926,31 +937,38 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         const requestSeq = requestSeqRef.current + 1;
         requestSeqRef.current = requestSeq;
 
+        const isCurrentView = () => requestEpoch === authEpochRef.current && requestSeq === requestSeqRef.current;
+        const isCurrentSend = () => isCurrentView() && requestGeneration === latestRequestGeneration.current;
         // 화면에는 먼저 사용자 메시지를 반영해 응답 대기 상태를 자연스럽게 보여줍니다.
         // 실제 저장과 세션 관리는 백엔드가 담당하고, 프론트는 sessionId를 받아 이어 붙입니다.
-        const userMessage = { id: Date.now(), text: messageText, sender: 'user' };
-        setMessages(prev => [...prev, userMessage]);
+        const userMessage = { id: progressId, text: messageText, sender: 'user' };
+        setMessages(prev => {
+            const last = prev[prev.length - 1];
+            return last?.sendFailure && last.text === messageText
+                ? [...prev.slice(0, -1), userMessage] : [...prev, userMessage];
+        });
         setInputText('');
         setLoading(true);
 
         // 같은 ID로 서버의 진행 단계를 1초마다 물어봅니다.
-        startProgressPolling(progressId);
         const abortController = new AbortController();
-        activeRequestRef.current = { abortController, progressId, userMessageId: userMessage.id };
+        const active = { abortController, progressId, userMessageId: userMessage.id, requestGeneration };
+        activeRequestRef.current = active;
+        startProgressPolling(active);
 
         // AI 사용 활동 기록
         if (isLoggedIn) {
             axios.post(
                 `${config.API_BASE_URL}/activities/log`,
                 { isAi: true },
-                { headers: token ? { Authorization: `Bearer ${token}` } : {} }
-            ).catch(e => debugLog("AI Activity log failed", e));
+                { headers: token ? { Authorization: `Bearer ${token}` } : {}, _salusAuthGeneration: requestGeneration }
+            ).catch(e => debugLog('AI activity log failed:', e.response?.status || e.code));
         }
 
         try {
             // AI 컨텍스트에는 최근 대화와 건강 프로필만 압축해서 보냅니다.
             // 전체 대화를 계속 보내면 prompt가 길어지고, 알레르기 같은 중요한 정보가 묻힐 수 있습니다.
-            const history = messages.filter(msg => !msg.interrupted).slice(-10).map(msg => ({
+            const history = messages.filter(msg => !msg.interrupted && !msg.sendFailure && msg.id !== interruptedNow).slice(-10).map(msg => ({
                 role: msg.sender === 'user' ? 'user' : 'model',
                 content: msg.text
             }));
@@ -962,7 +980,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
             });
 
             const guestSearchId = token ? null : await getGuestSearchId();
-            if (abortController.signal.aborted || requestEpoch !== authEpochRef.current || requestSeq !== requestSeqRef.current) return;
+            if (abortController.signal.aborted || !isCurrentSend()) return;
 
             const response = await axios.post(
                 `${config.API_BASE_URL}/chat/message`,
@@ -981,12 +999,13 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
                         ...(guestSearchId ? { 'X-Salus-Guest-Id': guestSearchId } : {}),
                     },
                     signal: abortController.signal,
+                    _salusAuthGeneration: requestGeneration,
                 }
             );
 
             debugLog('[DEBUG] AI Response received');
 
-            if (requestEpoch !== authEpochRef.current || requestSeq !== requestSeqRef.current) {
+            if (!isCurrentSend()) {
                 // 요청 중에 로그아웃, 새 대화, 세션 삭제가 일어나면 예전 응답은 버립니다.
                 // 느린 AI 응답이 뒤늦게 도착해 현재 화면을 덮어쓰는 race condition을 막기 위해서입니다.
                 debugLog('[DEBUG] Chat state changed during request. Discarding AI response.');
@@ -1038,21 +1057,18 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
             if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') {
                 return;
             }
-            console.error(error);
-            if (requestEpoch === authEpochRef.current && requestSeq === requestSeqRef.current) {
-                const errorMessage = {
-                    id: Date.now() + 1,
-                    text: getErrorMessage(error, '죄송해요, 연결이 원활하지 않네요. 다시 말씀해 주시겠어요?'),
-                    sender: 'ai'
-                };
-                setMessages(prev => [...prev, errorMessage]);
+            debugLog('Chat response failed:', error.response?.status || error.code);
+            if (isCurrentSend()) {
+                const sendFailure = getErrorMessage(error, '답변을 받지 못했어요. 질문을 다시 확인해 주세요.');
+                setMessages(prev => prev.map(message => message.id === userMessage.id ? { ...message, sendFailure } : message));
+                setInputText(current => current.trim() ? current : messageText);
             }
         } finally {
             if (activeRequestRef.current?.progressId === progressId) {
                 activeRequestRef.current = null;
                 stopProgressPolling();
             }
-            if (requestEpoch === authEpochRef.current && requestSeq === requestSeqRef.current) {
+            if (isCurrentView()) {
                 setLoading(false);
             }
         }
@@ -1071,7 +1087,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
         active.abortController.abort();
         resumeProgressIdRef.current = active.progressId;
         const viewAtStop = chatViewRef.current;
-        axios.post(`${config.API_BASE_URL}/chat/cancel/${active.progressId}`, null, { timeout: 5000 })
+        axios.post(`${config.API_BASE_URL}/chat/cancel/${active.progressId}`, null, {
+            timeout: 5000, _salusAuthGeneration: active.requestGeneration,
+        })
             .then(response => {
                 // 첫 답변을 멈춰도 서버가 만든 대화방 ID를 받아 둡니다(그사이 다른 대화로 옮겼으면 무시).
                 const sessionId = response?.data?.sessionId;
@@ -1089,20 +1107,28 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
     };
 
     // 진행 단계 조회를 시작합니다. 경과 시간은 서버 응답과 상관없이 화면에서 1초씩 올립니다.
-    const startProgressPolling = (progressId) => {
+    const startProgressPolling = (active) => {
         stopProgressPolling();
+        const { progressId, requestGeneration } = active;
         const startedAt = Date.now();
+        let polling = false;
         setProgressStage(null);
         setElapsedSeconds(0);
         progressTimerRef.current = setInterval(() => {
+            if (activeRequestRef.current !== active || requestGeneration !== latestRequestGeneration.current) return;
             setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
-            axios.get(`${config.API_BASE_URL}/chat/progress/${progressId}`, { timeout: 3000 })
+            if (polling) return;
+            polling = true;
+            axios.get(`${config.API_BASE_URL}/chat/progress/${progressId}`, {
+                timeout: 3000, signal: active.abortController.signal, _salusAuthGeneration: requestGeneration,
+            })
                 .then(response => {
-                    if (response.data?.stage) {
+                    if (activeRequestRef.current === active && requestGeneration === latestRequestGeneration.current && response.data?.stage) {
                         setProgressStage(response.data.stage);
                     }
                 })
-                .catch(() => {}); // 진행 표시는 보조 기능이라 실패해도 답변 대기는 계속합니다.
+                .catch(() => {})
+                .finally(() => { polling = false; });
         }, 1000);
     };
 
@@ -1117,6 +1143,10 @@ export default function ChatScreen({ messages, setMessages, healthProfile, setMe
 
     // 화면을 떠나면 진행 조회를 멈춥니다.
     useEffect(() => () => {
+        const active = activeRequestRef.current;
+        activeRequestRef.current = null;
+        active?.abortController.abort();
+        requestSeqRef.current += 1;
         if (progressTimerRef.current) {
             clearInterval(progressTimerRef.current);
         }

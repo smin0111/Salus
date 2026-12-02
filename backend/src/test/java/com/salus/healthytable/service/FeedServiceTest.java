@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -63,6 +64,7 @@ class FeedServiceTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-10-26T01:00:00Z"), ZoneId.of("Asia/Seoul"));
 
     private FeedService service;
+    private FeedPost inserted;
 
     private static AllergenDictionary loadedDictionary() {
         AllergenDictionary dictionary = new AllergenDictionary();
@@ -79,7 +81,8 @@ class FeedServiceTest {
     @BeforeEach
     void setUp() {
         service = service(true);
-        when(txHelper.insert(any(FeedPost.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(txHelper.insert(any(), any(), any())).thenAnswer(invocation ->
+                inserted = invocation.<Supplier<FeedPost>>getArgument(2).get());
         when(txHelper.findByRequest(any(), any())).thenReturn(Optional.empty());
     }
 
@@ -96,9 +99,7 @@ class FeedServiceTest {
     private FeedPost shareAndCapture(MyRecipeDto.Detail detail, String note) {
         when(userRecipeService.get(1L, detail.id())).thenReturn(detail);
         service.share(1L, new FeedDto.ShareRequest(detail.id(), note, REQUEST_ID));
-        ArgumentCaptor<FeedPost> captor = ArgumentCaptor.forClass(FeedPost.class);
-        verify(txHelper).insert(captor.capture());
-        return captor.getValue();
+        return inserted;
     }
 
     private void viewerHas(boolean available, List<String> allergies) {
@@ -152,7 +153,8 @@ class FeedServiceTest {
         assertThatThrownBy(() -> service.share(3L, new FeedDto.ShareRequest(5L, null, null)))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.PRECONDITION_REQUIRED));
-        verify(txHelper, never()).insert(any());
+        assertThat(inserted).isNull();
+        verify(txHelper, never()).insert(eq(3L), any(), any());
     }
 
     // 같은 요청 ID 재전송: 같은 내용이면 기존 공유본(created=false), 다른 메모면 409. 동시 공유의 UNIQUE 위반은 재조회.
@@ -163,16 +165,16 @@ class FeedServiceTest {
         when(txHelper.findByRequest(1L, REQUEST_ID)).thenReturn(Optional.of(existing));
 
         assertThat(service.share(1L, new FeedDto.ShareRequest(5L, "메모", REQUEST_ID)).created()).isFalse();
+        assertThat(service.share(1L, new FeedDto.ShareRequest(5L, "메모", REQUEST_ID, 1)).created()).isFalse();
         assertThatThrownBy(() -> service.share(1L, new FeedDto.ShareRequest(5L, "다른 메모", REQUEST_ID)))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
-        verify(txHelper, never()).insert(any());
+        verify(txHelper, never()).insert(any(), any(), any());
         verifyNoInteractions(userRecipeService);
 
         when(txHelper.findByRequest(1L, REQUEST_ID)).thenReturn(Optional.empty()).thenReturn(Optional.of(existing));
-        when(userRecipeService.get(1L, 5L)).thenReturn(recipe(5L, UserRecipeOrigin.MANUAL, null,
-                content("제목", List.of("두부"), List.of("굽는다")), List.of()));
-        when(txHelper.insert(any(FeedPost.class))).thenThrow(new DataIntegrityViolationException("uk_feed_posts_user_request"));
+        doThrow(new DataIntegrityViolationException("uk_feed_posts_user_request"))
+                .when(txHelper).insert(any(), any(), any());
         assertThat(service.share(1L, new FeedDto.ShareRequest(5L, "메모", REQUEST_ID)).created()).isFalse();
     }
 
@@ -185,6 +187,14 @@ class FeedServiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.share(1L, new FeedDto.ShareRequest(5L, "가".repeat(501), null)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shareAcceptsVersionedAndLegacyRequestBodies() throws Exception {
+        var legacy = objectMapper.readValue("{\"userRecipeId\":5}", FeedDto.ShareRequest.class);
+        var versioned = objectMapper.readValue("{\"userRecipeId\":5,\"recipeVersion\":0}", FeedDto.ShareRequest.class);
+        assertThat(legacy).isEqualTo(new FeedDto.ShareRequest(5L, null, null));
+        assertThat(versioned.recipeVersion()).isZero();
     }
 
     // 기능이 꺼져 있으면 상태 조회 외 모든 피드 동작이 404이고 아무것도 조회·저장하지 않습니다.
@@ -205,7 +215,7 @@ class FeedServiceTest {
                     e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
         }
         verifyNoInteractions(feedPostRepository, feedLikeRepository, userRecipeService, nicknameService, safetyContextService);
-        verify(txHelper, never()).insert(any());
+        verify(txHelper, never()).insert(any(), any(), any());
     }
 
     private FeedPost stored(boolean stepsPublic, MyRecipeDto.Content content) throws Exception {

@@ -7,6 +7,7 @@ import * as Crypto from 'expo-crypto';
 import { createMyRecipe, deleteMyRecipe, getMyRecipe, getMyRecipes, updateMyRecipe } from '../api/myRecipes';
 import { getFeedStatus, shareToFeed } from '../api/feed';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
+import { readFeedShareAttempt, saveFeedShareAttempt } from '../utils/feedShareAttempt';
 import { Button, Card, EmptyState, ErrorState, Input, MedicalNotice, Toast } from '../components/common';
 import { colors } from '../theme/colors';
 
@@ -103,11 +104,15 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   // 피드 공유: 서버에서 피드가 켜져 있을 때만 버튼을 보여 줍니다(꺼져 있으면 서버도 공유를 404로 막음).
   const [feedEnabled, setFeedEnabled] = useState(false);
   const [shareNote, setShareNote] = useState('');
-  const [sharing, setSharing] = useState(false);
-  const [sharedPostId, setSharedPostId] = useState(null);
-  // 공유 요청 ID: 이 레시피 상세를 연 동안 같은 값을 써서 재전송해도 한 번만 공유됩니다. 잠금은 연속 클릭을 바로 막습니다.
-  const shareRequestIdRef = useRef(null);
-  const shareLockRef = useRef(false);
+  const [shareAttempt, setShareAttempt] = useState(null);
+  const shareAttemptsRef = useRef(new Map());
+  const shareViewRef = useRef(null);
+  const shareRestoring = shareAttempt?.status === 'restoring';
+  const sharing = shareAttempt?.status === 'sending';
+  const sharePending = shareAttempt?.status === 'pending';
+  const shareStale = shareAttempt?.status === 'stale';
+  const sharedPostId = shareAttempt?.postId;
+  const shareVersionChanged = sharePending && shareAttempt.version !== detail?.version;
 
   const showToast = (message) => {
     setToast(message);
@@ -141,41 +146,100 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   }, [token]);
 
   const shareRecipe = async () => {
-    if (shareLockRef.current || sharedPostId) return;
+    const key = shareViewRef.current;
+    if (!key || !detail) return;
+    const attempts = shareAttemptsRef.current;
+    const previous = attempts.get(key);
+    if (previous?.status === 'sending' || previous?.status === 'restoring' || previous?.status === 'stale' || previous?.postId) return;
+    if (previous?.requestId && previous.version !== detail.version) return;
     if (!user?.nickname) {
       setNicknameOpen(true);
       return;
     }
-    if (!shareRequestIdRef.current) shareRequestIdRef.current = Crypto.randomUUID();
-    shareLockRef.current = true;
-    setSharing(true);
-    // 이 공유 시도의 요청 ID. 응답이 오기 전에 다른 레시피로 옮기면(showDetail이 새 ID를 만듦) 이 응답은
-    // 이미 끝난 시도의 것이므로 지금 화면의 완료 상태·알림·잠금·로딩을 건드리지 않습니다(성공·실패·finally 모두).
-    const attemptId = shareRequestIdRef.current;
-    const isCurrentAttempt = () => shareRequestIdRef.current === attemptId;
-    let succeeded = false;
+    const attempt = {
+      requestId: previous?.requestId ?? Crypto.randomUUID(),
+      note: previous?.requestId ? previous.note : (shareNote.trim() || null),
+      version: previous?.requestId ? previous.version : detail.version,
+      status: 'sending',
+    };
+    const updateAttempt = (next) => {
+      attempts.set(key, next);
+      if (shareViewRef.current === key) setShareAttempt(next);
+    };
+    updateAttempt(attempt);
     try {
+      if (!previous?.requestId) await saveFeedShareAttempt(key, attempt);
       const response = await shareToFeed({
         userRecipeId: detail.id,
-        note: shareNote.trim() || null,
-        clientRequestId: attemptId,
+        note: attempt.note,
+        clientRequestId: attempt.requestId,
+        recipeVersion: attempt.version,
       }, token);
-      // 공유본 ID를 받은 경우만 성공입니다(새로 만들면 201, 같은 요청의 재전송이면 200).
       if (!response.data?.postId) throw new Error('공유 결과를 확인하지 못했습니다.');
-      succeeded = true;
-      if (!isCurrentAttempt()) return;
-      setSharedPostId(response.data.postId);
-      showToast('피드에 공유했어요.');
+      const posted = { ...attempt, status: 'posted', postId: response.data.postId };
+      await saveFeedShareAttempt(key, posted, attempt.requestId);
+      updateAttempt(posted);
+      if (shareViewRef.current === key) showToast('피드에 공유했어요.');
     } catch (e) {
-      if (!isCurrentAttempt()) return;
-      if (e.response?.status === 428) setNicknameOpen(true);
-      else if (!isAuthError(e)) showToast(getApiErrorMessage(e, '공유하지 못했어요.'));
-    } finally {
-      if (isCurrentAttempt()) {
-        if (!succeeded) shareLockRef.current = false;
-        setSharing(false);
-      }
+      const status = e.response?.status;
+      const stale = status === 412;
+      const rejected = stale || (!previous?.requestId && status >= 400 && status < 500
+        && ![408, 409, 425, 429].includes(status));
+      // 응답이 유실됐으면 레시피를 다시 열어도 같은 메모와 요청 번호로 결과를 확인합니다.
+      if (rejected) await saveFeedShareAttempt(key, null, attempt.requestId);
+      updateAttempt(rejected
+        ? { note: attempt.note, version: attempt.version, status: stale ? 'stale' : 'draft' }
+        : { ...attempt, status: 'pending' });
+      if (shareViewRef.current !== key) return;
+      if (status === 428) setNicknameOpen(true);
+      else if (!stale && !isAuthError(e) && (rejected || status === 429)) showToast(getApiErrorMessage(e, '공유하지 못했어요.'));
     }
+  };
+
+  const leaveDetail = () => {
+    shareViewRef.current = null;
+    setMode('list');
+  };
+
+  const changeShareNote = (note) => {
+    setShareNote(note);
+    const key = shareViewRef.current;
+    const saved = shareAttemptsRef.current.get(key);
+    if (key && !shareRestoring && !saved?.requestId) {
+      shareAttemptsRef.current.set(key, { ...saved, note });
+    }
+  };
+
+  const showDetail = (data) => {
+    setDetail(data);
+    setMode('detail');
+    if (user?.id == null) {
+      shareViewRef.current = null;
+      setShareAttempt(null);
+      setShareNote('');
+      return;
+    }
+    const key = `salus.feedShare.${user.id}.${data.id}`;
+    const attempts = shareAttemptsRef.current;
+    const apply = (saved) => {
+      const updated = saved?.version !== data.version;
+      const attempt = updated && saved?.postId ? null
+        : updated && saved?.status === 'stale' ? { note: saved.note } : saved;
+      attempts.set(key, attempt);
+      if (shareViewRef.current !== key) return;
+      setShareAttempt(attempt);
+      setShareNote(attempt?.note ?? '');
+    };
+    shareViewRef.current = key;
+    if (attempts.has(key)) {
+      apply(attempts.get(key));
+      return;
+    }
+    const restoring = { status: 'restoring' };
+    apply(restoring);
+    readFeedShareAttempt(key).then(saved => {
+      if (attempts.get(key) === restoring) apply(saved);
+    });
   };
 
   const loadMore = async () => {
@@ -190,19 +254,6 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     } finally {
       setLoadingMore(false);
     }
-  };
-
-  // 상세 화면으로 들어가는 모든 경로(열기·작성 직후·수정 직후)는 여기를 거칩니다.
-  // 들어갈 때마다 새 공유 시도로 보고 요청 ID·메모·잠금·완료·로딩 상태를 함께 초기화합니다
-  // (작성 직후 요청 ID가 비어 있거나, 앞서 공유한 레시피의 완료 상태가 남아 새 공유를 막지 않도록).
-  const showDetail = (data) => {
-    shareRequestIdRef.current = Crypto.randomUUID();
-    shareLockRef.current = false;
-    setSharedPostId(null);
-    setShareNote('');
-    setSharing(false);
-    setDetail(data);
-    setMode('detail');
   };
 
   const openDetail = async (id) => {
@@ -293,12 +344,15 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   };
 
   const remove = async () => {
+    const key = shareViewRef.current;
     const confirmed = await confirmAction('레시피 삭제', '이 레시피를 내 레시피에서 지울까요? 되돌릴 수 없어요.');
     if (!confirmed) return;
     try {
       await deleteMyRecipe(detail.id, token);
+      shareAttemptsRef.current.delete(key);
+      if (key) await saveFeedShareAttempt(key, null);
       setDetail(null);
-      setMode('list');
+      leaveDetail();
       showToast('삭제했어요.');
       loadList();
     } catch (e) {
@@ -352,7 +406,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     const current = detail.current || {};
     return (
       <>
-        {header(current.title || '레시피', () => setMode('list'))}
+        {header(current.title || '레시피', leaveDetail)}
         <ScrollView contentContainerStyle={styles.content}>
           <Text style={styles.originBadge}>{originLabel(detail)}</Text>
           <MedicalNotice kind="recipe" lead="AI가 만들었거나 직접 고친 레시피는 검증되지 않았어요." style={styles.notice} />
@@ -399,19 +453,40 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
                   ? '지금 버전이 닉네임으로 공유돼요. 공유한 뒤에 레시피를 고쳐도 공유본은 바뀌지 않아요.'
                   : '웹 레시피를 바탕으로 해서 조리 순서는 공개되지 않고, 재료·원본 링크·메모만 공유돼요.'}
               </Text>
-              <Input label="메모 (선택)" value={shareNote} onChangeText={setShareNote} multiline maxLength={500}
-                placeholder="예: 간을 줄이고 두부를 더했어요" editable={!sharedPostId} />
+              {!sharedPostId ? (
+                <Input label="메모 (선택)" value={shareNote} onChangeText={changeShareNote} multiline maxLength={500}
+                  placeholder="예: 간을 줄이고 두부를 더했어요" editable={!sharing && !sharePending && !shareRestoring} />
+              ) : null}
+              {sharePending ? (
+                <Text style={styles.shareHint} accessibilityLiveRegion="polite">
+                  {shareVersionChanged
+                    ? '공유를 시도한 뒤 레시피가 변경됐어요. 피드에서 이전 공유가 등록됐는지 확인해 주세요.'
+                    : '아직 공유 결과를 확인하지 못했어요. 같은 요청으로 다시 확인할 수 있어요.'}
+                </Text>
+              ) : null}
+              {shareStale ? (
+                <Text style={styles.shareHint} accessibilityLiveRegion="polite">
+                  레시피가 변경됐어요. 최신 내용을 확인한 뒤 다시 공유해 주세요.
+                </Text>
+              ) : null}
               {sharedPostId ? (
                 <Button label="공유한 글 보기" icon="arrow-forward" onPress={() => onNavigate('feed', { postId: sharedPostId })} />
+              ) : shareStale ? (
+                <Button label="최신 레시피 보기" icon="refresh-outline" loading={loading} onPress={() => openDetail(detail.id)} />
+              ) : shareVersionChanged ? (
+                <Button label="피드에서 확인" icon="arrow-forward" onPress={() => onNavigate('feed')} />
               ) : (
-                <Button label="피드에 공유" icon="share-social-outline" loading={sharing} onPress={shareRecipe} />
+                <Button label={sharePending ? '공유 결과 다시 확인' : '피드에 공유'} icon="share-social-outline"
+                  loading={sharing || shareRestoring} onPress={shareRecipe} />
               )}
             </Card>
           )}
 
           <View style={styles.actions}>
-            <Button label="수정하기" icon="create-outline" onPress={() => { setForm(formFromDetail(detail)); setConflict(null); setMode('edit'); }} style={styles.actionButton} />
-            <Button label="삭제" icon="trash-outline" variant="secondary" onPress={remove} style={styles.actionButton} />
+            <Button label="수정하기" icon="create-outline" disabled={sharing || sharePending || shareRestoring}
+              onPress={() => { setForm(formFromDetail(detail)); setConflict(null); setMode('edit'); }} style={styles.actionButton} />
+            <Button label="삭제" icon="trash-outline" variant="secondary" disabled={sharing}
+              onPress={remove} style={styles.actionButton} />
           </View>
         </ScrollView>
       </>

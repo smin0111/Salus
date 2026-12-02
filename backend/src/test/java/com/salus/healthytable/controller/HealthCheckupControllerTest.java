@@ -10,6 +10,7 @@ import com.salus.healthytable.service.HealthCheckupAnalysisService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
@@ -47,6 +48,21 @@ class HealthCheckupControllerTest {
             authenticatedUserProvider,
             consentService,
             clock);
+
+    @Test
+    void submissionStatusIsUncachedAndUsesCurrentUserAndCanonicalRequestId() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
+        when(healthCheckupRepository.existsByUserIdAndClientRequestId(7L, REQUEST_ID)).thenReturn(true);
+        var response = controller.submissionStatus(REQUEST_ID.toUpperCase(Locale.ROOT));
+
+        assertThat(response.getBody()).isEqualTo(new HealthCheckupController.SubmissionStatus(true));
+        assertThat(response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        when(authenticatedUserProvider.requireUserId()).thenReturn(8L);
+        assertThat(controller.submissionStatus(REQUEST_ID).getBody())
+                .isEqualTo(new HealthCheckupController.SubmissionStatus(false));
+        assertThatThrownBy(() -> controller.submissionStatus("invalid")).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(analysisService);
+    }
 
     // 검진 저장 시 현재 사용자로 저장하고, BMI가 없으면 키/몸무게로 계산해야 합니다.
     @Test

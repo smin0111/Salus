@@ -36,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({UserAccountService.class, TimeConfig.class})
+@Import({UserAccountService.class, PaymentTxHelper.class, TimeConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @EnabledIfEnvironmentVariable(named = "SALUS_IT_MYSQL_URL", matches = "jdbc:mysql:.+")
 class AccountDeletionPaymentMySqlIT {
@@ -60,6 +60,9 @@ class AccountDeletionPaymentMySqlIT {
     private UserAccountService userAccountService;
 
     @Autowired
+    private PaymentTxHelper paymentTxHelper;
+
+    @Autowired
     private JdbcTemplate jdbc;
 
     @Autowired
@@ -76,6 +79,7 @@ class AccountDeletionPaymentMySqlIT {
 
     @AfterEach
     void cleanUp() {
+        jdbc.update("DELETE FROM payments WHERE merchant_uid LIKE 'it_del_%'");
         jdbc.update("DELETE FROM payment_orders WHERE merchant_uid LIKE 'it_del_%'");
         jdbc.update("DELETE FROM users WHERE name = ?", NAME);
     }
@@ -97,6 +101,45 @@ class AccountDeletionPaymentMySqlIT {
         assertThatThrownBy(() -> userAccountService.deleteAccount(userId))
                 .isInstanceOf(UserAccountService.PaymentInProgressException.class);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id = ?", Integer.class, userId)).isEqualTo(1);
+    }
+
+    @Test
+    void confirmedMonthlyFailureClosesTheOrderAndAllowsAccountDeletion() {
+        String order = "it_del_monthly_failure";
+        insertOrder(order, LocalDateTime.now().minusMinutes(2));
+        jdbc.update("UPDATE payment_orders SET product_code = 'PLUS_MONTHLY' WHERE merchant_uid = ?", order);
+        var failure = new MonthlyBillingGateway.PaymentState("FAILED", "tx-monthly-failure");
+        assertThat(paymentTxHelper.closeUnsuccessfulMonthlyOrder(order, userId + 1, failure)).isFalse();
+        assertThat(paymentTxHelper.closeUnsuccessfulMonthlyOrder(order, userId, failure)).isTrue();
+        assertThat(paymentTxHelper.closeUnsuccessfulMonthlyOrder(order, userId, failure)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT status FROM payment_orders WHERE merchant_uid = ?", String.class, order))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payments WHERE merchant_uid = ?", Integer.class, order)).isZero();
+
+        userAccountService.deleteAccount(userId);
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id = ?", Integer.class, userId)).isZero();
+    }
+
+    @Test
+    void onlyMatchingMonthlyCancellationCanReverseAnAlreadyConfirmedPayment() {
+        String order = "it_del_monthly_cancelled";
+        insertOrder(order, LocalDateTime.now());
+        jdbc.update("UPDATE payment_orders SET product_code = 'PLUS_MONTHLY' WHERE merchant_uid = ?", order);
+        Long id = jdbc.queryForObject("SELECT id FROM payment_orders WHERE merchant_uid = ?", Long.class, order);
+        paymentTxHelper.completeOrder(id, "it_monthly_transaction", 9900);
+
+        assertThat(paymentTxHelper.closeUnsuccessfulMonthlyOrder(order, userId,
+                new MonthlyBillingGateway.PaymentState("FAILED", "it_monthly_transaction"))).isFalse();
+        assertThat(paymentTxHelper.closeUnsuccessfulMonthlyOrder(order, userId,
+                new MonthlyBillingGateway.PaymentState("CANCELLED", "other-transaction"))).isFalse();
+        assertThat(jdbc.queryForObject("SELECT grade FROM users WHERE id = ?", String.class, userId)).isEqualTo("PLUS");
+
+        assertThat(paymentTxHelper.closeUnsuccessfulMonthlyOrder(order, userId,
+                new MonthlyBillingGateway.PaymentState("CANCELLED", "it_monthly_transaction"))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT status FROM payment_orders WHERE merchant_uid = ?", String.class, order))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT grade FROM users WHERE id = ?", String.class, userId)).isEqualTo("BASIC");
     }
 
     // 30분이 지난 미완료 주문(결제창을 닫고 떠난 주문)은 막지 않습니다. 주문은 회원 연결만 끊겨 남습니다.

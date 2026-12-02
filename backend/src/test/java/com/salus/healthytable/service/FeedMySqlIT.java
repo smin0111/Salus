@@ -15,11 +15,13 @@ import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabas
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
@@ -160,6 +163,7 @@ class FeedMySqlIT {
     @Test
     void concurrentSameShareRequestSavesOnce() throws Exception {
         Long recipeId = manualRecipe("두부 조림", List.of("두부"));
+        Integer version = userRecipeService.get(authorId, recipeId).version();
         String requestId = UUID.randomUUID().toString();
         ExecutorService pool = Executors.newFixedThreadPool(6);
         CountDownLatch start = new CountDownLatch(1);
@@ -167,7 +171,7 @@ class FeedMySqlIT {
         for (int i = 0; i < 6; i++) {
             futures.add(pool.submit(() -> {
                 start.await();
-                return feedService.share(authorId, new FeedDto.ShareRequest(recipeId, null, requestId));
+                return feedService.share(authorId, new FeedDto.ShareRequest(recipeId, null, requestId, version));
             }));
         }
         start.countDown();
@@ -180,6 +184,28 @@ class FeedMySqlIT {
         assertThat(results.stream().filter(FeedDto.ShareResult::created).count()).isEqualTo(1);
         assertThat(results.stream().map(FeedDto.ShareResult::postId).distinct().count()).isEqualTo(1);
         assertThat(feedCount()).isEqualTo(1);
+    }
+
+    @Test
+    void staleVersionCannotPublishAndCommittedVersionStillReplaysAfterEdit() {
+        Long recipeId = manualRecipe("두부 조림", List.of("두부"));
+        Integer originalVersion = userRecipeService.get(authorId, recipeId).version();
+        var original = new FeedDto.ShareRequest(recipeId, "공유 메모", UUID.randomUUID().toString(), originalVersion);
+        FeedDto.ShareResult committed = feedService.share(authorId, original);
+        Integer updatedVersion = userRecipeService.update(authorId, recipeId, new MyRecipeDto.UpdateRequest(
+                "달라진 레시피", "새 설명", List.of("양파"), List.of("굽는다"), 2, 15, 1, 400, null, originalVersion)).version();
+
+        var stale = new FeedDto.ShareRequest(recipeId, "공유 메모", UUID.randomUUID().toString(), originalVersion);
+        assertThatThrownBy(() -> feedService.share(authorId, stale))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.PRECONDITION_FAILED));
+        assertThat(feedCount()).isEqualTo(1);
+        assertThat(feedService.share(authorId, original)).isEqualTo(new FeedDto.ShareResult(committed.postId(), false));
+        assertThat(feedService.get(viewerId, committed.postId()).ingredients()).containsExactly("두부");
+        assertThatThrownBy(() -> feedService.share(authorId,
+                new FeedDto.ShareRequest(recipeId, "공유 메모", original.clientRequestId(), updatedVersion)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
     }
 
     // 최신순 커서 목록: 다음 페이지는 앞 페이지 마지막보다 오래된 것만, 중복 없이 이어집니다.

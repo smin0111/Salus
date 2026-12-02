@@ -6,6 +6,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -13,6 +14,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.concurrent.Callable;
 
 /**
@@ -30,6 +32,15 @@ class NewDishSearchQuota {
 
     private static final ZoneId QUOTA_ZONE = ZoneId.of("Asia/Seoul");
     private static final String KEY_PREFIX = "salus:new-dish-search:";
+    private static final String COUNTER_TTL_SECONDS = Long.toString(Duration.ofDays(2).toSeconds());
+    private static final RedisScript<Long> RESERVE_SEARCH = RedisScript.of("""
+            local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+            if used >= tonumber(ARGV[1]) then
+                return 0
+            end
+            redis.call('SET', KEYS[1], used + 1, 'EX', ARGV[2])
+            return 1
+            """, Long.class);
     // 채팅 요청을 처리하는 작업 스레드에 묶어 두는 "누가 물었는지" 키입니다("user:1", "guest-client:…", "guest:1.2.3.4").
     private static final ThreadLocal<String> CURRENT_SUBJECT = new ThreadLocal<>();
     // 한 질문에서 대안 레시피를 다시 찾는 등 검색을 여러 번 해도 한 번만 셉니다.
@@ -94,21 +105,15 @@ class NewDishSearchQuota {
             log.warn("[NewDishSearchQuota] Redis unavailable; allowing search.");
             return;
         }
-        String key = KEY_PREFIX + LocalDate.now(QUOTA_ZONE) + ":" + subject;
-        Long used;
+        String key = KEY_PREFIX + LocalDate.now(clock.withZone(QUOTA_ZONE)) + ":" + subject;
+        Long reserved;
         try {
-            used = redis.opsForValue().increment(key);
-            redis.expire(key, Duration.ofDays(2));
+            reserved = redis.execute(RESERVE_SEARCH, List.of(key), Integer.toString(limit), COUNTER_TTL_SECONDS);
         } catch (RuntimeException e) {
             log.warn("[NewDishSearchQuota] Redis unavailable; allowing search. category={}", e.getClass().getSimpleName());
             return;
         }
-        if (used != null && used > limit) {
-            try {
-                redis.opsForValue().decrement(key);
-            } catch (RuntimeException ignored) {
-                // 되돌리지 못해도 이미 넘은 상태라 결과는 같습니다.
-            }
+        if (Long.valueOf(0).equals(reserved)) {
             log.info("[NewDishSearchQuota] Daily limit reached. subjectType={}, limit={}",
                     subject.startsWith("user:") ? "member" : "guest", limit);
             throw new LimitExceededException(limit);

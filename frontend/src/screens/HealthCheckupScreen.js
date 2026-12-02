@@ -3,8 +3,9 @@ import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } fr
 import { Ionicons } from '@expo/vector-icons';
 import * as Crypto from 'expo-crypto';
 import { useAuth } from '../context/AuthContext';
-import { getHealthCheckupAnalysis, getLatestHealthCheckup, saveHealthCheckup } from '../api/healthCheckups';
+import { getCheckupSubmission, getHealthCheckupAnalysis, getLatestHealthCheckup, saveHealthCheckup } from '../api/healthCheckups';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
+import { readCheckupSubmission, writeCheckupSubmission } from '../utils/checkupSubmission';
 import { Button, Card, IconButton, Input, SectionHeader, Skeleton, Tabs, Toast } from '../components/common';
 import CheckupAnalysis from '../components/health/CheckupAnalysis';
 import useResponsive from '../hooks/useResponsive';
@@ -41,12 +42,20 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
   const [analysis, setAnalysis] = useState(null);
   const [loading, setLoading] = useState(Boolean(token));
   const [saving, setSaving] = useState(false);
+  const [restoredOwner, setRestoredOwner] = useState(null);
+  const [receipt, setReceipt] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [toast, setToast] = useState('');
   const hasDraft = useRef(false);
   const savePending = useRef(false);
   const saveAttempt = useRef(null);
+  const receiptPending = useRef(null);
+  const owner = user?.id ?? null;
+  const currentOwner = useRef(owner);
+  currentOwner.current = owner;
+  const checkingReceipt = receipt === 'checking';
+  const submissionUnavailable = owner == null || restoredOwner !== owner || checkingReceipt;
   const loadVersion = useRef(0);
   // BMI를 사용자가 직접 입력했는지 여부. true면 키/몸무게가 바뀌어도 BMI를 덮어쓰지 않습니다.
   const [bmiManuallyEdited, setBmiManuallyEdited] = useState(false);
@@ -93,6 +102,55 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
     return () => { loadVersion.current += 1; };
   }, [token]);
 
+  const confirmSubmission = async (attempt = saveAttempt.current) => {
+    if (!attempt || attempt.owner !== owner || savePending.current || receiptPending.current) return;
+    receiptPending.current = attempt;
+    setReceipt('checking');
+    const isCurrent = () => currentOwner.current === attempt.owner && saveAttempt.current === attempt;
+    try {
+      const response = await getCheckupSubmission(token, attempt.requestId);
+      if (!isCurrent()) return;
+      if (response.data?.saved === false) {
+        setReceipt('not-found');
+        if (attempt.recovered && !hasDraft.current) {
+          hasDraft.current = true;
+          setForm({ ...createEmptyCheckupForm(), checkupDate: '' });
+          setBmiManuallyEdited(false);
+          setView('input');
+        }
+        return;
+      }
+      if (response.data?.saved !== true) throw new Error('저장 상태가 확인되지 않았습니다.');
+      await writeCheckupSubmission(attempt.owner, null, attempt.requestId);
+      if (!isCurrent()) return;
+      saveAttempt.current = null;
+      setReceipt(null);
+      setSaveError('');
+      setToast('이전에 보낸 검진 기록이 저장됐어요.');
+      loadCheckup();
+    } catch {
+      if (isCurrent()) setReceipt('unknown');
+    } finally {
+      if (receiptPending.current === attempt) receiptPending.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!token || owner == null || saveAttempt.current?.owner === owner) return undefined;
+    let active = true;
+    setReceipt(null);
+    readCheckupSubmission(owner).then(requestId => {
+      if (!active || currentOwner.current !== owner) return;
+      if (requestId) {
+        const attempt = { owner, requestId, recovered: true };
+        saveAttempt.current = attempt;
+        confirmSubmission(attempt);
+      }
+      setRestoredOwner(owner);
+    });
+    return () => { active = false; };
+  }, [token, owner]);
+
   useEffect(() => {
     if (!toast) return undefined;
     const timeout = setTimeout(() => setToast(''), 2800);
@@ -135,7 +193,7 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
 
   // 폼을 검증한 뒤 저장하고, 새 분석 결과를 다시 불러와 분석 탭으로 전환합니다.
   const persist = async () => {
-    if (savePending.current) return;
+    if (savePending.current || receiptPending.current || submissionUnavailable) return;
     const validationError = validateCheckupForm(form);
     if (validationError) {
       setSaveError(validationError);
@@ -146,19 +204,26 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
     setSaveError('');
     try {
       const payload = checkupToPayload(form);
-      const payloadKey = JSON.stringify(payload);
       const previous = saveAttempt.current;
-      if (!previous || previous.owner !== user?.id || previous.payloadKey !== payloadKey) {
-        saveAttempt.current = { owner: user?.id, payloadKey, requestId: Crypto.randomUUID() };
+      const attempt = previous?.owner === owner ? previous : { owner, requestId: Crypto.randomUUID() };
+      saveAttempt.current = attempt;
+      if (attempt !== previous) {
+        await writeCheckupSubmission(owner, attempt.requestId);
       }
-      await saveHealthCheckup(payload, token, saveAttempt.current.requestId);
+      const response = await saveHealthCheckup(payload, token, attempt.requestId);
+      if (response.data?.id == null) throw new Error('저장 결과를 확인하지 못했어요. 다시 확인해 주세요.');
+      await writeCheckupSubmission(owner, null, attempt.requestId);
+      if (currentOwner.current !== owner) return;
       saveAttempt.current = null;
+      setReceipt(null);
       hasDraft.current = false;
       await loadCheckup();
+      if (currentOwner.current !== owner) return;
       setView('analysis');
       setToast('검진 수치를 저장했어요.');
     } catch (nextError) {
-      if (!isAuthError(nextError)) {
+      if (currentOwner.current === owner && !isAuthError(nextError)) {
+        setReceipt('unknown');
         setSaveError(getApiErrorMessage(nextError, '저장 결과를 확인하지 못했어요. 입력 내용은 유지됩니다.'));
       }
     } finally {
@@ -201,6 +266,18 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
               <Ionicons name="cloud-offline-outline" size={18} color={color.info} />
               <Text style={styles.partialText} accessibilityRole="alert">{loadError}</Text>
               <Button label="검진 정보 다시 불러오기" size="sm" variant="secondary" disabled={saving} onPress={loadCheckup} />
+            </View>
+          ) : null}
+
+          {receipt ? (
+            <View style={styles.partialNotice}>
+              <Text style={styles.partialText} accessibilityLiveRegion="polite">
+                {checkingReceipt ? '이전에 보낸 검진 기록의 저장 여부를 확인하고 있어요.'
+                  : receipt === 'not-found' ? '아직 저장된 검진 기록을 찾지 못했어요. 수치를 확인한 뒤 같은 요청으로 저장할 수 있어요.'
+                  : '검진 기록의 저장 여부를 다시 확인할 수 있어요.'}
+              </Text>
+              <Button label="저장 결과 확인" size="sm" variant="secondary" loading={checkingReceipt}
+                disabled={saving} onPress={() => confirmSubmission()} />
             </View>
           ) : null}
 
@@ -276,7 +353,8 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
                 </View>
                 <View style={styles.saveActions}>
                   <Button variant="ghost" label="입력 되돌리기" onPress={resetForm} disabled={saving || latest === undefined} />
-                  <Button label="저장하고 분석 보기" icon="analytics-outline" onPress={persist} loading={saving} />
+                  <Button label="저장하고 분석 보기" icon="analytics-outline" onPress={persist}
+                    loading={saving} disabled={submissionUnavailable} />
                 </View>
               </Card>
             </View>

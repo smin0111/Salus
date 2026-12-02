@@ -9,6 +9,7 @@ import com.salus.healthytable.service.ConsentService;
 import com.salus.healthytable.service.HealthCheckupAnalysisService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -125,6 +126,16 @@ public class HealthCheckupController {
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.noContent().build());
     }
+
+    /** 앱이 응답을 받지 못한 저장 요청을 조회합니다. 본인 요청의 저장 여부만 반환합니다. */
+    @GetMapping("/submission")
+    public ResponseEntity<SubmissionStatus> submissionStatus(@RequestHeader("Idempotency-Key") String requestKey) {
+        Long userId = authenticatedUserProvider.requireUserId();
+        boolean saved = healthCheckupRepository.existsByUserIdAndClientRequestId(userId, normalizeRequestKey(requestKey));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new SubmissionStatus(saved));
+    }
+
+    public record SubmissionStatus(boolean saved) {}
 
     /**
      * 가장 최근 검진 결과를 분석합니다. 기록이 없으면 빈 분석 결과를 반환합니다.

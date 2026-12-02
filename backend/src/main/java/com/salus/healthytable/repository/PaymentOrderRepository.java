@@ -30,6 +30,10 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrder, Long
     @Query("SELECT o FROM PaymentOrder o WHERE o.id = :id")
     Optional<PaymentOrder> findByIdForUpdate(@Param("id") Long id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM PaymentOrder o WHERE o.merchantUid = :merchantUid")
+    Optional<PaymentOrder> findByMerchantUidForUpdate(@Param("merchantUid") String merchantUid);
+
     // 결제 후 확인 요청이 빠진 주문을 다시 확인할 때 씁니다(최근 것만).
     List<PaymentOrder> findByUserIdAndStatusAndCreatedAtAfterOrderByCreatedAtDesc(
             Long userId, PaymentOrderStatus status, LocalDateTime after);

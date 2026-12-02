@@ -16,6 +16,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 
@@ -23,8 +24,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -273,28 +276,41 @@ class RecipeContinuityServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"COOKED_YESTERDAY", "PREFERRED"})
-    void namedMemoryLoadsBeforeRecentLimitsAndSurvivesTheServingsQuestion(String action) {
+    @ValueSource(strings = {"COOKED_YESTERDAY", "PREFERRED", "EXPANDED_COOKED"})
+    void namedMemoryLoadsBeforeRecentLimitsAndSurvivesTheServingsQuestion(String mode) {
         session.setId(11L);
         var change = new RecipeCookingFeedback();
         change.setMessageId(46L);
         change.setCardId(originCard.getId());
         var yesterday = LocalDate.of(2026, 11, 27);
-        var preferred = "PREFERRED".equals(action);
+        var preferred = "PREFERRED".equals(mode);
+        var expanded = "EXPANDED_COOKED".equals(mode);
         change.setCookedOn(preferred ? null : yesterday);
         change.setPreferred(preferred);
         change.setIngredient("고추");
         change.setAmount(new java.math.BigDecimal("2"));
         change.setUnit("개");
-        when(feedback.findNamedConfirmed(eq(20L), eq(preferred ? null : yesterday),
-                contains("김치찌개"), any())).thenReturn(List.of(change));
+        if (expanded) {
+            var recent = IntStream.range(3, 9)
+                    .mapToObj(amount -> confirmedCooking(50L + amount, yesterday, "고추", amount)).toList();
+            var all = new ArrayList<>(recent);
+            all.add(change);
+            when(feedback.findNamedConfirmed(eq(20L), eq(yesterday), contains("김치찌개"), eq(PageRequest.of(0, 6))))
+                    .thenReturn(recent);
+            when(feedback.findNamedConfirmed(eq(20L), eq(yesterday), contains("김치찌개"), eq(PageRequest.of(0, 129))))
+                    .thenReturn(all);
+        } else {
+            when(feedback.findNamedConfirmed(eq(20L), eq(preferred ? null : yesterday),
+                    contains("김치찌개"), any())).thenReturn(List.of(change));
+        }
         when(cards.findAllById(List.of(30L))).thenReturn(List.of(originCard));
         when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
                 new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
         when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
-        interpret("{\"action\":\"%s\",\"feedbackId\":46}".formatted(action));
+        interpret("{\"action\":\"%s\",\"feedbackId\":46}".formatted(preferred ? "PREFERRED" : "COOKED_YESTERDAY"));
 
-        String replay = preferred ? "내 방식대로 김치 찌개 3인분 알려줘" : "어제 끓인 김치 찌개 3인분 알려줘";
+        String replay = preferred ? "내 방식대로 김치 찌개 3인분 알려줘"
+                : expanded ? "어제 김치 찌개에 고추를 두 개 넣은 버전 3인분 알려줘" : "어제 끓인 김치 찌개 3인분 알려줘";
         var question = handle(replay);
         assertTrue(question.getReply().contains("몇 인분이었나요"));
         if (!preferred) {
@@ -340,6 +356,57 @@ class RecipeContinuityServiceTest {
         } else {
             assertNull(result.getRecipe());
             assertTrue(result.getReply().contains("기록이 여러 건"));
+        }
+        verifyNoInteractions(writer);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "김치찌개, 고추를 두 개 넣은, 7, true",
+            "김치찌개, 고추를 두 개 넣은, 8, false",
+            "김치찌개, 고추를 두 개 넣은, 129, false",
+            "김치찌개, 익숙한 방식으로 끓인, 0, false",
+            "요리, 고추2개 넣은, 7, true"
+    })
+    void checksBeyondTheRecentLimitOnlyForExplicitQuantities(
+            String dish, String evidence, int recordCount, boolean expectedRecipe) {
+        var yesterday = LocalDate.of(2026, 11, 27);
+        var recent = IntStream.range(3, 9)
+                .mapToObj(amount -> confirmedCooking(50L + amount, yesterday, "고추", amount)).toList();
+        boolean named = dish.equals("김치찌개");
+        if (named) {
+            when(feedback.findNamedConfirmed(eq(20L), eq(yesterday), contains(dish), eq(PageRequest.of(0, 6))))
+                    .thenReturn(recent);
+        } else {
+            when(feedback.findCookedOn(20L, yesterday, PageRequest.of(0, 6))).thenReturn(recent);
+        }
+        if (recordCount > 0) {
+            var all = new ArrayList<>(recent);
+            all.add(confirmedCooking(46L, yesterday, "고추", 2));
+            if (recordCount == 8) {
+                all.add(confirmedCooking(45L, yesterday, "고추", 2));
+            }
+            while (all.size() < recordCount) {
+                all.add(confirmedCooking(100L + all.size(), yesterday, "청양고추", 2));
+            }
+            if (named) {
+                when(feedback.findNamedConfirmed(eq(20L), eq(yesterday), contains(dish), eq(PageRequest.of(0, 129))))
+                        .thenReturn(all);
+            } else {
+                when(feedback.findCookedOn(20L, yesterday, PageRequest.of(0, 129))).thenReturn(all);
+            }
+        }
+        when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
+                new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
+        when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
+        interpret("{\"action\":\"COOKED_YESTERDAY\",\"feedbackId\":46}");
+
+        var result = handle("어제 " + dish + " " + evidence + " 버전을 3인분으로 알려줘");
+
+        assertEquals(expectedRecipe, result.getRecipe() != null);
+        assertTrue(result.getReply().contains(expectedRecipe ? "고추 3개" : "기록이 여러 건"));
+        if (recordCount == 0) {
+            verify(feedback, never()).findNamedConfirmed(eq(20L), eq(yesterday), anyString(), eq(PageRequest.of(0, 129)));
         }
         verifyNoInteractions(writer);
     }

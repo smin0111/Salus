@@ -22,10 +22,12 @@ import static com.salus.healthytable.domain.PlusSubscription.State.*;
 @Slf4j
 public class MonthlySubscriptionService {
     public static final int PRICE = 9900;
+    static final String PRODUCT_CODE = "PLUS_MONTHLY";
     private final PlusSubscriptionRepository subscriptions;
     private final UserRepository users;
     private final PaymentOrderRepository orders;
     private final PaymentService payments;
+    private final PaymentTxHelper paymentTxHelper;
     private final MonthlyBillingGateway gateway;
     private final TransactionTemplate tx;
     private final Clock clock;
@@ -112,7 +114,7 @@ public class MonthlySubscriptionService {
         LocalDateTime start = s.getNextChargeAt();
         int days = (int) ChronoUnit.DAYS.between(start, nextDate(s.getJoinedAt(), start));
         String orderId = "salus_" + UUID.randomUUID().toString().replace("-", "");
-        orders.save(PaymentOrder.builder().merchantUid(orderId).user(user).productCode("PLUS_MONTHLY")
+        orders.save(PaymentOrder.builder().merchantUid(orderId).user(user).productCode(PRODUCT_CODE)
                 .amount(PRICE).plusDays(days).plusStartsAt(start).status(PaymentOrderStatus.PENDING)
                 .createdAt(now()).build());
         s.setCurrentOrder(orderId);
@@ -156,8 +158,8 @@ public class MonthlySubscriptionService {
         });
         if (attempt == null) return;
         try {
-            String state = gateway.paymentStatus(attempt.order());
-            if ("ABSENT".equals(state)) {
+            MonthlyBillingGateway.PaymentState payment = gateway.paymentStatus(attempt.order());
+            if ("ABSENT".equals(payment.status())) {
                 PlusSubscription current = subscriptions.findById(id).orElseThrow();
                 if (current.isStopRequested() || now().isAfter(current.getNextChargeAt().plusDays(1))) {
                     locked(id, user -> {
@@ -169,11 +171,22 @@ public class MonthlySubscriptionService {
                     return;
                 }
                 gateway.charge(attempt.order(), gateway.decrypt(attempt.issueId(), attempt.encryptedKey()), attempt.issueId());
-                state = gateway.paymentStatus(attempt.order());
+                payment = gateway.paymentStatus(attempt.order());
             }
-            if ("PAID".equals(state)) payments.verify(attempt.order(), id);
-            else if (!"FAILED".equals(state) && !"CANCELLED".equals(state)) return;
-            boolean paid = "PAID".equals(state);
+            boolean paid = "PAID".equals(payment.status());
+            if (paid) {
+                // 결제 상태만으로 이용 기간을 부여하지 않습니다. 공통 확인에서 금액까지 대조합니다.
+                try {
+                    payments.verify(attempt.order(), id);
+                } catch (IllegalArgumentException | ResponseStatusException ex) {
+                    log.warn("Monthly payment awaiting verification. reason={}", ex.getClass().getSimpleName());
+                    return;
+                }
+            } else if ("FAILED".equals(payment.status()) || "CANCELLED".equals(payment.status())) {
+                if (!paymentTxHelper.closeUnsuccessfulMonthlyOrder(attempt.order(), id, payment)) return;
+            } else {
+                return;
+            }
             locked(id, user -> {
                 PlusSubscription s = subscriptions.findById(id).orElseThrow();
                 if (s.getState() != PROCESSING || !attempt.order().equals(s.getCurrentOrder())) return null;
