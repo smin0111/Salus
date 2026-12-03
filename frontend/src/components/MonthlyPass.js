@@ -3,27 +3,33 @@ import { Text, View, Platform } from 'react-native';
 import axios from 'axios';
 import config from '../config';
 import { Button } from './common';
+import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage } from '../utils/apiError';
 
 const url = config.API_BASE_URL + '/payments/monthly';
 
-export default function MonthlyPass({ token, status, setStatus, refresh, sdkReady, plusActive, confirmationPending, onRecheck, result, onResultHandled, styles }) {
+export default function MonthlyPass({ status, setStatus, refresh, sdkReady, plusActive, confirmationPending, onRecheck, result, onResultHandled, styles }) {
+    const { token, requestGeneration, isCurrentSession } = useAuth();
     const [setup, setSetup] = useState(null);
     const handling = useRef(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const options = { headers: { Authorization: 'Bearer ' + token } };
+    const options = { _salusAuthGeneration: requestGeneration };
     const run = async action => {
-        if (handling.current) return;
+        if (handling.current || !isCurrentSession(requestGeneration)) return;
         handling.current = true;
         setBusy(true);
         setError('');
         try { await action(); }
-        catch (e) { setError(getApiErrorMessage(e, '구독 상태를 확인할 수 없어요. 다시 시도해 주세요.')); }
+        catch (e) {
+            if (isCurrentSession(requestGeneration)) setError(getApiErrorMessage(e, '구독 상태를 확인할 수 없어요. 다시 시도해 주세요.'));
+        }
         finally { handling.current = false; setBusy(false); }
     };
     const activate = async (issueId, billingKey) => {
+        if (!isCurrentSession(requestGeneration)) return;
         const response = await axios.post(url + '/activate', { issueId, billingKey }, options);
+        if (!isCurrentSession(requestGeneration)) return;
         setStatus(response.data);
         await refresh();
     };
@@ -38,22 +44,29 @@ export default function MonthlyPass({ token, status, setStatus, refresh, sdkRead
             setError('결제수단 등록을 완료하지 않았어요.');
             onResultHandled();
         }
-    }, [result, token]);
+    }, [result, token, requestGeneration]);
 
     useEffect(() => {
-        if (status?.state !== 'PROCESSING') return;
-        let mounted = true;
-        const timer = setInterval(async () => {
+        if (status?.state !== 'PROCESSING' || busy) return;
+        const controller = new AbortController();
+        let timer;
+        const poll = async () => {
             try {
-                const response = await axios.get(url, options);
-                if (mounted) {
-                    setStatus(response.data);
-                    if (response.data.state !== 'PROCESSING') await refresh();
+                const response = await axios.get(url, { ...options, signal: controller.signal, timeout: 10000 });
+                if (controller.signal.aborted || handling.current || !isCurrentSession(requestGeneration)) return;
+                setStatus(response.data);
+                if (response.data.state !== 'PROCESSING') {
+                    await refresh();
+                    return;
                 }
             } catch { /* 다음 조회에서 다시 확인합니다. */ }
-        }, 5000);
-        return () => { mounted = false; clearInterval(timer); };
-    }, [status?.state, token]);
+            if (!controller.signal.aborted && !handling.current && isCurrentSession(requestGeneration)) {
+                timer = setTimeout(poll, 5000);
+            }
+        };
+        timer = setTimeout(poll, 5000);
+        return () => { controller.abort(); clearTimeout(timer); };
+    }, [status?.state, token, requestGeneration, busy]);
 
     const subscribe = async () => {
         const response = await window.PortOne.requestIssueBillingKey({
@@ -62,13 +75,18 @@ export default function MonthlyPass({ token, status, setStatus, refresh, sdkRead
             customer: { customerId: setup.issueId },
             redirectUrl: window.location.origin + '/upgrade?monthlyIssue=' + encodeURIComponent(setup.issueId),
         });
-        if (!response) return;
+        if (!response || !isCurrentSession(requestGeneration)) return;
         if (response.code || !response.billingKey) throw new Error('결제수단 등록을 완료하지 않았어요.');
         await activate(setup.issueId, response.billingKey);
         setSetup(null);
     };
     const cancel = async () => {
-        setStatus((await axios.post(url + '/cancel', null, options)).data);
+        const response = await axios.post(url + '/cancel', null, options);
+        if (isCurrentSession(requestGeneration)) setStatus(response.data);
+    };
+    const prepare = async () => {
+        const response = await axios.post(url + '/setup', null, options);
+        if (isCurrentSession(requestGeneration)) setSetup(response.data);
     };
     const managing = status?.state === 'ACTIVE' || status?.state === 'PROCESSING';
     const monthlyPrice = Number.isInteger(status?.amount) ? `월 ${status.amount.toLocaleString('ko-KR')}원` : null;
@@ -86,7 +104,7 @@ export default function MonthlyPass({ token, status, setStatus, refresh, sdkRead
             <Button variant="secondary" label="이전 결제 다시 확인" disabled={busy} onPress={() => run(onRecheck)} />}
         {!managing && !plusActive && !confirmationPending && monthlyPrice && status?.available && Platform.OS === 'web' &&
             <Button disabled={busy || !sdkReady} label={setup ? `${monthlyPrice} 자동결제에 동의하고 구독하기` : '월 구독 조건 확인'}
-                onPress={() => run(setup ? subscribe : async () => setSetup((await axios.post(url + '/setup', null, options)).data))} />}
+                onPress={() => run(setup ? subscribe : prepare)} />}
         {!!error && <Text accessibilityRole="alert" style={styles.noticeText}>{error}</Text>}
     </View>;
 }

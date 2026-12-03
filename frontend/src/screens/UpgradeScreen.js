@@ -66,6 +66,11 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
     const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
 
     const [monthly, setMonthly] = useState(null);
+    const monthlyUpdate = useRef(0);
+    const applyMonthly = (value) => {
+        monthlyUpdate.current += 1;
+        setMonthly(value);
+    };
     const [monthlyResult, setMonthlyResult] = useState(() => {
         if (Platform.OS !== 'web') return null;
         const query = new URLSearchParams(window.location.search);
@@ -79,14 +84,16 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
     }, [monthlyResult]);
     useEffect(() => {
         let mounted = true;
-        if (token) axios.get(config.API_BASE_URL + '/payments/monthly', { headers: authHeaders })
+        const update = monthlyUpdate.current;
+        const current = () => mounted && update === monthlyUpdate.current && isCurrentSession(requestGeneration);
+        if (token) axios.get(config.API_BASE_URL + '/payments/monthly', { _salusAuthGeneration: requestGeneration })
             .then(({ data }) => {
-                if (!mounted) return;
+                if (!current()) return;
                 setMonthly(data);
                 if (['ACTIVE', 'PROCESSING'].includes(data.state)) setMonthlyView(true);
-            }).catch(() => { if (mounted) setMonthly(null); });
+            }).catch(() => { if (current()) setMonthly(null); });
         return () => { mounted = false; };
-    }, [token]);
+    }, [token, requestGeneration]);
 
     // 서버의 PLUS 상태를 다시 읽습니다. 확인이 빠진 결제가 있으면 서버가 이때 마무리합니다.
     const reconcile = useCallback(async () => {
@@ -388,9 +395,12 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
                             <Button label="결제 모듈 다시 불러오기" variant="secondary" onPress={reloadSdk} />
                         </View>
                     )}
-                    {monthlyView && token ? <MonthlyPass token={token} status={monthly} setStatus={setMonthly} sdkReady={sdkReady}
+                    {monthlyView && token ? <MonthlyPass status={monthly} setStatus={applyMonthly} sdkReady={sdkReady}
                         plusActive={status?.plusActive} confirmationPending={confirmationPending} onRecheck={recheckPayment}
-                        result={monthlyResult} onResultHandled={clearMonthlyResult} styles={styles} refresh={async () => { await reconcile(); await refreshUser(); }} /> : <>
+                        result={monthlyResult} onResultHandled={clearMonthlyResult} styles={styles} refresh={async () => {
+                            await reconcile();
+                            if (isCurrentSession(requestGeneration)) await refreshUser();
+                        }} /> : <>
                     <Text accessibilityRole="header" aria-level={1} style={styles.title}>{`PLUS ${plusDays}일 이용권`}</Text>
                     <Text style={styles.subtitle}>새로운 요리 웹 검색을 횟수 제한 없이 이용해요.</Text>
                     <View style={styles.priceRow}><Text style={styles.priceLabel}>결제할 금액</Text><Text style={styles.priceValue}>{status ? formatWon(status.amount) : statusError ? '확인할 수 없음' : '확인 중'}</Text></View>
