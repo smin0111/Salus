@@ -27,7 +27,12 @@ const formatWon = (amount) => `${Number(amount || 0).toLocaleString('ko-KR')}원
  * 앱(iOS/Android) 결제는 아직 지원하지 않습니다(스토어 인앱결제 필요).
  */
 export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
-    const { user, token, isLoggedIn, refreshUser } = useAuth();
+    const { user, token, isLoggedIn, refreshUser, requestGeneration, isCurrentSession } = useAuth();
+    const screenActiveRef = useRef(false);
+    useEffect(() => {
+        screenActiveRef.current = true;
+        return () => { screenActiveRef.current = false; };
+    }, []);
     const [status, setStatus] = useState(null);
     const [statusError, setStatusError] = useState('');
     const [loading, setLoading] = useState(false);
@@ -97,7 +102,9 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
             return null;
         }
         try {
-            const response = await axios.post(`${config.API_BASE_URL}/payments/reconcile`, null, { headers: authHeaders });
+            const response = await axios.post(`${config.API_BASE_URL}/payments/reconcile`, null,
+                { _salusAuthGeneration: requestGeneration });
+            if (!isCurrentSession(requestGeneration)) return null;
             setStatus(response.data);
             setStatusError('');
             if (response.data?.plusActive && user?.grade !== 'PLUS') {
@@ -105,11 +112,11 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
             }
             return response.data;
         } catch (error) {
-            if (isAuthError(error)) return null;
+            if (!isCurrentSession(requestGeneration) || isAuthError(error)) return null;
             setStatusError(getErrorMessage(error, '결제 정보를 불러오지 못했습니다.'));
             return null;
         }
-    }, [isLoggedIn, token, user?.grade]);
+    }, [isLoggedIn, token, user?.grade, requestGeneration]);
 
     useEffect(() => {
         reconcile();
@@ -159,12 +166,14 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
 
     // 결제 확인이 실패했을 때: 서버가 주문번호로 포트원에 다시 조회해 마무리합니다.
     const recheckPayment = async () => {
-        if (payingRef.current || recheckingRef.current) return;
+        if (payingRef.current || recheckingRef.current || !isCurrentSession(requestGeneration)) return;
         recheckingRef.current = true;
         setLoading(true);
         try {
             if (pendingPaymentId && await verifyPayment(pendingPaymentId)) return;
+            if (!screenActiveRef.current || !isCurrentSession(requestGeneration)) return;
             const latest = await reconcile();
+            if (!screenActiveRef.current || !isCurrentSession(requestGeneration)) return;
             if (!latest || latest.paymentConfirmationPending) {
                 notify('info', '확인 중', '아직 결제가 확인되지 않았어요. 잠시 후 다시 시도해 주세요.');
                 return;
@@ -178,21 +187,27 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
     };
 
     const verifyPayment = async (paymentId) => {
+        if (!isCurrentSession(requestGeneration)) return false;
         try {
             const response = await axios.post(`${config.API_BASE_URL}/payments/verify`,
-                { paymentId }, { headers: authHeaders });
+                { paymentId }, { _salusAuthGeneration: requestGeneration });
+            if (!isCurrentSession(requestGeneration)) return false;
             if (response.data?.success && response.data.plus?.plusActive) {
-                setStatus(response.data.plus);
-                setPendingPaymentId(null);
+                if (screenActiveRef.current) {
+                    setStatus(response.data.plus);
+                    setPendingPaymentId(null);
+                }
                 await refreshUser();
-                notify('success', '결제 완료', `PLUS가 적용되었어요(${formatDate(response.data.plus?.plusExpiresAt)}까지).`);
-                if (onSuccess) onSuccess();
+                if (screenActiveRef.current && isCurrentSession(requestGeneration)) {
+                    notify('success', '결제 완료', `PLUS가 적용되었어요(${formatDate(response.data.plus?.plusExpiresAt)}까지).`);
+                    onSuccess?.();
+                }
                 return true;
-            } else {
+            } else if (screenActiveRef.current) {
                 notify('error', '결제 확인 실패', response.data?.message || '결제를 확인하지 못했습니다.');
             }
         } catch (error) {
-            if (!isAuthError(error)) {
+            if (screenActiveRef.current && isCurrentSession(requestGeneration) && !isAuthError(error)) {
                 notify('error', '결제 확인 실패', getErrorMessage(error,
                     '결제는 됐지만 확인이 끝나지 않았을 수 있어요. 아래 "결제 다시 확인"을 눌러 주세요.'));
             }
@@ -211,10 +226,11 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
         try {
             const response = await axios.post(`${config.API_BASE_URL}/payments/orders`, {
                 confirmed: true, amount: status.amount, plusDays: status.plusDays,
-            }, { headers: authHeaders });
+            }, { _salusAuthGeneration: requestGeneration });
+            if (!isCurrentSession(requestGeneration)) return;
             setOrder(response.data);
         } catch (error) {
-            if (isAuthError(error)) return;
+            if (!isCurrentSession(requestGeneration) || isAuthError(error)) return;
             setOrder(null);
             setOrderError(true);
             notify('error', '주문 준비 실패', getErrorMessage(error, '결제 주문을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'));
@@ -225,7 +241,7 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
         } finally {
             preparingRef.current = false;
         }
-    }, [token, purchaseConfirmed, confirmationPending, canPay, status?.amount, status?.plusDays, reconcile]);
+    }, [purchaseConfirmed, confirmationPending, canPay, status?.amount, status?.plusDays, reconcile, requestGeneration]);
 
     // 결제 확인 중이거나, 결제는 됐을 수 있는데 확인이 실패한 상태(다시 확인 필요)에서는 새 주문을 만들지 않습니다.
     // 새 주문이 있으면 같은 이용권을 한 번 더 결제할 수 있기 때문입니다.
@@ -237,7 +253,8 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
 
     // 결제 버튼: 미리 만든 주문으로 바로 결제창을 엽니다(서버를 기다리지 않아야 팝업이 막히지 않음).
     const handlePayment = async () => {
-        if (!purchaseConfirmed || payingRef.current || loading || confirmationPending || !canPay) return;
+        if (!purchaseConfirmed || payingRef.current || loading || confirmationPending || !canPay
+            || !isCurrentSession(requestGeneration)) return;
         setNotice(null);
         const { PortOne } = window;
         if (!PortOne) {
