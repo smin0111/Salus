@@ -5,26 +5,78 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+source scripts/beta/docker-deadline.sh
 
 ENV_FILE=".env.beta"
 PROJECT="salus-beta"
 CAFFEINATE_PID_FILE="${TMPDIR:-/tmp}/salus-beta-caffeinate.pid"
+RESULT=0
+
+command -v python3 >/dev/null || { echo "[중단] 명령 제한 시간에 python3가 필요합니다." >&2; exit 1; }
+
+salus_funnel_ports() {
+    local config web_port admin_port
+    web_port="${WEB_PORT:-$(sed -n 's/^WEB_PORT=//p' "$ENV_FILE" 2>/dev/null)}"
+    admin_port="${ADMIN_PORT:-$(sed -n 's/^ADMIN_PORT=//p' "$ENV_FILE" 2>/dev/null)}"
+    config="$(command_with_deadline 10 'Tailscale 상태 확인' "$TS" funnel status --json)" || return 1
+    jq -er --arg web "${web_port:-8090}" --arg admin "${admin_port:-8081}" '
+        if type != "object" then error("invalid Funnel status") else
+          [(.AllowFunnel // {}) | to_entries[] | select(.value == true) | .key] as $public
+          | [(.Web // {}) | to_entries[]
+            | select(.key as $host | $public | index($host))
+            | (.key | split(":") | last) as $port
+            | (.value.Handlers["/"].Proxy // "" | rtrimstr("/")) as $target
+            | select(($port == "443" and ($target == ("http://127.0.0.1:" + $web) or $target == ("http://localhost:" + $web)))
+              or ($port == "8443" and $target == ("http://127.0.0.1:" + $admin)))
+            | $port] | unique | join("\n")
+        end' <<< "$config"
+}
+
+close_salus_funnels() {
+    local ports port remaining
+    ports="$(salus_funnel_ports)" || return 1
+    [ -n "$ports" ] || return 0
+    while IFS= read -r port; do
+        if ! command_with_deadline 10 "Tailscale Funnel :$port 종료" "$TS" funnel --bg --https="$port" --set-path=/ off; then
+            RESULT=1
+            echo "[주의] Salus Funnel :$port 종료를 확인하지 못했습니다." >&2
+        fi
+    done <<< "$ports"
+    remaining="$(salus_funnel_ports)" || return 1
+    [ -z "$remaining" ]
+}
 
 TS="$(command -v tailscale || true)"
 [ -z "$TS" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 if [ -n "$TS" ]; then
-    "$TS" funnel reset && echo "외부 공개를 껐습니다."
+    if ! close_salus_funnels; then
+        echo "[주의] Salus Funnel 상태를 확인하지 못했습니다." >&2
+        RESULT=1
+    fi
 fi
 
+COMPOSE_ARGS=(compose -p "$PROJECT")
 if [ -f "$ENV_FILE" ]; then
-    docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml down
-else
-    docker compose -p "$PROJECT" -f docker-compose.prod.yml down
+    COMPOSE_ARGS+=(--env-file "$ENV_FILE")
+fi
+if ! docker_with_deadline 60 "${COMPOSE_ARGS[@]}" -f docker-compose.prod.yml down; then
+    echo "[중단] Docker 서비스의 종료를 확인하지 못했습니다." >&2
+    exit 1
 fi
 
 if [ -f "$CAFFEINATE_PID_FILE" ]; then
-    kill "$(cat "$CAFFEINATE_PID_FILE")" 2>/dev/null
+    awake_pid="$(cat "$CAFFEINATE_PID_FILE")"
+    if [[ "$awake_pid" =~ ^[1-9][0-9]*$ ]]; then
+        awake_command="$(ps -p "$awake_pid" -o comm= 2>/dev/null)"
+        if [ "${awake_command##*/}" = caffeinate ]; then
+            kill "$awake_pid" 2>/dev/null || true
+        fi
+    fi
     rm -f "$CAFFEINATE_PID_FILE"
 fi
 
+if [ "$RESULT" -ne 0 ]; then
+    echo "[주의] Docker 서비스는 종료했습니다. Funnel 상태를 점검하세요." >&2
+    exit "$RESULT"
+fi
 echo "베타 서버를 껐습니다."
