@@ -85,6 +85,7 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:8b}
       OLLAMA_PRIMARY_URL: ${OLLAMA_PRIMARY_URL:-http://host.docker.internal:11434/api/chat}
       OLLAMA_SECONDARY_URL: ${OLLAMA_SECONDARY_URL:-http://host.docker.internal:11435/api/chat}
+      SALUS_RECIPE_CONTINUITY_ENABLED: ${SALUS_RECIPE_CONTINUITY_ENABLED:-false}
       # 웹 레시피 출처 검색. DuckDuckGo 스크래핑은 연속 호출 시 차단되어 자체 SearXNG를 씁니다(2026-10-14 베타 결정).
       SEARCH_PROVIDER: ${SEARCH_PROVIDER:-searxng}
       SEARXNG_BASE_URL: http://searxng:8080

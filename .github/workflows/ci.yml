@@ -307,7 +307,14 @@ jobs:
 
       - name: 운영 Docker Compose 설정 검증
         if: ${{ hashFiles('.env.example') != '' && hashFiles('docker-compose.prod.yml') != '' }}
-        run: docker compose --env-file .env.example -f docker-compose.prod.yml config
+        run: |
+          set -euo pipefail
+          continuity_flag() {
+            docker compose --env-file .env.example -f docker-compose.prod.yml config --format json \
+              | jq -r '.services.backend.environment.SALUS_RECIPE_CONTINUITY_ENABLED'
+          }
+          test "$(continuity_flag)" = false
+          test "$(SALUS_RECIPE_CONTINUITY_ENABLED=true continuity_flag)" = true
 
       - name: 백엔드 이미지 빌드
         run: docker build -t salus-backend:ci ./backend
