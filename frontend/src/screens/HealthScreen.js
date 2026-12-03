@@ -28,7 +28,7 @@ const readProfileResponse = data => {
  * 항목별 임시 목록을 편집하고, 저장할 때 바뀐 항목과 편집 시작 당시 값을 보냅니다.
  */
 export default function HealthScreen({ healthProfile, setHealthProfile, onToggleSidebar, onNavigate, webMode = false }) {
-  const { isLoggedIn, user, token } = useAuth();
+  const { isLoggedIn, user, token, requestGeneration } = useAuth();
   const { isTablet } = useResponsive();
   const [editingKey, setEditingKey] = useState(null);
   const [draftItems, setDraftItems] = useState([]);
@@ -53,7 +53,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setLoading(true);
     setLoadError(null);
     try {
-      const response = await getHealthProfile(token);
+      const response = await getHealthProfile(token, requestGeneration);
       if (version !== requestVersion.current) return;
       setHealthProfile(readProfileResponse(response.data));
     } catch (error) {
@@ -71,7 +71,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setEditConflict(false);
     loadProfile();
     return () => { requestVersion.current += 1; };
-  }, [isLoggedIn, user?.id]);
+  }, [isLoggedIn, user?.id, requestGeneration]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -133,6 +133,10 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
 
   const persistSection = async (section, pendingValue) => {
     if (savingRef.current || editConflict || editingKey !== section.key) return;
+    if (!isLoggedIn || !token) {
+      setEditError('다시 로그인한 뒤 건강 정보를 저장해 주세요.');
+      return;
+    }
     const items = appendItem(section, pendingValue);
     if (!items) return;
     savingRef.current = true;
@@ -140,11 +144,8 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setEditError('');
     const account = accountRef.current;
     try {
-      let nextProfile = { ...normalizeHealthProfile(healthProfile), [section.key]: items };
-      if (isLoggedIn && token) {
-        const response = await updateHealthProfileSection(section.key, originalItems, items, token);
-        nextProfile = readProfileResponse(response.data);
-      }
+      const response = await updateHealthProfileSection(section.key, originalItems, items, token, requestGeneration);
+      const nextProfile = readProfileResponse(response.data);
       if (account !== accountRef.current) return;
       setHealthProfile(nextProfile);
       setEditingKey(null);

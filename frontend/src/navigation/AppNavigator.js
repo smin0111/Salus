@@ -212,7 +212,7 @@ export default function AppNavigator() {
   useEffect(() => {
     if (dockedHistory) setIsSidebarOpen(false);
   }, [dockedHistory]);
-  const { isLoggedIn, user, token, logout, refreshUser, loading: authLoading } = useAuth();
+  const { isLoggedIn, user, token, logout, refreshUser, loading: authLoading, requestGeneration } = useAuth();
   // 닉네임 화면을 떠날 곳. 저장하면 screen, 취소하면 cancelScreen(없으면 screen)으로 갑니다. null이면 계정 화면.
   const [nicknameReturn, setNicknameReturn] = useState(null); // { screen, data, cancelScreen, cancelData } | null
 
@@ -286,29 +286,32 @@ export default function AppNavigator() {
   const [messages, setMessages] = useState([
     { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
   ]);
-  const [healthProfile, setHealthProfile] = useState({
-    ...createEmptyHealthProfile(),
-  });
-  const mealOwner = useMemo(() => ({ userId: isLoggedIn ? user?.id : null }), [isLoggedIn, user?.id]);
-  const currentMealOwner = useRef(mealOwner);
-  currentMealOwner.current = mealOwner;
-  const [mealCache, setMealCache] = useState(() => ({ owner: mealOwner, data: {}, writeVersion: 0 }));
-  const mealData = mealCache.owner === mealOwner ? mealCache.data : {};
-  const mealWriteVersion = mealCache.owner === mealOwner ? mealCache.writeVersion : 0;
+  const accountScope = useMemo(() => ({ requestGeneration }), [isLoggedIn, user?.id, requestGeneration]);
+  const currentAccountScope = useRef(accountScope);
+  currentAccountScope.current = accountScope;
+  const [healthCache, setHealthCache] = useState(() => ({ owner: accountScope, data: createEmptyHealthProfile() }));
+  const healthProfile = healthCache.owner === accountScope ? healthCache.data : createEmptyHealthProfile();
+  const setHealthProfile = data => {
+    // 편집 화면에서 떠난 뒤 응답이 와도 다른 로그인 세션의 채팅에는 반영하지 않습니다.
+    setHealthCache(previous => currentAccountScope.current === accountScope ? { owner: accountScope, data } : previous);
+  };
+  const [mealCache, setMealCache] = useState(() => ({ owner: accountScope, data: {}, writeVersion: 0 }));
+  const mealData = mealCache.owner === accountScope ? mealCache.data : {};
+  const mealWriteVersion = mealCache.owner === accountScope ? mealCache.writeVersion : 0;
   // 저장 확인 전에 시작된 캘린더 조회가 최신 기록을 덮어쓰지 않게 합니다.
   const onMealSaved = (update = data => data) => {
     setMealCache(previous => {
-      if (currentMealOwner.current !== mealOwner) return previous;
-      const sameOwner = previous.owner === mealOwner;
-      return { owner: mealOwner, data: update(sameOwner ? previous.data : {}),
+      if (currentAccountScope.current !== accountScope) return previous;
+      const sameOwner = previous.owner === accountScope;
+      return { owner: accountScope, data: update(sameOwner ? previous.data : {}),
         writeVersion: (sameOwner ? previous.writeVersion : 0) + 1 };
     });
   };
   const onMealsLoaded = (data, requestedVersion) => {
     setMealCache(previous => {
-      const writeVersion = previous.owner === mealOwner ? previous.writeVersion : 0;
-      if (currentMealOwner.current !== mealOwner || writeVersion !== requestedVersion) return previous;
-      return { owner: mealOwner, data, writeVersion };
+      const writeVersion = previous.owner === accountScope ? previous.writeVersion : 0;
+      if (currentAccountScope.current !== accountScope || writeVersion !== requestedVersion) return previous;
+      return { owner: accountScope, data, writeVersion };
     });
   };
 
@@ -375,10 +378,10 @@ export default function AppNavigator() {
     setMessages([
       { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
     ]);
-    setHealthProfile(createEmptyHealthProfile());
-    setMealCache(previous => previous.owner === mealOwner ? previous : { owner: mealOwner, data: {}, writeVersion: 0 });
+    setHealthCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: createEmptyHealthProfile() });
+    setMealCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: {}, writeVersion: 0 });
     setChatPrompt(null);
-  }, [isLoggedIn, user?.id]);
+  }, [accountScope]);
 
   /**
    * 화면 이동 함수입니다. 모든 화면에 onNavigate로 전달됩니다.
@@ -448,7 +451,6 @@ export default function AppNavigator() {
     setMessages([
       { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
     ]);
-    setHealthProfile(createEmptyHealthProfile());
     handleNavigate('chat');
   };
 
