@@ -327,7 +327,7 @@ jobs:
           cp frontend/src/secrets.example.js frontend/src/secrets.js
           docker build -t salus-web:ci ./frontend
 
-      - name: 새 DB에서 운영 기동과 공유 피드 접근 확인
+      - name: 새 DB에서 운영 기동, 공유 피드 접근, 결제 웹훅 확인
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh salus-web:ci -c 'test "$(id -u)" != "0"'
@@ -335,6 +335,11 @@ jobs:
           export WEB_PORT=18082 BACKEND_PORT=18080
           export JWT_SECRET="$(openssl rand -hex 48)"
           export FEED_ENABLED=true
+          # 격리된 CI에서 미등록 주문의 웹훅 수신만 확인합니다.
+          export PAYMENT_ENABLED=true PAYMENT_MONTHLY_ENABLED=false
+          export PAYMENT_PORTONE_STORE_ID=salus-ci-store PAYMENT_PORTONE_CHANNEL_KEY=salus-ci-channel
+          export PORTONE_API_SECRET=ci-fixture-no-provider-access
+          export PORTONE_WEBHOOK_SECRET="whsec_$(openssl rand -base64 32)"
           override="$(mktemp "$RUNNER_TEMP/salus-startup.XXXXXX")"
           cat > "$override" <<'YAML'
           services:
@@ -371,6 +376,40 @@ jobs:
             -d '{"email":"feed-ci@example.invalid","password":"salus-feed-fixture-only"}' \
             http://127.0.0.1:18082/api/auth/email/login | jq -er '.token')"
           curl -fsS --max-time 5 -H "Authorization: Bearer $token" "$feed_status" | jq -e '.enabled == true' >/dev/null
+          python3 - <<'PY'
+          import base64
+          import hmac
+          import os
+          import time
+          import urllib.error
+          import urllib.request
+
+          url = "http://127.0.0.1:18082/api/payments/webhook"
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          key = base64.b64decode(os.environ["PORTONE_WEBHOOK_SECRET"].removeprefix("whsec_"))
+          webhook_id = "salus-ci-proxy-webhook"
+          timestamp = str(int(time.time()))
+          body = b'{\n  "type":"Transaction.Paid",\n  "data":{"storeId":"salus-ci-store","paymentId":"salus-ci-missing-order"}\n}\n'
+          signed_bytes = f"{webhook_id}.{timestamp}.".encode() + body
+          signature = "v1," + base64.b64encode(hmac.digest(key, signed_bytes, "sha256")).decode()
+          headers = {"Webhook-Id": webhook_id, "Webhook-Timestamp": timestamp, "Webhook-Signature": signature}
+
+          def expect(payload, event_headers, expected):
+              request = urllib.request.Request(
+                  url, data=payload, headers={"Content-Type": "application/json", **event_headers},
+              )
+              try:
+                  with opener.open(request, timeout=5) as response:
+                      actual = response.status
+              except urllib.error.HTTPError as error:
+                  actual = error.code
+              if actual != expected:
+                  raise RuntimeError(f"Webhook through Nginx returned {actual}, expected {expected}")
+
+          expect(body, headers, 200)
+          expect(body.rstrip(), headers, 400)
+          expect(body, {}, 400)
+          PY
 
       - name: 어드민 이미지 빌드
         run: docker build --build-arg VITE_API_BASE_URL=/api -t salus-admin:ci ./admin
