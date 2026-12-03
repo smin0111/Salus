@@ -10,8 +10,9 @@
 
 ## 2. 켜기·끄기·상태 확인
 아래 `C`는 운영 compose 명령을 감싼 셸 함수입니다(저장소 루트에서, zsh·bash 공통): `C() { docker compose -p salus-beta --env-file .env.beta -f docker-compose.prod.yml "$@"; }`
-- 사전 점검은 `scripts/beta/start-beta.sh --check`로 실행합니다. 환경 파일, 포트, Docker Desktop 및 Compose 설정, 실행 중인 Ollama와 필요한 모델을 확인합니다. 컨테이너, Ollama, Funnel, 관리자 접근 설정은 변경하지 않습니다. Docker 명령의 응답 시간 제한에 `python3`를 사용합니다.
+- 사전 점검은 `scripts/beta/start-beta.sh --check`로 실행합니다. 환경 파일, 포트, Tailscale 443 공개 설정, Docker Desktop 및 Compose 설정, 실행 중인 Ollama와 필요한 모델을 확인합니다. 컨테이너, Ollama, Funnel, 관리자 접근 설정은 변경하지 않습니다. 명령의 응답 시간 제한에 `python3`, Tailscale 상태 확인에 `jq`를 사용합니다.
 - 켜기는 `scripts/beta/start-beta.sh`로 실행합니다. Compose 서비스가 준비된 뒤 웹과 `/api/auth/nonce`의 응답을 확인하고 Funnel과 잠자기 방지를 켭니다.
+  - Tailscale 443이 비어 있으면 Salus 웹 경로를 적용하고 상태를 다시 확인합니다. Salus만 이미 공개 중이면 기존 설정을 사용합니다. 443에 다른 경로나 비공개 Serve 설정이 있으면 시작을 중단합니다. [Tailscale Serve 상태 확인](https://tailscale.com/docs/reference/tailscale-cli/serve#get-the-status)
   - 백엔드 초기 기동 유예는 4분이며, Compose 서비스의 준비 확인에는 최대 6분을 사용합니다. 정상 응답이 오면 바로 다음 단계로 넘어갑니다. [Docker 헬스체크](https://docs.docker.com/reference/dockerfile/#healthcheck)
 - 끄기: `scripts/beta/stop-beta.sh` (DB 볼륨은 유지, 컨테이너와 그 로그는 지워짐 → 로그가 필요하면 먼저 6절 방식으로 저장)
   - 종료 스크립트는 Salus 웹·관리자 프록시를 가리키는 Funnel만 닫습니다. Docker 또는 Funnel 종료를 확인하지 못하면 실패 코드와 점검할 항목을 표시합니다. [Tailscale Funnel 명령](https://tailscale.com/docs/reference/tailscale-cli/funnel)

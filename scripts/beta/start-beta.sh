@@ -30,8 +30,42 @@ grep -q "salus.example.ts.net" "$ENV_FILE" && echo "[주의] APP_CORS_ALLOWED_OR
 [ -f searxng/settings.yml ] || fail "searxng/settings.yml 이 없습니다."
 [ -f frontend/src/secrets.js ] || fail "frontend/src/secrets.js 가 없습니다(웹 빌드에 필요)."
 
-WEB_PORT="$(sed -n 's/^WEB_PORT=//p' "$ENV_FILE")"
+WEB_PORT="${WEB_PORT:-$(sed -n 's/^WEB_PORT=//p' "$ENV_FILE")}"
 WEB_PORT="${WEB_PORT:-8090}"
+
+TS="$(command -v tailscale || true)"
+[ -z "$TS" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+
+web_funnel_state() {
+    command_with_deadline 10 'Tailscale Serve 상태 확인' "$TS" serve status --json | jq -esr --arg port "$WEB_PORT" '
+        def port_entries: (. // {}) | to_entries | map(select(.key | endswith(":443")));
+        def in_use: .TCP["443"] != null or (.Web | port_entries | length > 0)
+            or (.AllowFunnel | port_entries | length > 0);
+        if length != 1 or (.[0] | type) != "object" then error("invalid Serve status") else .[0] end
+        | (.Web | port_entries) as $web
+        | (.AllowFunnel | port_entries) as $public
+        | if any((.Foreground // {})[]; in_use) then "occupied"
+          elif (in_use | not) then "available"
+          elif .TCP["443"].HTTPS == true and ($web | length) == 1 and ($public | length) == 1
+              and $web[0].key == $public[0].key and $public[0].value == true
+              and ($web[0].value.Handlers | keys) == ["/"]
+              and ($web[0].value.Handlers["/"].Proxy // "" | rtrimstr("/")
+                  | . == ("http://127.0.0.1:" + $port) or . == ("http://localhost:" + $port))
+          then "salus"
+          else "occupied" end'
+}
+
+check_web_funnel() {
+    local state
+    state="$(web_funnel_state)" || fail "Tailscale 443 설정을 확인하지 못했습니다."
+    [ "$state" != occupied ] || fail "이미 사용 중인 Tailscale 443 설정이 있습니다. Salus 공개 설정을 적용할 수 없습니다."
+    printf '%s\n' "$state"
+}
+
+if [ -n "$TS" ]; then
+    command -v jq >/dev/null || fail "Tailscale 공개 설정을 확인하려면 jq가 필요합니다."
+    check_web_funnel >/dev/null
+fi
 
 # 개발 서버(백엔드 8080, Expo 8081)가 켜져 있으면 포트가 겹칩니다.
 for port in 8080 8081 "$WEB_PORT"; do
@@ -90,12 +124,14 @@ done
 echo "로컬 확인: http://127.0.0.1:${WEB_PORT}"
 
 # 4. 외부 공개(Tailscale Funnel).
-TS="$(command -v tailscale || true)"
-[ -z "$TS" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 if [ -n "$TS" ]; then
-    echo "외부 공개를 켭니다. 처음이면 Funnel 허용 링크가 나오니 브라우저에서 허용하면 이어서 진행됩니다."
-    "$TS" funnel --bg "$WEB_PORT"
-    "$TS" funnel status
+    funnel_state="$(check_web_funnel)"
+    if [ "$funnel_state" = available ]; then
+        echo "외부 공개를 켭니다. 처음이면 Funnel 허용 링크가 나오니 브라우저에서 허용하면 이어서 진행됩니다."
+        command_with_deadline 120 'Tailscale Funnel 시작' "$TS" funnel --bg --https=443 "http://127.0.0.1:${WEB_PORT}"
+    fi
+    [ "$(check_web_funnel)" = salus ] || fail "Tailscale 443에서 Salus 공개를 확인하지 못했습니다."
+    command_with_deadline 10 'Tailscale Funnel 상태 표시' "$TS" funnel status
 else
     echo "[주의] Tailscale 이 없어 외부 공개는 건너뜁니다."
 fi
