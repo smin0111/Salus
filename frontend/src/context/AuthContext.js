@@ -931,6 +931,7 @@ export const AuthProvider = ({ children }) => {
         <AuthContext.Provider value={{
             isLoggedIn, user, token, login, logout, refreshUser, applyUser, loading,
             requestGeneration: sessionGeneration.current,
+            isCurrentSession: (generation) => generation === sessionGeneration.current && !!tokenRef.current,
             getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation, acquireDeletionCredential,
             requestEmailCode, emailSignup, emailLogin, resetPassword,
         }}>

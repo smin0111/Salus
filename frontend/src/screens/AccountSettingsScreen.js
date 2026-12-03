@@ -35,7 +35,7 @@ const SUMMARY_LABELS = [
  */
 export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, webMode = false }) {
     const { user, token, logout, getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation,
-        acquireDeletionCredential } = useAuth();
+        acquireDeletionCredential, requestGeneration, isCurrentSession } = useAuth();
     const [loginMethods, setLoginMethods] = useState([]);
     const [loginMethodsStatus, setLoginMethodsStatus] = useState('loading');
     const [linkingProvider, setLinkingProvider] = useState(null);
@@ -142,22 +142,23 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
     // 서버에서 계정과 개인 데이터를 삭제한 뒤, 앱의 로그인 정보도 지우고 채팅 화면으로 이동합니다.
     // 최근 10분 안에 로그인하지 않았으면 서버가 403 REAUTH_REQUIRED와 확인 수단을 돌려주므로 본인 확인을 받습니다.
     const deleteAccount = async (proof = null) => {
-        if (!token || deleteRequestInFlight.current) return;
+        if (!isCurrentSession(requestGeneration) || deleteRequestInFlight.current) return;
         deleteRequestInFlight.current = true;
         setDeletionError('');
         setDeleting(true);
         try {
             await axios.delete(`${config.API_BASE_URL}/users/me`, {
-                headers: { Authorization: `Bearer ${token}` },
+                _salusAuthGeneration: requestGeneration,
                 ...(proof ? { data: proof } : {}),
             });
+            if (!isCurrentSession(requestGeneration)) return;
             setDeletionMethods(null);
             setDeletionPassword('');
-            await logout();
+            void logout();
+            onNavigate('chat', null, { replace: true });
             showMessage('삭제 완료', '계정과 개인 데이터가 삭제되었습니다.');
-            onNavigate('chat');
         } catch (error) {
-            if (isAuthError(error)) return;
+            if (!isCurrentSession(requestGeneration) || isAuthError(error)) return;
             const data = error?.response?.data;
             if (data?.error === 'REAUTH_REQUIRED') {
                 // 이어지는 소셜 재인증이 끝나면 인증 정보를 담은 새 요청을 보냅니다.
@@ -195,7 +196,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
         const confirmed = await askConfirm('본인 확인',
             `보안을 위해 ${PROVIDER_NAMES[provider]}로 다시 로그인하면 바로 삭제돼요.`,
             `${PROVIDER_NAMES[provider]}로 확인`);
-        if (!confirmed) return;
+        if (!confirmed || !isCurrentSession(requestGeneration)) return;
         const credential = await acquireDeletionCredential(provider.toLowerCase());
         if (!credential) return;
         await deleteAccount({ provider, ...credential });
