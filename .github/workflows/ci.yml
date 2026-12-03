@@ -309,12 +309,12 @@ jobs:
         if: ${{ hashFiles('.env.example') != '' && hashFiles('docker-compose.prod.yml') != '' }}
         run: |
           set -euo pipefail
-          continuity_flag() {
+          feature_flags() {
             docker compose --env-file .env.example -f docker-compose.prod.yml config --format json \
-              | jq -r '.services.backend.environment.SALUS_RECIPE_CONTINUITY_ENABLED'
+              | jq -r '.services.backend.environment | [.SALUS_RECIPE_CONTINUITY_ENABLED, .FEED_ENABLED] | join(" ")'
           }
-          test "$(continuity_flag)" = false
-          test "$(SALUS_RECIPE_CONTINUITY_ENABLED=true continuity_flag)" = true
+          test "$(feature_flags)" = 'false false'
+          test "$(SALUS_RECIPE_CONTINUITY_ENABLED=true FEED_ENABLED=true feature_flags)" = 'true true'
 
       - name: 백엔드 이미지 빌드
         run: docker build -t salus-backend:ci ./backend
@@ -327,13 +327,14 @@ jobs:
           cp frontend/src/secrets.example.js frontend/src/secrets.js
           docker build -t salus-web:ci ./frontend
 
-      - name: 새 DB에서 운영 백엔드와 사용자 웹 기동 확인
+      - name: 새 DB에서 운영 기동과 공유 피드 접근 확인
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh salus-web:ci -c 'test "$(id -u)" != "0"'
           docker run --rm salus-web:ci nginx -t
           export WEB_PORT=18082 BACKEND_PORT=18080
           export JWT_SECRET="$(openssl rand -hex 48)"
+          export FEED_ENABLED=true
           override="$(mktemp "$RUNNER_TEMP/salus-startup.XXXXXX")"
           cat > "$override" <<'YAML'
           services:
@@ -357,6 +358,19 @@ jobs:
           C up -d --no-deps --no-build --wait --wait-timeout 90 web
           curl -fsS --max-time 5 http://127.0.0.1:18082/ >/dev/null
           curl -fsS --max-time 5 -X POST http://127.0.0.1:18082/api/auth/nonce >/dev/null
+          # 외부 SMTP를 사용하지 않고 임시 가입 계정으로 실제 로그인합니다.
+          C exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --database="$MYSQL_DATABASE"' <<'SQL'
+          INSERT INTO users (email, password, name) VALUES ('feed-ci@example.invalid', '', '피드 검증 계정');
+          INSERT INTO password_credentials (user_id, email, password_hash, password_changed_at, created_at)
+          VALUES (LAST_INSERT_ID(), 'feed-ci@example.invalid', '$2y$06$TyqZqPa06P6w1Zuy3GxEI.uFZhCborhPuW9XORCmYVowfNuwjSEOS', NOW(), NOW());
+          SQL
+          feed_status='http://127.0.0.1:18082/api/feed/status'
+          unauthenticated="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$feed_status")"
+          test "$unauthenticated" = 401
+          token="$(curl -fsS --max-time 10 -H 'Content-Type: application/json' \
+            -d '{"email":"feed-ci@example.invalid","password":"salus-feed-fixture-only"}' \
+            http://127.0.0.1:18082/api/auth/email/login | jq -er '.token')"
+          curl -fsS --max-time 5 -H "Authorization: Bearer $token" "$feed_status" | jq -e '.enabled == true' >/dev/null
 
       - name: 어드민 이미지 빌드
         run: docker build --build-arg VITE_API_BASE_URL=/api -t salus-admin:ci ./admin
