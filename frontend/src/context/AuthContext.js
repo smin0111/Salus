@@ -43,6 +43,7 @@ export const AuthProvider = ({ children }) => {
     const persistSessionRef = useRef(false);
     // 여러 요청이 동시에 401을 받아도 갱신 요청은 한 번만 보냅니다(서버는 쓴 refresh token을 즉시 폐기).
     const refreshPromiseRef = useRef(null);
+    const isCurrentSession = (generation) => generation === sessionGeneration.current && !!tokenRef.current;
 
     const writeSessionStorage = (generation, write) => {
         const result = sessionStorageWrites.current.then(() => {
@@ -611,7 +612,8 @@ export const AuthProvider = ({ children }) => {
 
     // 계정 설정용: 로그인하지 않고 제공자 인증 값만 받아 돌려줍니다. 사용자가 취소하면 null입니다.
     // 네이버는 응답이 오면 자동 로그인하는 effect가 있으므로, 받은 값을 "처리됨"으로 먼저 표시해 그 effect가 건너뛰게 합니다.
-    const acquireProviderCredential = async (provider) => {
+    const acquireProviderCredential = async (provider, generation) => {
+        if (!isCurrentSession(generation)) return null;
         credentialModeRef.current = true;
         try {
             if (provider === 'google') {
@@ -629,7 +631,9 @@ export const AuthProvider = ({ children }) => {
             if (provider === 'kakao') {
                 // 계정 설정에서는 카카오톡 앱 로그인 대신 서버 콜백 방식 카카오 웹 로그인을 씁니다.
                 // 서버가 일회용 코드를 직접 교환해 계정을 확인하고, 앱은 결과를 가져갈 요청 토큰만 받습니다.
-                const { data } = await axios.post(`${config.API_BASE_URL}/users/me/kakao-web-auth`);
+                const { data } = await axios.post(`${config.API_BASE_URL}/users/me/kakao-web-auth`, null,
+                    { _salusAuthGeneration: generation });
+                if (!isCurrentSession(generation)) return null;
                 const result = await WebBrowser.openAuthSessionAsync(data.authorizeUrl, data.appRedirectUri);
                 if (result?.type !== 'success') {
                     return null; // 사용자가 창을 닫음
@@ -657,7 +661,8 @@ export const AuthProvider = ({ children }) => {
     // 회원 탈퇴 본인 확인용 제공자 값입니다. 서버는 탈퇴에 한해 이 회원의 소셜 계정이면 access token도 받으므로,
     // 앱의 카카오는 선택 설정인 서버 콜백 웹 로그인 대신 로그인 화면과 같은 카카오 SDK 로그인을 씁니다(웹 로그인 설정이 없어도 탈퇴 가능).
     // 웹의 카카오와 다른 제공자는 계정 설정과 같은 방법입니다.
-    const acquireDeletionCredential = async (provider) => {
+    const acquireDeletionCredential = async (provider, generation) => {
+        if (!isCurrentSession(generation)) return null;
         if (provider === 'kakao' && Platform.OS !== 'web') {
             try {
                 const { login: kakaoLogin } = require('@react-native-seoul/kakao-login');
@@ -668,7 +673,7 @@ export const AuthProvider = ({ children }) => {
                 return null;
             }
         }
-        return acquireProviderCredential(provider);
+        return acquireProviderCredential(provider, generation);
     };
 
     // 현재 access token에 담긴 계정 확인 시각(identity_confirmed_at)이 9분 이내인지 봅니다. 화면 안내용이며, 최종 판단은 서버가 합니다.
@@ -684,35 +689,39 @@ export const AuthProvider = ({ children }) => {
     };
 
     // 재인증: 이 회원의 로그인 수단을 서버가 확인하면 identity_confirmed_at이 담긴 새 토큰으로 바꿉니다(다른 회원으로는 바뀌지 않음).
-    const reauthenticate = async (provider) => {
-        const generation = sessionGeneration.current;
+    const reauthenticate = async (provider, generation) => {
         try {
-            const credential = await acquireProviderCredential(provider);
-            if (!credential || generation !== sessionGeneration.current) return false;
+            const credential = await acquireProviderCredential(provider, generation);
+            if (!credential || !isCurrentSession(generation)) return null;
             const previousRefreshToken = refreshTokenRef.current;
-            const response = await axios.post(`${config.API_BASE_URL}/users/me/reauth/${provider}`, credential);
-            if (generation !== sessionGeneration.current) {
+            const response = await axios.post(`${config.API_BASE_URL}/users/me/reauth/${provider}`, credential,
+                { _salusAuthGeneration: generation });
+            if (!isCurrentSession(generation)) {
                 revokeRefreshToken(response.data?.refreshToken);
-                return false;
+                return null;
             }
+            const reauthenticatedGeneration = generation + 1;
             await applySession({ token: response.data.token, refreshToken: response.data.refreshToken, user }, persistSessionRef.current);
             // 이전 세션의 refresh token은 더 쓰지 않으므로 서버에서 폐기합니다.
             revokeRefreshToken(previousRefreshToken);
-            return true;
+            return isCurrentSession(reauthenticatedGeneration) ? reauthenticatedGeneration : null;
         } catch (error) {
-            alert(error?.response?.data?.message || '다시 로그인하지 못했습니다.');
-            return false;
+            if (isCurrentSession(generation)) alert(error?.response?.data?.message || '다시 로그인하지 못했습니다.');
+            return null;
         }
     };
 
     // 로그인 수단 추가. 최근 인증이 필요하면 { reauthRequired: true }를 돌려줍니다.
-    const addLoginMethod = async (provider) => {
+    const addLoginMethod = async (provider, generation) => {
         try {
-            const credential = await acquireProviderCredential(provider);
-            if (!credential) return { ok: false };
-            const response = await axios.post(`${config.API_BASE_URL}/users/me/login-methods/${provider}`, credential);
+            const credential = await acquireProviderCredential(provider, generation);
+            if (!credential || !isCurrentSession(generation)) return { ok: false };
+            const response = await axios.post(`${config.API_BASE_URL}/users/me/login-methods/${provider}`, credential,
+                { _salusAuthGeneration: generation });
+            if (!isCurrentSession(generation)) return { ok: false };
             return { ok: true, methods: response.data };
         } catch (error) {
+            if (!isCurrentSession(generation)) return { ok: false };
             const data = error?.response?.data;
             if (data?.error === 'REAUTH_REQUIRED') {
                 return { ok: false, reauthRequired: true };
@@ -931,7 +940,7 @@ export const AuthProvider = ({ children }) => {
         <AuthContext.Provider value={{
             isLoggedIn, user, token, login, logout, refreshUser, applyUser, loading,
             requestGeneration: sessionGeneration.current,
-            isCurrentSession: (generation) => generation === sessionGeneration.current && !!tokenRef.current,
+            isCurrentSession,
             getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation, acquireDeletionCredential,
             requestEmailCode, emailSignup, emailLogin, resetPassword,
         }}>

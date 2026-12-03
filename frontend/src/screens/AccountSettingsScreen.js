@@ -91,37 +91,34 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
 
     // 로그인 수단 추가: 보안을 위해 최근 10분 안에 실제로 로그인했어야 합니다. 필요하면 먼저 재인증을 받습니다.
     const connectLoginMethod = async (provider) => {
-        if (linkingProvider) return;
-        if (!hasRecentIdentityConfirmation()) {
-            const reauthProviders = loginMethods
-                .map((method) => method.provider)
-                .filter((linked) => REAUTH_CAPABLE_PROVIDERS.includes(linked));
-            if (reauthProviders.length === 0) {
-                showMessage('로그인 수단 추가',
-                    '보안을 위해 기존 로그인 수단으로 다시 확인해야 합니다. 현재 연결된 로그인 수단으로는 이 기기에서 재확인을 아직 지원하지 않아 추가할 수 없습니다.');
-                return;
-            }
-            const reauthProvider = reauthProviders[0];
-            const confirmed = await askConfirm('다시 로그인',
-                `보안을 위해 먼저 ${PROVIDER_NAMES[reauthProvider]}로 다시 로그인해 주세요.`,
-                `${PROVIDER_NAMES[reauthProvider]}로 다시 로그인`);
-            if (!confirmed) return;
-            setLinkingProvider(provider);
-            const reauthenticated = await reauthenticate(reauthProvider.toLowerCase());
-            if (!reauthenticated) {
-                setLinkingProvider(null);
-                return;
-            }
-        }
-
+        if (linkingProvider || !isCurrentSession(requestGeneration)) return;
+        let generation = requestGeneration;
         setLinkingProvider(provider);
-        const result = await addLoginMethod(provider.toLowerCase());
-        setLinkingProvider(null);
-        if (result.ok) {
-            setLoginMethods(result.methods);
-            showMessage('로그인 수단 추가', `${PROVIDER_NAMES[provider]} 로그인이 연결되었습니다.`);
-        } else if (result.reauthRequired) {
-            showMessage('로그인 수단 추가', '보안을 위해 다시 로그인한 뒤 시도해 주세요.');
+        try {
+            if (!hasRecentIdentityConfirmation()) {
+                const reauthProvider = loginMethods.find((method) => REAUTH_CAPABLE_PROVIDERS.includes(method.provider))?.provider;
+                if (!reauthProvider) {
+                    showMessage('로그인 수단 추가',
+                        '보안을 위해 기존 로그인 수단으로 다시 확인해야 합니다. 현재 연결된 로그인 수단으로는 이 기기에서 재확인을 아직 지원하지 않아 추가할 수 없습니다.');
+                    return;
+                }
+                const confirmed = await askConfirm('다시 로그인',
+                    `보안을 위해 먼저 ${PROVIDER_NAMES[reauthProvider]}로 다시 로그인해 주세요.`,
+                    `${PROVIDER_NAMES[reauthProvider]}로 다시 로그인`);
+                if (!confirmed || !isCurrentSession(generation)) return;
+                generation = await reauthenticate(reauthProvider.toLowerCase(), generation);
+                if (generation == null) return;
+            }
+            const result = await addLoginMethod(provider.toLowerCase(), generation);
+            if (!isCurrentSession(generation)) return;
+            if (result.ok) {
+                setLoginMethods(result.methods);
+                showMessage('로그인 수단 추가', `${PROVIDER_NAMES[provider]} 로그인이 연결되었습니다.`);
+            } else if (result.reauthRequired) {
+                showMessage('로그인 수단 추가', '보안을 위해 다시 로그인한 뒤 시도해 주세요.');
+            }
+        } finally {
+            setLinkingProvider(null);
         }
     };
 
@@ -197,7 +194,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
             `보안을 위해 ${PROVIDER_NAMES[provider]}로 다시 로그인하면 바로 삭제돼요.`,
             `${PROVIDER_NAMES[provider]}로 확인`);
         if (!confirmed || !isCurrentSession(requestGeneration)) return;
-        const credential = await acquireDeletionCredential(provider.toLowerCase());
+        const credential = await acquireDeletionCredential(provider.toLowerCase(), requestGeneration);
         if (!credential) return;
         await deleteAccount({ provider, ...credential });
     };
