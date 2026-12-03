@@ -73,7 +73,7 @@ fi
 
 # 2. 서비스 실행(처음이거나 코드가 바뀌었으면 이미지를 다시 만듭니다).
 echo "서비스를 시작합니다(처음에는 빌드에 몇 분 걸립니다)..."
-docker_with_deadline 1200 compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d --build --wait --wait-timeout 180
+docker_with_deadline 1200 compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d --build --wait --wait-timeout 360
 
 # 3. 웹 화면과 /api 경로가 응답할 때까지 기다립니다.
 echo "응답을 기다립니다..."

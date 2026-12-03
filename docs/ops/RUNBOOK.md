@@ -12,6 +12,7 @@
 아래 `C`는 운영 compose 명령을 감싼 셸 함수입니다(저장소 루트에서, zsh·bash 공통): `C() { docker compose -p salus-beta --env-file .env.beta -f docker-compose.prod.yml "$@"; }`
 - 사전 점검은 `scripts/beta/start-beta.sh --check`로 실행합니다. 환경 파일, 포트, Docker Desktop 및 Compose 설정, 실행 중인 Ollama와 필요한 모델을 확인합니다. 컨테이너, Ollama, Funnel, 관리자 접근 설정은 변경하지 않습니다. Docker 명령의 응답 시간 제한에 `python3`를 사용합니다.
 - 켜기는 `scripts/beta/start-beta.sh`로 실행합니다. Compose 서비스가 준비된 뒤 웹과 `/api/auth/nonce`의 응답을 확인하고 Funnel과 잠자기 방지를 켭니다.
+  - 백엔드 초기 기동 유예는 4분이며, Compose 서비스의 준비 확인에는 최대 6분을 사용합니다. 정상 응답이 오면 바로 다음 단계로 넘어갑니다. [Docker 헬스체크](https://docs.docker.com/reference/dockerfile/#healthcheck)
 - 끄기: `scripts/beta/stop-beta.sh` (DB 볼륨은 유지, 컨테이너와 그 로그는 지워짐 → 로그가 필요하면 먼저 6절 방식으로 저장)
   - 종료 스크립트는 Salus 웹·관리자 프록시를 가리키는 Funnel만 닫습니다. Docker 또는 Funnel 종료를 확인하지 못하면 실패 코드와 점검할 항목을 표시합니다. [Tailscale Funnel 명령](https://tailscale.com/docs/reference/tailscale-cli/funnel)
 - 외부 접속만 막기(컨테이너·로그 유지): `C stop web admin`. 다시 열기: `C start admin web`
@@ -83,7 +84,7 @@
 | 로그인 실패 | 로그 `OAuth`, 각 제공자 콘솔의 리다이렉트 주소 | 도메인·Funnel 주소가 바뀌었으면 제공자 콘솔과 `APP_CORS_ALLOWED_ORIGINS`, 카카오 콜백 갱신 |
 | 컨테이너가 반복 재시작 | `docker inspect <컨테이너> --format '{{.State.OOMKilled}}'` | 메모리 상한(compose `mem_limit`) 확인. 백엔드는 `BACKEND_MEM_LIMIT`로 조정 |
 | 디스크 부족 | `docker system df`, 백업 폴더 크기 | 오래된 이미지 정리(`docker image prune`), 백업 보관 일수 확인 |
-| DB 접속 실패 | `C logs mysql` | 볼륨·디스크 확인. 복구가 필요하면 3절 |
+| DB 접속 실패 | `C logs mysql backend` | 볼륨·디스크와 MySQL TLS 제공 여부를 확인합니다. 백엔드는 Compose 내부에서 TLS가 연결되어야 시작됩니다. 복구가 필요하면 3절 |
 
 ## 6. 개인정보 유출 대응 (초안, 법률 확인 필요)
 아래 기한·기준은 개인정보 보호법 기준 요약이며 최신 법령과 전문가 확인이 필요합니다.

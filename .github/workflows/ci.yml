@@ -327,17 +327,36 @@ jobs:
           cp frontend/src/secrets.example.js frontend/src/secrets.js
           docker build -t salus-web:ci ./frontend
 
-      - name: 사용자 웹 컨테이너 응답 확인
+      - name: 새 DB에서 운영 백엔드와 사용자 웹 기동 확인
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh salus-web:ci -c 'test "$(id -u)" != "0"'
           docker run --rm salus-web:ci nginx -t
-          docker run -d --name salus-web-ci-check -p 127.0.0.1:18082:8080 salus-web:ci
-          trap 'docker rm -f salus-web-ci-check >/dev/null' EXIT
-          if ! curl --retry 8 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18082/ >/dev/null; then
-            docker logs salus-web-ci-check
-            exit 1
-          fi
+          export WEB_PORT=18082 BACKEND_PORT=18080
+          export JWT_SECRET="$(openssl rand -hex 48)"
+          override="$(mktemp "$RUNNER_TEMP/salus-startup.XXXXXX")"
+          cat > "$override" <<'YAML'
+          services:
+            mysql:
+              command: ["--require-secure-transport=ON"]
+            backend:
+              image: salus-backend:ci
+            web:
+              image: salus-web:ci
+          YAML
+          C() { docker compose -p "salus-ci-startup-$GITHUB_RUN_ID" --env-file .env.example -f docker-compose.prod.yml -f "$override" "$@"; }
+          cleanup() {
+            result="$?"
+            if [ "$result" -ne 0 ]; then C logs --tail 100 mysql redis backend web || true; fi
+            C down --volumes
+            rm -f "$override"
+          }
+          trap cleanup EXIT
+          C up -d --wait --wait-timeout 180 mysql redis
+          C up -d --no-deps --no-build --wait --wait-timeout 360 backend
+          C up -d --no-deps --no-build --wait --wait-timeout 90 web
+          curl -fsS --max-time 5 http://127.0.0.1:18082/ >/dev/null
+          curl -fsS --max-time 5 -X POST http://127.0.0.1:18082/api/auth/nonce >/dev/null
 
       - name: 어드민 이미지 빌드
         run: docker build --build-arg VITE_API_BASE_URL=/api -t salus-admin:ci ./admin
