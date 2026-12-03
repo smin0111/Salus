@@ -96,6 +96,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   const [detail, setDetail] = useState(null);
   const [linkedPostError, setLinkedPostError] = useState(null);
   const [toast, setToast] = useState('');
+  const toastTimerRef = useRef(null);
   // 목록 조회 세대: 탭을 바꾸거나 다시 불러올 때마다 올라갑니다. 늦게 온 이전 조회·더 보기 응답은 버립니다.
   const listGenRef = useRef(0);
   // 지금 탭. 늦게 끝난 차단·해제 요청이 목록을 다시 불러올 때, 요청을 시작한 때가 아니라 응답 시점의 탭을 씁니다.
@@ -141,9 +142,15 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   const detailGenRef = useRef(0);
   const isCurrentDetail = (gen) => detailGenRef.current === gen;
 
+  useEffect(() => () => {
+    clearTimeout(toastTimerRef.current);
+    detailGenRef.current += 1;
+  }, []);
+
   const showToast = (message) => {
+    clearTimeout(toastTimerRef.current);
     setToast(message);
-    setTimeout(() => setToast(''), 2500);
+    toastTimerRef.current = setTimeout(() => setToast(''), 2500);
   };
 
   const loadList = useCallback(async (which = tab) => {

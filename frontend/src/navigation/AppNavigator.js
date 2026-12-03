@@ -115,6 +115,7 @@ const LEGACY_WEB_PATH_REDIRECTS = {
 };
 
 const normalizeFeedPostId = (value) => /^[1-9][0-9]{0,18}$/.test(String(value ?? '')) ? String(value) : null;
+const createFeedRoute = (postId) => ({ postId, entryPostId: postId });
 const normalizePaymentId = (value) => {
   const id = typeof value === 'string' ? value.trim() : '';
   return id && id.length <= 100 && !/[\s/\\?#%]/.test(id) ? id : null;
@@ -183,8 +184,9 @@ export default function AppNavigator() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [loginReturn, setLoginReturn] = useState(() =>
     Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().loginReturn : null);
-  const [feedPostId, setFeedPostId] = useState(() =>
-    Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().feedPostId : null);
+  const [feedRoute, setFeedRoute] = useState(() => createFeedRoute(
+    Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().feedPostId : null));
+  const feedPostId = feedRoute.postId;
   const [paymentId, setPaymentId] = useState(() =>
     Platform.OS === 'web' && typeof window !== 'undefined' ? readWebRoute().paymentId : null);
   const upgradeReturn = useRef('chat');
@@ -321,7 +323,7 @@ export default function AppNavigator() {
       const syncPath = () => {
         const { path, screen, feedPostId: linkedPostId, paymentId: linkedPaymentId, loginReturn: resume, redirected } = readWebRoute();
         if (redirected) window.history.replaceState({}, '', path);
-        setFeedPostId(linkedPostId);
+        setFeedRoute(createFeedRoute(linkedPostId));
         setPaymentId(linkedPaymentId);
         setLoginReturn(resume);
         setCurrentScreen(screen);
@@ -427,7 +429,7 @@ export default function AppNavigator() {
     if (screen === 'chat' && typeof data?.prompt === 'string' && data.prompt.trim()) {
       setChatPrompt(data.prompt);
     }
-    setFeedPostId(linkedPostId);
+    setFeedRoute(createFeedRoute(linkedPostId));
     setPaymentId(linkedPaymentId);
     setLoginReturn(resume);
     setCurrentScreen(screen);
@@ -519,10 +521,11 @@ export default function AppNavigator() {
       case 'my-recipes':
         return <MyRecipesScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'feed':
-        return <FeedScreen key={feedPostId || 'feed-list'} initialPostId={feedPostId}
+        return <FeedScreen key={feedRoute.entryPostId || 'feed-list'} initialPostId={feedPostId}
           onBack={() => handleNavigate('my-recipes')}
           onCloseLinkedPost={() => {
-            setFeedPostId(null);
+            // 상세를 닫아도 피드를 다시 마운트하지 않아 완료 메시지와 목록 상태가 이어집니다.
+            setFeedRoute(previous => ({ ...previous, postId: null }));
             if (Platform.OS === 'web') window.history.replaceState({}, '', '/feed');
           }}
           webMode={true} />;
