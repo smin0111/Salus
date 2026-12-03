@@ -117,6 +117,8 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   const [replyTo, setReplyTo] = useState(null); // { id, name }
   const [sending, setSending] = useState(false);
   const [editing, setEditing] = useState(null); // { id, text }
+  const savingCommentIds = useRef(new Set());
+  const [savingComments, setSavingComments] = useState(new Set());
   const pendingCommentRef = useRef(null); // { requestId, postId, parentCommentId, content }
   // 신고 창: { targetType, targetId }. 보내는 중에는 같은 창에서 다시 보내지 않습니다.
   const [reporting, setReporting] = useState(null);
@@ -336,18 +338,24 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   };
 
   const saveEdit = async () => {
-    if (!editing) return;
-    const content = normalizeComment(editing.text);
+    if (!detail || !editing || savingCommentIds.current.has(editing.id)) return;
+    const attempt = editing;
+    const content = normalizeComment(attempt.text);
     if (!content) return;
     const postId = detail.id;
     const gen = detail.gen;
+    savingCommentIds.current.add(attempt.id);
+    setSavingComments(new Set(savingCommentIds.current));
     try {
-      await updateFeedComment(editing.id, { content }, token);
+      await updateFeedComment(attempt.id, { content }, token);
       if (!isCurrentDetail(gen)) return;
-      setEditing(null);
+      setEditing(current => current === attempt ? null : current);
       loadComments(postId, gen);
     } catch (e) {
       if (!isAuthError(e) && isCurrentDetail(gen)) notify('댓글 수정', getApiErrorMessage(e, '수정하지 못했어요.'));
+    } finally {
+      savingCommentIds.current.delete(attempt.id);
+      setSavingComments(new Set(savingCommentIds.current));
     }
   };
 
@@ -685,9 +693,12 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
         <Text style={styles.deleted}>운영 정책에 따라 숨겨진 댓글입니다</Text>
       ) : editing?.id === comment.id ? (
         <>
-          <Input value={editing.text} onChangeText={text => setEditing({ id: comment.id, text })} multiline maxLength={1000} />
+          <Input accessibilityLabel="댓글 수정 내용" value={editing.text}
+            onChangeText={text => setEditing({ id: comment.id, text })} multiline maxLength={1000} />
           <View style={styles.row}>
-            <Button label="저장" size="sm" onPress={saveEdit} style={styles.smallButton} />
+            <Button label="저장" accessibilityLabel="댓글 수정 저장" size="sm"
+              loading={savingComments.has(comment.id)} disabled={!normalizeComment(editing.text)}
+              onPress={saveEdit} style={styles.smallButton} />
             <Button label="취소" size="sm" variant="ghost" onPress={() => setEditing(null)} />
           </View>
         </>
