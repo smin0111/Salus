@@ -445,13 +445,10 @@ export default function AppNavigator() {
     }
   };
 
-  const handleLogout = async () => {
-    await logout();
-    // 로그아웃 시 이전 사용자의 대화 기록이 유출되지 않도록 완전 초기화 진행
-    setMessages([
-      { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
-    ]);
-    handleNavigate('chat');
+  const handleLogout = () => {
+    // 기기의 세션은 즉시 비워집니다. 서버 토큰 폐기 뒤에 화면을 다시 바꾸지 않습니다.
+    void logout();
+    handleNavigate('chat', null, { replace: true });
   };
 
   // 동의 화면은 건너뛸 수 없습니다. 약관·처리방침을 읽는 화면과 소개·결제 결과 화면에서만 잠시 비켜 줍니다.
