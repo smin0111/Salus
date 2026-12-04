@@ -12,6 +12,7 @@ import reactor.core.publisher.Mono;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * 자체 호스팅 SearXNG를 사용하는 검색 엔진입니다.
@@ -27,6 +28,8 @@ import java.util.Objects;
 @ConditionalOnProperty(prefix = "search", name = "provider", havingValue = "searxng")
 public class SearxngSearchEngine implements SearchEngine {
 
+    private static final String DEFAULT_ENGINES = "naver,google,bing,duckduckgo,startpage,yahoo,mojeek";
+    private static final Pattern RECIPE_QUERY = Pattern.compile("(?:레시피|만드는\\s*법|조리법)");
     private static final int MAX_RESULTS = 5;
     private static final int MAX_SNIPPET_LENGTH = 1_200;
     // 랭킹 전에 훑어볼 후보 수. SearXNG는 20건 이상을 돌려주므로 상위 5건만 보면
@@ -41,7 +44,7 @@ public class SearxngSearchEngine implements SearchEngine {
     public SearxngSearchEngine(
             WebClient.Builder webClientBuilder,
             @Value("${searxng.base-url:http://localhost:8888}") String baseUrl,
-            @Value("${searxng.engines:google,bing,duckduckgo,startpage,yahoo,mojeek}") String engines,
+            @Value("${searxng.engines:" + DEFAULT_ENGINES + "}") String engines,
             @Value("${searxng.language:ko}") String language,
             @Value("${searxng.timeout-seconds:15}") long timeoutSeconds) {
         this.webClient = webClientBuilder.baseUrl(baseUrl).build();
@@ -50,23 +53,21 @@ public class SearxngSearchEngine implements SearchEngine {
         this.timeout = Duration.ofSeconds(timeoutSeconds);
     }
 
-    /**
-     * 요리 이름에 "레시피 재료 분량 조리 순서"를 붙여 검색합니다.
-     * 기존 엔진들과 같은 꼬리말을 써서 근거 품질을 비교할 수 있게 합니다.
-     */
     @Override
     public Mono<SearchResponse> search(String query) {
         if (query == null || query.isBlank()) {
             return Mono.just(new SearchResponse(SearchStatus.EMPTY, List.of(), sourceName()));
         }
+        // Recipe Agent가 이미 만든 검색어는 그대로 쓰고, 요리 이름만 들어오면 레시피를 찾는 조건을 붙입니다.
+        String searchQuery = RECIPE_QUERY.matcher(query).find() ? query.strip() : query.strip() + " 레시피";
         return webClient.get()
                 .uri(builder -> builder.path("/search")
-                        .queryParam("q", query + " 레시피 재료 분량 조리 순서")
+                        .queryParam("q", "{query}")
                         .queryParam("format", "json")
                         .queryParam("language", language)
                         .queryParam("engines", engines)
                         .queryParam("safesearch", 1)
-                        .build())
+                        .build(searchQuery))
                 .retrieve()
                 .bodyToMono(SearxngResponse.class)
                 .timeout(timeout)

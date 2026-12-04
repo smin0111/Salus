@@ -211,9 +211,9 @@ class RecipeSourceQualityAssessor {
         return true;
     }
 
-    // 같은 재료의 다른 표기를 하나로 맞춥니다. "쇠고기무국" 요청이 "소고기무국" 출처를 거절하던 문제를 막습니다.
+    // 제목을 비교할 때 같은 뜻의 요리 재료 이름을 맞춥니다.
     private String canonicalDishTerms(String normalized) {
-        return normalized.replace("쇠고기", "소고기");
+        return normalized.replace("쇠고기", "소고기").replace("해물", "해산물");
     }
 
     // 요청한 크리에이터가 없으면 통과, 있으면 출처 작성자와 서로 포함 관계인지 확인합니다.

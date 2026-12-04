@@ -68,7 +68,7 @@ class LongtailLiveDiscoveryEval {
         SearchEngineWebRecipeSearchAdapter search = new SearchEngineWebRecipeSearchAdapter(new FallbackSearchEngine(
                 new SearxngSearchEngine(WebClient.builder(),
                         System.getProperty("salus.live.searxng", "http://localhost:8888"),
-                        System.getProperty("salus.live.engines", "google,bing,duckduckgo"), "ko", 15)));
+                        System.getProperty("salus.live.engines", "naver,google,bing,duckduckgo,startpage,yahoo,mojeek"), "ko", 15)));
         StructuredRecipePageAdapter pages = new StructuredRecipePageAdapter(
                 new DefaultSafeWebPageFetcher(3, 1_048_576, Duration.ofSeconds(5), Duration.ofSeconds(8)),
                 new SchemaOrgRecipeJsonLdExtractor(objectMapper),

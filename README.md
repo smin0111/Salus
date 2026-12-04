@@ -16,7 +16,7 @@
 
 **해결.** 레시피 페이지를 직접 열어 그대로 꺼내 오는 방식으로 바꿨습니다.
 
-- 검색은 SearXNG를 기본으로 쓰고, 실패하면 DuckDuckGo로 넘어갑니다(`FallbackSearchEngine`). 검색이 실패한 경우와 정말 결과가 없는 경우를 구분해, 일시 장애가 7일짜리 "결과 없음" 캐시로 남지 않게 했습니다(`SearxngSearchEngine`).
+- 검색은 Naver를 포함한 SearXNG를 기본으로 쓰고, 실패하면 DuckDuckGo로 넘어갑니다(`FallbackSearchEngine`). Compose로 실행하는 SearXNG는 Naver 검색 제목에 연결된 상세 주소를 가져옵니다. 검색 오류는 7일짜리 "결과 없음" 캐시에 남기지 않습니다(`SearxngSearchEngine`).
 - 페이지에 구조화 데이터(JSON-LD)가 있으면 코드로 먼저 읽고(`SchemaOrgRecipeJsonLdExtractor`), 없을 때만 `gemma3:4b`가 본문에서 재료와 단계를 추출합니다(`RecipeTextExtraction`).
 - 요청한 요리 이름이 페이지 제목이나 본문에 없으면 받지 않습니다(`DISH_NOT_GROUNDED_IN_SOURCE`). 없는 요리를 비슷한 요리로 대신 채우는 일을 막기 위해서입니다.
 - 웹 페이지 요청은 내부망 주소를 거부하고 리다이렉트마다 다시 검증합니다(`DefaultSafeWebPageFetcher`). 검색어에 건강 정보가 섞이면 외부로 보내지 않습니다(`ExternalSearchQueryPolicy`).

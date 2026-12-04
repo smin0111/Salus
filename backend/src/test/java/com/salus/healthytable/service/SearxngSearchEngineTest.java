@@ -8,12 +8,36 @@ import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * {@link SearxngSearchEngine}이 SearXNG 응답을 검색 상태로 바꾸는 규칙을 확인합니다. 실제 SearXNG는 부르지 않습니다.
  */
 class SearxngSearchEngineTest {
+
+    @Test
+    void sendsConciseRecipeQueriesAndEscapesSearchTerms() {
+        AtomicReference<String> query = new AtomicReference<>();
+        WebClient.Builder builder = WebClient.builder().exchangeFunction(request -> {
+            query.set(request.url().getRawQuery());
+            return Mono.just(ClientResponse.create(HttpStatus.OK)
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .body("{\"results\":[]}")
+                    .build());
+        });
+        SearxngSearchEngine engine = new SearxngSearchEngine(builder, "http://searxng.test", "naver,google", "ko", 5);
+
+        engine.search("  Fish & Chips 레시피  ").block();
+        assertThat(query.get()).startsWith("q=Fish%20%26%20Chips%20%EB%A0%88%EC%8B%9C%ED%94%BC&format=json");
+
+        engine.search("찜닭 만드는 법").block();
+        String plannedQuery = query.get();
+        engine.search("찜닭").block();
+        assertThat(query.get()).startsWith("q=%EC%B0%9C%EB%8B%AD%20%EB%A0%88%EC%8B%9C%ED%94%BC&format=json");
+        assertThat(plannedQuery).startsWith("q=%EC%B0%9C%EB%8B%AD%20%EB%A7%8C%EB%93%9C%EB%8A%94%20%EB%B2%95&format=json");
+    }
 
     private SearxngSearchEngine engine(String json) {
         WebClient.Builder builder = WebClient.builder().exchangeFunction(request -> Mono.just(

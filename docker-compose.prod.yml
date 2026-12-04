@@ -153,6 +153,7 @@ services:
   # searxng/settings.yml은 비밀값(secret_key)이 있어 git에 없습니다. 배포 서버에 따로 만들어 두어야 합니다.
   searxng:
     image: searxng/searxng:2026.9.25-12f8b6515@sha256:5286edb35782454ab8a102c5eff6b54bff745853191b46aeead95f225aa6dfb6
+    entrypoint: ["/bin/sh", "-ec", "python3 /opt/salus/fix-naver-links.py && exec /usr/local/searxng/entrypoint.sh"]
     restart: unless-stopped
     logging: *default-logging
     mem_limit: 512m
@@ -160,6 +161,7 @@ services:
       - SEARXNG_BASE_URL=http://searxng:8080/
     volumes:
       - ./searxng:/etc/searxng:rw
+      - ./scripts/searxng/fix-naver-links.py:/opt/salus/fix-naver-links.py:ro
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 15s

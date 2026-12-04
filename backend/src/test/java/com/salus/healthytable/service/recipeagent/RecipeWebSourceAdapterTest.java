@@ -146,6 +146,16 @@ class RecipeWebSourceAdapterTest {
         assertThat(assessor.dishMatches("부대찌개", "부대찌개 끓이는 법")).isTrue();
     }
 
+    @Test
+    void dishMatchRecognizesSeafoodSynonymWithoutMatchingOtherDishes() {
+        RecipeSourceQualityAssessor assessor = new RecipeSourceQualityAssessor();
+
+        assertThat(assessor.dishMatches("해산물구이", "모둠 해물 구이")).isTrue();
+        assertThat(assessor.dishMatches("해산물구이", "모둠 해물탕")).isFalse();
+        assertThat(assessor.dishMatches("해산물구이", "새우버터구이")).isFalse();
+        assertThat(assessor.dishMatches("해산물구이", "해물구이 소스 만들기")).isFalse();
+    }
+
     // 네이버 블로그 PC 주소는 본문 없는 iframe만 오므로 같은 경로의 모바일 주소로 받습니다.
     @Test
     void safeFetcherRequestsMobileNaverBlogKeepingPathAndQuery() {

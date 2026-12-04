@@ -17,7 +17,8 @@ services:
   # 레시피 근거 수집용 메타검색. html.duckduckgo.com 스크래핑은 연속 호출 시 차단되므로
   # 자체 인스턴스를 띄워 JSON API로 검색합니다. 사용하려면 SEARCH_PROVIDER=searxng로 켜세요.
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng:2026.9.25-12f8b6515@sha256:5286edb35782454ab8a102c5eff6b54bff745853191b46aeead95f225aa6dfb6
+    entrypoint: ["/bin/sh", "-ec", "python3 /opt/salus/fix-naver-links.py && exec /usr/local/searxng/entrypoint.sh"]
     container_name: salus-searxng
     restart: unless-stopped
     ports:
@@ -26,6 +27,7 @@ services:
       - SEARXNG_BASE_URL=http://localhost:8888/
     volumes:
       - ./searxng:/etc/searxng:rw
+      - ./scripts/searxng/fix-naver-links.py:/opt/salus/fix-naver-links.py:ro
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 15s
