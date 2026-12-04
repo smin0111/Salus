@@ -45,13 +45,25 @@ public class VoiceCookingController {
             @RequestParam UUID requestId, HttpServletRequest request) throws IOException {
         Long userId = auth.requireUserId();
         var recipe = cooking.open(userId, cardId);
+        // Keep this authenticated MVC response on its request dispatch. Inference is bounded and cancelable.
+        return cooking.respond(userId, requestId, recipe, step, readAudio(userId, request)).block();
+    }
+
+    @PostMapping(value = "/transcriptions", consumes = "audio/wav")
+    public Map<String, String> transcribe(@RequestParam UUID requestId, HttpServletRequest request) throws IOException {
+        Long userId = auth.requireUserId();
+        cooking.requireVoiceAccess(userId);
+        String text = cooking.transcribe(userId, requestId, readAudio(userId, request)).blockOptional().orElse("");
+        return Map.of("text", text);
+    }
+
+    private byte[] readAudio(Long userId, HttpServletRequest request) throws IOException {
         rateLimit.checkAllowed(Optional.of(userId), request);
         byte[] audio = request.getInputStream().readNBytes(VoiceService.MAX_WAV_BYTES + 1);
         if (audio.length > VoiceService.MAX_WAV_BYTES) {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "짧게 나누어 말씀해 주세요.");
         }
-        // Keep this authenticated MVC response on its request dispatch. Inference is bounded and cancelable.
-        return cooking.respond(userId, requestId, recipe, step, audio).block();
+        return audio;
     }
 
     @DeleteMapping("/turns/{requestId}")

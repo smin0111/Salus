@@ -9,8 +9,11 @@ import { colors } from '../theme/colors';
 import { getApiErrorMessage } from '../utils/apiError';
 import { openCookingVoiceCapture } from '../utils/cookingVoiceCapture';
 
-export default function VoiceCookingDialog({ cardId, onClose }) {
+export default function VoiceCookingDialog({ cardId, sendChat, onClose }) {
     const { requestGeneration, isCurrentSession } = useAuth();
+    const cooking = Boolean(cardId);
+    const sendChatRef = useRef(sendChat);
+    sendChatRef.current = sendChat;
     const [recipe, setRecipe] = useState(null);
     const [step, setStep] = useState(0);
     const [message, setMessage] = useState('');
@@ -21,7 +24,8 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
     const currentStep = useRef(0);
     const timer = useRef(null);
 
-    const url = `${config.API_BASE_URL}/voice-cooking/recipes/${encodeURIComponent(cardId)}`;
+    const baseUrl = `${config.API_BASE_URL}/voice-cooking`;
+    const recipeUrl = cooking ? `${baseUrl}/recipes/${encodeURIComponent(cardId)}` : null;
     const speak = (text, interrupt = true) => {
         if (interrupt) window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
@@ -34,8 +38,8 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
         turn.current = null;
         if (!pending) return;
         pending.controller.abort();
-        if (isCurrentSession(requestGeneration)) {
-            void axios.delete(`${config.API_BASE_URL}/voice-cooking/turns/${pending.id}`, {
+        if (pending.audioPending && isCurrentSession(requestGeneration)) {
+            void axios.delete(`${baseUrl}/turns/${pending.id}`, {
                 _salusAuthGeneration: requestGeneration, timeout: 3000,
             }).catch(() => {});
         }
@@ -55,7 +59,7 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
 
     useEffect(() => {
         const controller = new AbortController();
-        axios.get(url, { signal: controller.signal, _salusAuthGeneration: requestGeneration, timeout: 10000 })
+        if (recipeUrl) axios.get(recipeUrl, { signal: controller.signal, _salusAuthGeneration: requestGeneration, timeout: 10000 })
             .then(({ data }) => {
                 if (!controller.signal.aborted && isCurrentSession(requestGeneration)) setRecipe(data);
             })
@@ -69,7 +73,7 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
             window.speechSynthesis.cancel();
             clearInterval(timer.current);
         };
-    }, [url, requestGeneration]);
+    }, [recipeUrl, requestGeneration]);
 
     const startTimer = (seconds) => {
         if (timer.current !== null) return false;
@@ -92,16 +96,25 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
         if (capture.signal.aborted || !isCurrentSession(requestGeneration)) return;
         cancelTurn();
         const request = new AbortController();
-        const pending = { id: Crypto.randomUUID(), controller: request };
+        const pending = { id: Crypto.randomUUID(), controller: request, audioPending: true };
         turn.current = pending;
         setStatus('thinking');
         try {
-            const { data } = await axios.post(`${url}/turn`, wav, {
-                params: { step: currentStep.current, requestId: pending.id },
+            const { data } = await axios.post(cooking ? `${recipeUrl}/turn` : `${baseUrl}/transcriptions`, wav, {
+                params: { requestId: pending.id, ...(cooking ? { step: currentStep.current } : {}) },
                 headers: { 'Content-Type': 'audio/wav' }, _salusAuthGeneration: requestGeneration,
                 signal: request.signal, timeout: 30000,
             });
+            pending.audioPending = false;
             if (request.signal.aborted || capture.signal.aborted || !isCurrentSession(requestGeneration)) return;
+            if (!cooking) {
+                const text = data?.text?.trim();
+                const reply = text ? await sendChatRef.current(text, { voiceSignal: request.signal }) : '잘 듣지 못했어요. 다시 말해 주세요.';
+                if (!reply || request.signal.aborted || capture.signal.aborted || !isCurrentSession(requestGeneration)) return;
+                setMessage(reply);
+                speak(reply);
+                return;
+            }
             currentStep.current = data.step;
             setStep(data.step);
             let reply = data.speech;
@@ -125,7 +138,7 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
     };
 
     const start = async () => {
-        if (!recipe || mic.current || !isCurrentSession(requestGeneration)) return;
+        if ((cooking && !recipe) || mic.current || !isCurrentSession(requestGeneration)) return;
         const capture = new AbortController();
         mic.current = capture;
         setStatus('starting');
@@ -136,6 +149,10 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
             }, (audio) => { void send(audio, capture); });
             if (capture.signal.aborted) return;
             setStatus('listening');
+            if (!cooking) {
+                setMessage('말씀해 주세요. 답변 중에도 끼어들 수 있어요.');
+                return;
+            }
             const instruction = `${currentStep.current + 1}단계예요. ${recipe.steps[currentStep.current]}`;
             const greeting = [...recipe.safetyNotes, instruction].join(' ');
             setMessage(greeting);
@@ -155,12 +172,12 @@ export default function VoiceCookingDialog({ cardId, onClose }) {
         <Modal visible onRequestClose={onClose} animationType="fade" transparent>
             <View style={styles.backdrop}>
                 <ScrollView style={styles.card} contentContainerStyle={styles.content}>
-                    <Text accessibilityRole="header" style={styles.title}>실시간 음성 요리</Text>
+                    <Text accessibilityRole="header" style={styles.title}>{cooking ? '실시간 음성 요리' : '실시간 음성 대화'}</Text>
                     {recipe && <Text style={styles.text}>{recipe.title} · {step + 1}/{recipe.steps.length}단계</Text>}
                     <Text style={styles.text} accessibilityLiveRegion="polite">{statusText}</Text>
                     {!!message && <Text style={styles.text} accessibilityLiveRegion="polite">{message}</Text>}
                     {remaining != null && <Text style={styles.text}>{remaining ? `타이머 ${Math.floor(remaining / 60)}분 ${remaining % 60}초` : '타이머 종료'}</Text>}
-                    {status === 'ready' ? <Button label="마이크 켜기" disabled={!recipe} onPress={start} />
+                    {status === 'ready' ? <Button label="마이크 켜기" disabled={cooking && !recipe} onPress={start} />
                         : <Button label="마이크 끄기" variant="secondary" onPress={stop} />}
                     <Button label="닫기" variant="ghost" onPress={onClose} />
                 </ScrollView>

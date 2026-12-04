@@ -616,9 +616,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const compactChat = width - (wide && desktopHistoryOpen ? 260 : 0) < 600;
     const { isLoggedIn, user, token, loading: authLoading, requestGeneration } = useAuth();
     const [voiceCookingAvailable, setVoiceCookingAvailable] = useState(false);
-    const [voiceCookingCard, setVoiceCookingCard] = useState(null);
+    const [voiceMode, setVoiceMode] = useState(null);
     useEffect(() => {
-        setVoiceCookingCard(null);
+        setVoiceMode(null);
     }, [active, requestGeneration]);
     useEffect(() => {
         setVoiceCookingAvailable(false);
@@ -945,9 +945,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
      * text를 넘기면 그 문장을, 아니면 입력창 내용을 보냅니다.
      * 요청 시점의 authEpoch/requestSeq를 저장해 두었다가, 응답 도착 시 값이 바뀌었으면 그 응답을 버립니다.
      */
-    const sendMessage = async (text = null) => {
+    const sendMessage = async (text = null, { voiceSignal } = {}) => {
         const messageText = typeof text === 'string' ? text : inputText;
-        if (authLoading || !messageText.trim()) return;
+        if (authLoading || !messageText.trim() || voiceSignal?.aborted) return;
 
         // 진행 조회·취소에 쓰는 ID는 암호학적 난수로 만듭니다.
         // getRandomValues는 개발용 HTTP 웹에서도 사용할 수 있습니다.
@@ -979,13 +979,17 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             return last?.sendFailure && last.text === messageText
                 ? [...prev.slice(0, -1), userMessage] : [...prev, userMessage];
         });
-        setInputText('');
+        if (!voiceSignal) setInputText('');
         setLoading(true);
 
         // 같은 ID로 서버의 진행 단계를 1초마다 물어봅니다.
         const abortController = new AbortController();
         const active = { abortController, progressId, userMessageId: userMessage.id, requestGeneration };
         activeRequestRef.current = active;
+        const stopVoiceRequest = () => {
+            if (activeRequestRef.current === active) stopGeneration();
+        };
+        voiceSignal?.addEventListener('abort', stopVoiceRequest, { once: true });
         startProgressPolling(active);
 
         // AI 사용 활동 기록
@@ -1084,6 +1088,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             if (isLoggedIn) {
                 fetchChatSessions();
             }
+            return cleanedText;
 
         } catch (error) {
             // 사용자가 멈춘 요청은 오류가 아닙니다. 화면 정리는 stopGeneration이 이미 했습니다.
@@ -1094,9 +1099,11 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             if (isCurrentSend()) {
                 const sendFailure = getErrorMessage(error, '답변을 받지 못했어요. 질문을 다시 확인해 주세요.');
                 setMessages(prev => prev.map(message => message.id === userMessage.id ? { ...message, sendFailure } : message));
+                if (voiceSignal) throw error;
                 setInputText(current => current.trim() ? current : messageText);
             }
         } finally {
+            voiceSignal?.removeEventListener('abort', stopVoiceRequest);
             if (activeRequestRef.current?.progressId === progressId) {
                 activeRequestRef.current = null;
                 stopProgressPolling();
@@ -1436,7 +1443,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 savingRecipeId={savingRecipeId}
                 openVoiceCooking={voiceCookingAvailable ? cardId => {
                     void Speech.stop();
-                    setVoiceCookingCard(cardId);
+                    setVoiceMode({ cardId });
                 } : null}
             />
             {isLoggedIn && item.cookingFeedbackProposalId && !item.isTyping ? (
@@ -1561,7 +1568,13 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                                 setInputHeight(targetHeight);
                             }}
                         />
-                        {/* 음성 입력은 서버 음성 인식이 아직 없어(/api/chat/stt는 안내 문구만 돌려줌) 버튼을 숨깁니다. */}
+                        {voiceCookingAvailable && (
+                            <TouchableOpacity style={[styles.sendButton, { backgroundColor: colors.surfaceAlt }]}
+                                accessibilityRole="button" accessibilityLabel="실시간 음성 대화"
+                                onPress={() => { void Speech.stop(); setVoiceMode({ cardId: null }); }}>
+                                <Ionicons name="mic-outline" size={20} color={colors.primary} />
+                            </TouchableOpacity>
+                        )}
                         {loading && !inputText.trim() ? (
                             // 답을 기다리는 동안은 멈춤 버튼을 보여 줍니다. 글을 쓰면 다시 보내기 버튼이 되고,
                             // 보내면 지금 답을 멈추고 새 메시지와 합쳐 다시 묻습니다.
@@ -1595,8 +1608,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             </View>
                 </View>
             </View>
-            {active && voiceCookingCard && <VoiceCookingDialog key={voiceCookingCard} cardId={voiceCookingCard}
-                onClose={() => setVoiceCookingCard(null)} />}
+            {active && voiceMode && <VoiceCookingDialog key={voiceMode.cardId || 'chat'} cardId={voiceMode.cardId}
+                sendChat={sendMessage} onClose={() => setVoiceMode(null)} />}
             <Modal visible={active && !wide && !!isSidebarOpen} transparent animationType="fade" onRequestClose={onCloseSidebar}>
                 <View style={styles.historyOverlay}>
                     <Pressable style={StyleSheet.absoluteFill} onPress={onCloseSidebar} accessibilityRole="button" accessibilityLabel="채팅 기록 닫기" />

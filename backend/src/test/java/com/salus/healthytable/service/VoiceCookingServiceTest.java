@@ -57,6 +57,16 @@ class VoiceCookingServiceTest {
     }
 
     @Test
+    void ordinaryVoiceChatTranscribesWithoutReadingARecipeOrCallingTheCookingModel() {
+        entitledUntil(LocalDateTime.now(clock).plusHours(1));
+        byte[] audio = {7};
+        when(voice.transcribe(audio)).thenReturn(Mono.just("안녕, 오늘은 어땠어?"));
+        service.requireVoiceAccess(41L);
+        assertThat(service.transcribe(41L, UUID.randomUUID(), audio).block()).isEqualTo("안녕, 오늘은 어땠어?");
+        verifyNoInteractions(cards, llm);
+    }
+
+    @Test
     void anotherMembersCardDoesNotOpen() {
         entitledUntil(LocalDateTime.now(clock).plusHours(1));
         assertThatThrownBy(() -> service.open(41L, "another-card"))
@@ -94,11 +104,19 @@ class VoiceCookingServiceTest {
                 List.of("양파 반 개"), List.of());
         assertThat(service.respond(41L, UUID.randomUUID(), recipe, 1, audio).block())
                 .isEqualTo(new VoiceCookingService.Turn("양파 반 개", 1, null, false));
-        assertThat(service.apply(recipe, 0, "{\"action\":\"NEXT\",\"value\":null}").step()).isEqualTo(1);
-        assertThat(service.apply(recipe, 1, "{\"action\":\"TIMER\",\"value\":180}").timerSeconds()).isEqualTo(180);
-        assertThat(service.apply(recipe, 1, "{\"action\":\"TIMER\",\"value\":50000}").timerSeconds()).isNull();
-        assertThat(service.apply(recipe, 1, "{\"action\":\"TIMER\",\"value\":180.9}").timerSeconds()).isNull();
-        assertThat(service.apply(recipe, 0, "{\"action\":0,\"value\":null}").step()).isZero();
+        assertThat(service.apply(recipe, 0, "다음으로", "{\"action\":\"NEXT\",\"value\":null}").step()).isEqualTo(1);
+        assertThat(service.apply(recipe, 0, "다음으로", "{\"action\":0,\"value\":null}").step()).isZero();
+    }
+
+    @Test
+    void timerUsesRecognizedTimeAndRejectsAmbiguousAmounts() {
+        var recipe = new VoiceCookingService.CookingRecipe("채소 볶음", List.of("양파를 볶아요."), List.of(), List.of());
+        String incorrectModelEstimate = "{\"action\":\"TIMER\",\"value\":120}";
+        assertThat(service.apply(recipe, 0, "3분 타 이먹혀줘", incorrectModelEstimate).timerSeconds()).isEqualTo(180);
+        assertThat(service.apply(recipe, 0, "두 분 30초 타이머", incorrectModelEstimate).timerSeconds()).isEqualTo(150);
+        for (String ambiguous : List.of("타이머 켜 줘", "2~3분", "2분~3분", "2분 또는 3분", "1분 반", "1.5분", "3시간")) {
+            assertThat(service.apply(recipe, 0, ambiguous, incorrectModelEstimate).timerSeconds()).as(ambiguous).isNull();
+        }
     }
 
     @Test

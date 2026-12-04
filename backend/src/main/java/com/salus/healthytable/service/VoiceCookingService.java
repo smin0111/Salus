@@ -23,6 +23,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -35,11 +37,11 @@ public class VoiceCookingService {
             REPEAT는 현재 조리 설명을 다시 듣거나 중단된 설명을 계속해 달라는 요청입니다.
             INGREDIENT는 레시피에 있는 재료의 양이나 해당 재료를 묻는 경우입니다.
             이때 value는 일치하는 ingredients의 0부터 시작하는 인덱스입니다. 일치가 불명확하면 CLARIFY입니다.
-            TIMER는 타이머를 시작해 달라는 명확한 명령입니다. value는 사용자가 말한 시간의 초 단위 정수입니다.
+            TIMER는 타이머를 시작해 달라는 명확한 명령입니다. 시간은 앱에서 계산하므로 value는 null입니다.
             단순히 시간을 묻거나, 빠진 숫자·단위를 추정해야 하면 TIMER를 선택하지 마세요.
             STOP은 요리 음성 모드를 명확히 끝내 달라는 요청입니다. 머리말이나 말 끊는 표현 뒤에도 이어지는 실제 질문을 해석하세요.
             예: ingredients가 ["감자 두 개", "대파 반 대"]이고 "잠시만, 대파는 얼마 넣어?"면 {"action":"INGREDIENT","value":1}.
-            예: "아까 설명 이어 줘"는 {"action":"REPEAT","value":null}. "2분만 재 줘"는 {"action":"TIMER","value":120}.
+            예: "아까 설명 이어 줘"는 {"action":"REPEAT","value":null}. "2분만 재 줘"는 {"action":"TIMER","value":null}.
             다른 질문이나 명령이 불명확하면 CLARIFY입니다. value가 필요 없는 동작이면 null을 반환하세요.
             action과 value 외에 아무것도 출력하지 마세요.
             """;
@@ -50,6 +52,17 @@ public class VoiceCookingService {
                     "value", Map.of("type", List.of("integer", "null"))));
     private static final String CLARIFICATION =
             "잘 이해하지 못했어요. 다음 단계, 다시 설명, 재료의 양, 또는 타이머 시간을 말씀해 주세요.";
+    private static final Pattern SPOKEN_DURATION = Pattern.compile(
+            "(?<![\\p{L}\\p{N}.,/~～∼〜+−–—-])([0-9]{1,4}|[가-힣]{1,8}?)\\s*(시간|분|초)(?![량씩])");
+    private static final Pattern UNSUPPORTED_DURATION_SUFFIX = Pattern.compile("^(?:반(?:$|\\s|\\p{P}|만|으로)|[~～∼〜−–—-])");
+    private static final Map<String, Integer> SPOKEN_NUMBERS = Map.ofEntries(
+            Map.entry("일", 1), Map.entry("한", 1), Map.entry("이", 2), Map.entry("두", 2),
+            Map.entry("삼", 3), Map.entry("세", 3), Map.entry("사", 4), Map.entry("네", 4),
+            Map.entry("오", 5), Map.entry("다섯", 5), Map.entry("육", 6), Map.entry("여섯", 6),
+            Map.entry("칠", 7), Map.entry("일곱", 7), Map.entry("팔", 8), Map.entry("여덟", 8),
+            Map.entry("구", 9), Map.entry("아홉", 9), Map.entry("십", 10), Map.entry("열", 10),
+            Map.entry("이십", 20), Map.entry("스무", 20), Map.entry("삼십", 30), Map.entry("서른", 30),
+            Map.entry("사십", 40), Map.entry("마흔", 40), Map.entry("오십", 50), Map.entry("쉰", 50));
 
     private final UserRepository users;
     private final ConsentService consents;
@@ -70,10 +83,14 @@ public class VoiceCookingService {
                 .filter(user -> user.hasActivePlus(LocalDateTime.now(clock))).isPresent();
     }
 
-    public CookingRecipe open(Long userId, String cardId) {
-        if (!enabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "음성 요리 모드를 아직 열지 않았어요.");
+    public void requireVoiceAccess(Long userId) {
+        if (!enabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "음성 모드를 아직 열지 않았어요.");
         if (!available(userId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "유효한 PLUS 이용권이 필요해요.");
         consents.requireConsent(userId);
+    }
+
+    public CookingRecipe open(Long userId, String cardId) {
+        requireVoiceAccess(userId);
         var record = cards.findByPublicIdAndUserId(cardId, userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "레시피를 찾을 수 없어요."));
         try {
@@ -101,6 +118,25 @@ public class VoiceCookingService {
         if (step < 0 || step >= recipe.steps().size()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "조리 단계를 확인해 주세요.");
         }
+        return withActiveTurn(userId, requestId, () -> voice.transcribe(audio)
+                .flatMap(text -> {
+                    if (text.isBlank() || text.length() > 500) return Mono.just(clarify(step));
+                    return llm.getChatResponse(LlmService.Task.VOICE_COOKING, input(recipe, step, text), List.of())
+                            .map(reply -> apply(recipe, step, text, reply))
+                            .timeout(Duration.ofSeconds(15))
+                            .onErrorReturn(clarify(step))
+                            .defaultIfEmpty(clarify(step));
+                })
+                .defaultIfEmpty(clarify(step)));
+    }
+
+    public Mono<String> transcribe(Long userId, UUID requestId, byte[] audio) {
+        return withActiveTurn(userId, requestId, () -> voice.transcribe(audio)
+                .filter(text -> text.length() <= 500)
+                .defaultIfEmpty(""));
+    }
+
+    private <T> Mono<T> withActiveTurn(Long userId, UUID requestId, Supplier<Mono<T>> action) {
         return Mono.defer(() -> {
             if (!capacity.tryAcquire()) {
                 return Mono.error(new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "음성 요청이 많아요. 다시 말씀해 주세요."));
@@ -111,16 +147,7 @@ public class VoiceCookingService {
                 capacity.release();
                 return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "이미 처리 중인 음성 요청이에요."));
             }
-            return Mono.defer(() -> voice.transcribe(audio))
-                    .flatMap(text -> {
-                        if (text.isBlank() || text.length() > 500) return Mono.just(clarify(step));
-                        return llm.getChatResponse(LlmService.Task.VOICE_COOKING, input(recipe, step, text), List.of())
-                                .map(reply -> apply(recipe, step, reply))
-                                .timeout(Duration.ofSeconds(15))
-                                .onErrorReturn(clarify(step))
-                                .defaultIfEmpty(clarify(step));
-                    })
-                    .defaultIfEmpty(clarify(step))
+            return Mono.defer(action)
                     .takeUntilOther(cancellation.asMono())
                     .doFinally(signal -> {
                         activeTurns.remove(key, cancellation);
@@ -143,7 +170,7 @@ public class VoiceCookingService {
         }
     }
 
-    Turn apply(CookingRecipe recipe, int step, String reply) {
+    Turn apply(CookingRecipe recipe, int step, String transcript, String reply) {
         try {
             var json = mapper.readTree(reply);
             if (json == null || !json.path("action").isTextual()) return clarify(step);
@@ -156,14 +183,38 @@ public class VoiceCookingService {
                 case REPEAT -> stepReply(recipe, step);
                 case INGREDIENT -> value != null && value >= 0 && value < recipe.ingredients().size()
                         ? new Turn(recipe.ingredients().get(value), step, null, false) : clarify(step);
-                case TIMER -> value != null && value >= 1 && value <= 7200
-                        ? new Turn("타이머를 시작할게요.", step, value, false) : clarify(step);
+                case TIMER -> timer(step, transcript);
                 case STOP -> new Turn("음성 안내를 종료했어요.", step, null, true);
                 case CLARIFY -> clarify(step);
             };
         } catch (JsonProcessingException | IllegalArgumentException error) {
             return clarify(step);
         }
+    }
+
+    private static Turn timer(int step, String transcript) {
+        var duration = SPOKEN_DURATION.matcher(transcript);
+        int seconds = 0;
+        int previousUnit = Integer.MAX_VALUE;
+        while (duration.find()) {
+            String spoken = duration.group(1);
+            Integer count = SPOKEN_NUMBERS.get(spoken);
+            if (Character.isDigit(spoken.charAt(0))) count = Integer.valueOf(spoken);
+            int unit = switch (duration.group(2)) {
+                case "시간" -> 3600;
+                case "분" -> 60;
+                default -> 1;
+            };
+            if (count == null || count <= 0 || previousUnit <= unit
+                    || UNSUPPORTED_DURATION_SUFFIX.matcher(transcript.substring(duration.end()).stripLeading()).find()) {
+                return clarify(step);
+            }
+            seconds += count * unit;
+            previousUnit = unit;
+        }
+        if (seconds < 1 || seconds > 7200) return clarify(step);
+        String length = (seconds >= 60 ? (seconds / 60) + "분 " : "") + (seconds % 60 > 0 ? seconds % 60 + "초 " : "");
+        return new Turn(length + "타이머를 시작할게요.", step, seconds, false);
     }
 
     private static Turn stepReply(CookingRecipe recipe, int step) {
