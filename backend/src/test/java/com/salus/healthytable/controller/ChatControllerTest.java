@@ -3,11 +3,15 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.domain.ChatMessage;
 import com.salus.healthytable.domain.ChatSession;
 import com.salus.healthytable.dto.ChatDto;
+import com.salus.healthytable.dto.ChatHistoryMessageDTO;
 import com.salus.healthytable.repository.ChatMessageRepository;
 import com.salus.healthytable.repository.ChatSessionRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ChatRateLimitService;
+import com.salus.healthytable.service.ChatRecipeCardService;
 import com.salus.healthytable.service.ChatService;
+import com.salus.healthytable.service.ConsentService;
+import com.salus.healthytable.service.InterruptedRequestMerger;
 import com.salus.healthytable.service.RecipeWorkSessionService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -31,22 +35,101 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * {@link ChatController} 테스트입니다. 입력 검증과 채팅방 소유권 확인을 중심으로 확인합니다.
+ */
 class ChatControllerTest {
 
     private final AuthenticatedUserProvider authenticatedUserProvider = mock(AuthenticatedUserProvider.class);
+    private final ConsentService consentService = mock(ConsentService.class);
     private final ChatSessionRepository chatSessionRepository = mock(ChatSessionRepository.class);
     private final ChatMessageRepository chatMessageRepository = mock(ChatMessageRepository.class);
     private final RecipeWorkSessionService recipeWorkSessionService = mock(RecipeWorkSessionService.class);
     private final ChatService chatService = mock(ChatService.class);
     private final ChatRateLimitService chatRateLimitService = mock(ChatRateLimitService.class);
+    private final InterruptedRequestMerger interruptedRequestMerger = mock(InterruptedRequestMerger.class);
+    private final ChatRecipeCardService chatRecipeCardService = mock(ChatRecipeCardService.class);
     private final ChatController controller = new ChatController(
             authenticatedUserProvider,
+            consentService,
             chatSessionRepository,
             chatMessageRepository,
             recipeWorkSessionService,
             chatService,
-            chatRateLimitService);
+            chatRateLimitService,
+            interruptedRequestMerger,
+            chatRecipeCardService);
 
+    // 멈춘 질문이 있으면 새 메시지와 합친 요청으로 처리하고, 없으면 합치기를 건너뜁니다.
+    @Test
+    void chatMergesInterruptedQuestionsBeforeProcessing() {
+        when(authenticatedUserProvider.getCurrentUserId()).thenReturn(Optional.empty());
+        ChatDto.Request merged = new ChatDto.Request();
+        merged.setMessage("양파 빼고 김치찌개 레시피 알려줘");
+        when(interruptedRequestMerger.merge(any(ChatDto.Request.class))).thenReturn(Mono.just(merged));
+        when(chatService.processChat(eq(Optional.empty()), same(merged)))
+                .thenReturn(Mono.just(new ChatDto.Response("merged answer")));
+
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("양파는 빼줘");
+        request.setInterruptedMessages(List.of("김치찌개 레시피 알려줘"));
+
+        assertThat(controller.chat(request, new MockHttpServletRequest()).block().getReply()).isEqualTo("merged answer");
+    }
+
+    @Test
+    void chatWithoutInterruptedQuestionsSkipsMerge() {
+        when(authenticatedUserProvider.getCurrentUserId()).thenReturn(Optional.empty());
+        when(chatService.processChat(eq(Optional.empty()), any(ChatDto.Request.class)))
+                .thenReturn(Mono.just(new ChatDto.Response("plain answer")));
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("김치찌개 레시피 알려줘");
+
+        assertThat(controller.chat(request, new MockHttpServletRequest()).block().getReply()).isEqualTo("plain answer");
+        verifyNoInteractions(interruptedRequestMerger);
+    }
+
+    // 멈춘 뒤 "아니야"만 보내면 합치기 LLM과 채팅 처리를 거치지 않고 바로 취소 답을 줍니다.
+    @Test
+    void cancelOnlyMessageAfterInterruptionRepliesWithoutMerging() {
+        when(authenticatedUserProvider.getCurrentUserId()).thenReturn(Optional.empty());
+        when(chatService.replyToCancellation(eq(Optional.empty()), any(ChatDto.Request.class)))
+                .thenReturn(Mono.just(new ChatDto.Response("cancelled")));
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("아니야");
+        request.setInterruptedMessages(List.of("참치마요덮밥 레시피 알려줘"));
+
+        assertThat(controller.chat(request, new MockHttpServletRequest()).block().getReply()).isEqualTo("cancelled");
+        verifyNoInteractions(interruptedRequestMerger);
+    }
+
+    // 잘못된 모양의 요청 ID로는 멈추기 요청을 받지 않습니다.
+    @Test
+    void cancelRejectsMalformedRequestId() {
+        assertThatThrownBy(() -> controller.cancel("../../etc"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(controller.cancel("chat-123-unknown")).containsEntry("cancelled", false).doesNotContainKey("sessionId");
+        // 이 요청이 대화방을 만들었으면 멈출 때 그 대화방 ID를 함께 돌려줍니다(첫 답변을 멈춰도 같은 방으로 이어 쓰기).
+        com.salus.healthytable.service.ChatProgress.start("chat-with-session", "답변을 준비하고 있어요");
+        com.salus.healthytable.service.ChatProgress.attachSession("chat-with-session", 41L);
+        assertThat(controller.cancel("chat-with-session")).containsEntry("sessionId", 41L);
+    }
+
+    // 가입 동의가 없는 로그인 사용자는 대화를 처리하지 않습니다. 게스트는 확인하지 않습니다.
+    @Test
+    void chatRequiresConsentForLoggedInUserOnly() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("김치찌개 레시피");
+        when(authenticatedUserProvider.getCurrentUserId()).thenReturn(Optional.of(7L));
+        org.mockito.Mockito.doThrow(new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "동의 필요")).when(consentService).requireConsent(7L);
+
+        assertThatThrownBy(() -> controller.chat(request, new MockHttpServletRequest()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(chatService, chatRateLimitService);
+    }
+
+    // 메시지가 없으면 서비스 호출 전에 거부해야 합니다.
     @Test
     void chatWithoutMessageThrowsValidationExceptionBeforeCallingService() {
         ChatDto.Request request = new ChatDto.Request();
@@ -59,6 +142,7 @@ class ChatControllerTest {
         verifyNoInteractions(authenticatedUserProvider, chatService, chatRateLimitService);
     }
 
+    // 너무 긴 메시지는 서비스 호출 전에 거부해야 합니다.
     @Test
     void chatWithTooLongMessageThrowsValidationExceptionBeforeCallingService() {
         ChatDto.Request request = new ChatDto.Request();
@@ -71,6 +155,7 @@ class ChatControllerTest {
         verifyNoInteractions(authenticatedUserProvider, chatService, chatRateLimitService);
     }
 
+    // 대화 기록이 12개를 넘으면 거부해야 합니다.
     @Test
     void chatWithTooManyHistoryMessagesThrowsValidationExceptionBeforeCallingService() {
         ChatDto.Request request = new ChatDto.Request();
@@ -86,6 +171,7 @@ class ChatControllerTest {
         verifyNoInteractions(authenticatedUserProvider, chatService, chatRateLimitService);
     }
 
+    // 대화 기록의 role이 user/model이 아니면 거부해야 합니다.
     @Test
     void chatWithInvalidHistoryRoleThrowsValidationExceptionBeforeCallingService() {
         ChatDto.Request request = new ChatDto.Request();
@@ -99,6 +185,7 @@ class ChatControllerTest {
         verifyNoInteractions(authenticatedUserProvider, chatService, chatRateLimitService);
     }
 
+    // 건강 정보 항목이 너무 길면 거부해야 합니다.
     @Test
     void chatWithTooLongHealthProfileItemThrowsValidationExceptionBeforeCallingService() {
         ChatDto.Request request = new ChatDto.Request();
@@ -117,6 +204,7 @@ class ChatControllerTest {
         verifyNoInteractions(authenticatedUserProvider, chatService, chatRateLimitService);
     }
 
+    // 메시지/기록/건강 정보 공백을 정리하고 로그인 사용자 ID를 서비스에 넘겨야 합니다.
     @Test
     void chatTrimsMessageAndPassesAuthenticatedUserToService() {
         ChatDto.Request request = new ChatDto.Request();
@@ -145,6 +233,7 @@ class ChatControllerTest {
         verify(chatService).processChat(eq(Optional.of(1L)), same(request));
     }
 
+    // 빈 음성 파일은 거부해야 합니다.
     @Test
     void speechToTextRejectsEmptyAudioFile() {
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
@@ -157,6 +246,7 @@ class ChatControllerTest {
         verify(authenticatedUserProvider).requireUserId();
     }
 
+    // 10MB를 넘는 음성 파일은 거부해야 합니다.
     @Test
     void speechToTextRejectsTooLargeAudioFile() {
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
@@ -171,6 +261,7 @@ class ChatControllerTest {
         verify(authenticatedUserProvider).requireUserId();
     }
 
+    // 오디오가 아닌 파일은 거부해야 합니다.
     @Test
     void speechToTextRejectsNonAudioFile() {
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
@@ -183,6 +274,7 @@ class ChatControllerTest {
         verify(authenticatedUserProvider).requireUserId();
     }
 
+    // 음성 인식은 로그인이 필요해야 합니다.
     @Test
     void speechToTextRequiresAuthenticatedUser() {
         MockMultipartFile file = new MockMultipartFile("audio", "voice.m4a", "audio/mp4", new byte[] {1, 2, 3});
@@ -198,6 +290,7 @@ class ChatControllerTest {
         verify(authenticatedUserProvider).requireUserId();
     }
 
+    // 올바른 오디오 파일은 (현재 Mock) 응답을 반환해야 합니다.
     @Test
     void speechToTextAcceptsAudioFile() {
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
@@ -210,6 +303,7 @@ class ChatControllerTest {
         verify(authenticatedUserProvider).requireUserId();
     }
 
+    // 다른 사용자의 채팅방 메시지 조회는 404여야 합니다.
     @Test
     void getMessagesReturnsNotFoundWhenSessionDoesNotBelongToCurrentUser() {
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
@@ -225,6 +319,7 @@ class ChatControllerTest {
         verifyNoInteractions(chatMessageRepository);
     }
 
+    // 현재 사용자 채팅방의 메시지만 읽어야 합니다.
     @Test
     void getMessagesReadsOnlyMessagesFromCurrentUsersSession() {
         ChatSession session = chatSession(7L, 1L, "저녁 메뉴");
@@ -233,19 +328,20 @@ class ChatControllerTest {
 
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
         when(chatSessionRepository.findByIdAndUserId(7L, 1L)).thenReturn(Optional.of(session));
-        when(chatMessageRepository.findBySessionOrderByCreatedAtAsc(session))
+        when(chatMessageRepository.findBySessionOrderByCreatedAtAscIdAsc(session))
                 .thenReturn(List.of(userMessage, modelMessage));
 
-        List<ChatDto.Message> response = controller.getMessages(7L);
+        List<ChatHistoryMessageDTO> response = controller.getMessages(7L);
 
         assertThat(response).hasSize(2);
-        assertThat(response.get(0).getRole()).isEqualTo("user");
-        assertThat(response.get(0).getContent()).isEqualTo("수박 없는 디저트 추천해줘");
-        assertThat(response.get(1).getRole()).isEqualTo("model");
-        assertThat(response.get(1).getContent()).isEqualTo("수박을 제외한 과일 요거트를 추천합니다.");
+        assertThat(response.get(0).role()).isEqualTo("user");
+        assertThat(response.get(0).content()).isEqualTo("수박 없는 디저트 추천해줘");
+        assertThat(response.get(1).role()).isEqualTo("model");
+        assertThat(response.get(1).content()).isEqualTo("수박을 제외한 과일 요거트를 추천합니다.");
         verify(chatSessionRepository).findByIdAndUserId(7L, 1L);
     }
 
+    // 빈 제목은 DB 조회 전에 거부해야 합니다.
     @Test
     void updateSessionTitleRejectsBlankTitleBeforeRepositoryLookup() {
         ChatDto.SessionUpdateRequest request = new ChatDto.SessionUpdateRequest("   ");
@@ -258,6 +354,7 @@ class ChatControllerTest {
         verifyNoInteractions(chatSessionRepository);
     }
 
+    // 제목 공백을 정리해 현재 사용자 채팅방에만 저장해야 합니다.
     @Test
     void updateSessionTitleNormalizesAndSavesOnlyCurrentUsersSession() {
         ChatSession session = chatSession(7L, 1L, "기존 제목");
@@ -276,6 +373,7 @@ class ChatControllerTest {
         verify(chatSessionRepository).save(session);
     }
 
+    // 다른 사용자의 채팅방 삭제는 404여야 합니다.
     @Test
     void deleteSessionReturnsNotFoundWhenSessionDoesNotBelongToCurrentUser() {
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
@@ -291,6 +389,7 @@ class ChatControllerTest {
         verifyNoInteractions(recipeWorkSessionService, chatMessageRepository);
     }
 
+    // 채팅방 삭제 시 작업 세션과 메시지도 함께 지워야 합니다.
     @Test
     void deleteSessionClearsWorkSessionAndMessagesForCurrentUsersSession() {
         ChatSession session = chatSession(7L, 1L, "삭제할 대화");
@@ -312,6 +411,51 @@ class ChatControllerTest {
         session.setUserId(userId);
         session.setTitle(title);
         return session;
+    }
+
+    // 대화 복원: 저장된 카드는 해당 모델 답변에만 붙이고, 카드 없는 예전 답변·사용자 메시지는 recipe가 null입니다.
+    @Test
+    void getMessagesAttachesStoredCardsToModelRepliesOnly() {
+        ChatSession session = chatSession(7L, 1L, "저녁 메뉴");
+        ChatMessage userMessage = chatMessage(session, "user", "김치찌개 레시피 알려줘");
+        userMessage.setId(100L);
+        ChatMessage oldReply = chatMessage(session, "model", "예전 답변(카드 없이 저장됨)");
+        oldReply.setId(101L);
+        ChatMessage cardReply = chatMessage(session, "model", "김치찌개 답변");
+        cardReply.setId(102L);
+        ChatDto.RecipeCard card = new ChatDto.RecipeCard(null, "김치찌개", "얼큰한 찌개", List.of("김치 300g"),
+                List.of("김치를 볶는다."), 2, 360, 360, 2, 30, null, List.of());
+        card.setCardId("11111111-1111-1111-1111-111111111111");
+
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        when(chatSessionRepository.findByIdAndUserId(7L, 1L)).thenReturn(Optional.of(session));
+        when(chatMessageRepository.findBySessionOrderByCreatedAtAscIdAsc(session))
+                .thenReturn(List.of(userMessage, oldReply, cardReply));
+        when(chatRecipeCardService.findCardsByMessageIds(List.of(101L, 102L))).thenReturn(java.util.Map.of(102L, card));
+        when(chatService.pendingCookingFeedback(1L, 7L)).thenReturn(java.util.Map.of(
+                101L, new ChatDto.CookingFeedbackProposal(100L, false)));
+
+        List<ChatHistoryMessageDTO> response = controller.getMessages(7L);
+
+        assertThat(response).extracting(ChatHistoryMessageDTO::recipe).containsExactly(null, null, card);
+        assertThat(response).extracting(ChatHistoryMessageDTO::cookingFeedbackProposalId)
+                .containsExactly(null, 100L, null);
+        assertThat(response).extracting(ChatHistoryMessageDTO::cookingFeedbackCanSaveCooked)
+                .containsExactly(null, false, null);
+        assertThat(response.get(2).recipe().getCardId()).isEqualTo("11111111-1111-1111-1111-111111111111");
+        // 사용자 메시지 ID로는 카드를 찾지 않습니다.
+        verify(chatRecipeCardService).findCardsByMessageIds(List.of(101L, 102L));
+    }
+
+    // 남의 대화방이면 메시지·카드를 조회하지 않고 404입니다.
+    @Test
+    void getMessagesOfAnotherUsersSessionIsNotFoundWithoutCardLookup() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(2L);
+        when(chatSessionRepository.findByIdAndUserId(7L, 2L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> controller.getMessages(7L))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(chatMessageRepository, chatRecipeCardService);
     }
 
     private ChatMessage chatMessage(ChatSession session, String role, String content) {

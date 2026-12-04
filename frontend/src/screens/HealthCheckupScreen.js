@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Crypto from 'expo-crypto';
 import { useAuth } from '../context/AuthContext';
-import { getHealthCheckupAnalysis, getLatestHealthCheckup, saveHealthCheckup } from '../api/healthCheckups';
+import { getCheckupSubmission, getHealthCheckupAnalysis, getLatestHealthCheckup, saveHealthCheckup } from '../api/healthCheckups';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
+import { readCheckupSubmission, writeCheckupSubmission } from '../utils/checkupSubmission';
 import { Button, Card, IconButton, Input, SectionHeader, Skeleton, Tabs, Toast } from '../components/common';
 import CheckupAnalysis from '../components/health/CheckupAnalysis';
 import useResponsive from '../hooks/useResponsive';
@@ -16,63 +18,138 @@ import {
   createEmptyCheckupForm,
   validateCheckupForm,
 } from '../features/health/checkupModel';
+import { personalPage } from '../theme/personalPage';
 import { color, radius, size, spacing, typography } from '../theme/tokens';
 
+// 화면 보기 전환 탭(분석 결과 / 입력)
 const VIEW_ITEMS = [
   { id: 'analysis', label: '분석 결과' },
   { id: 'input', label: '검진 수치 입력' },
 ];
 
+/**
+ * 건강검진 분석 화면입니다.
+ * - 분석 결과 탭: 최신 검진 수치와 서버 분석 결과(CheckupAnalysis)
+ * - 입력 탭: 검진 수치 입력 폼. 키/몸무게를 입력하면 BMI를 자동 계산합니다(사용자가 BMI를 직접 입력한 경우는 제외).
+ */
 export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMode = false }) {
-  const { token } = useAuth();
-  const { isTablet, isDesktop } = useResponsive();
+  const { token, user } = useAuth();
+  const { isTablet } = useResponsive();
   const [view, setView] = useState('analysis');
   const [form, setForm] = useState(createEmptyCheckupForm);
-  const [latest, setLatest] = useState(null);
+  // undefined는 조회 전 또는 실패, null은 서버가 확인한 기록 없음입니다.
+  const [latest, setLatest] = useState(undefined);
   const [analysis, setAnalysis] = useState(null);
   const [loading, setLoading] = useState(Boolean(token));
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(null);
+  const [restoredOwner, setRestoredOwner] = useState(null);
+  const [receipt, setReceipt] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [toast, setToast] = useState('');
+  const hasDraft = useRef(false);
+  const savePending = useRef(false);
+  const saveAttempt = useRef(null);
+  const receiptPending = useRef(null);
+  const owner = user?.id ?? null;
+  const currentOwner = useRef(owner);
+  currentOwner.current = owner;
+  const checkingReceipt = receipt === 'checking';
+  const submissionUnavailable = owner == null || restoredOwner !== owner || checkingReceipt;
+  const loadVersion = useRef(0);
+  // BMI를 사용자가 직접 입력했는지 여부. true면 키/몸무게가 바뀌어도 BMI를 덮어쓰지 않습니다.
   const [bmiManuallyEdited, setBmiManuallyEdited] = useState(false);
 
+  // 최신 검진과 분석 결과를 동시에 불러옵니다. 검진 기록이 없으면(204) 입력 탭으로 바로 보냅니다.
   const loadCheckup = async () => {
     if (!token) {
       setLoading(false);
       return;
     }
+    const version = ++loadVersion.current;
     setLoading(true);
-    setError(null);
+    setLoadError('');
     const [latestResult, analysisResult] = await Promise.allSettled([
       getLatestHealthCheckup(token),
       getHealthCheckupAnalysis(token),
     ]);
+    if (version !== loadVersion.current) return;
 
-    let nextLatest = null;
-    const errors = [];
-    if (latestResult.status === 'fulfilled') {
-      if (latestResult.value.status !== 204 && latestResult.value.data) {
-        nextLatest = latestResult.value.data;
-        setLatest(nextLatest);
-        setForm(checkupToForm(nextLatest));
-        setBmiManuallyEdited(Boolean(nextLatest.bmi));
-      } else {
-        setLatest(null);
-        setForm(createEmptyCheckupForm());
-      }
-    } else if (!isAuthError(latestResult.reason)) errors.push(latestResult.reason);
-
-    if (analysisResult.status === 'fulfilled') setAnalysis(analysisResult.value.data || null);
-    else if (!isAuthError(analysisResult.reason)) errors.push(analysisResult.reason);
-
-    if (!nextLatest && latestResult.status === 'fulfilled') setView('input');
-    setError(errors[0] || null);
+    const latestResponse = latestResult.status === 'fulfilled' ? latestResult.value : null;
+    const nextLatest = latestResponse?.status === 204 ? null
+      : latestResponse?.data?.id != null ? latestResponse.data : undefined;
+    const nextAnalysis = analysisResult.status === 'fulfilled' ? analysisResult.value.data : null;
+    const analysisMatches = nextLatest?.id != null && nextAnalysis?.checkupId === nextLatest.id
+      && typeof nextAnalysis.summary === 'string' && Array.isArray(nextAnalysis.risks)
+      && Array.isArray(nextAnalysis.recommendationPolicies) && Array.isArray(nextAnalysis.foodGuides);
+    setLatest(nextLatest);
+    setAnalysis(analysisMatches ? nextAnalysis : null);
+    if (nextLatest !== undefined && !hasDraft.current) {
+      setForm(nextLatest ? checkupToForm(nextLatest) : createEmptyCheckupForm());
+      setBmiManuallyEdited(Boolean(nextLatest?.bmi));
+      if (nextLatest === null) setView('input');
+    }
+    if (nextLatest === undefined && !isAuthError(latestResult.reason)) {
+      setLoadError('최근 검진 기록을 불러오지 못했어요.');
+    } else if (nextLatest && !analysisMatches && !isAuthError(analysisResult.reason)) {
+      setLoadError('검진 수치는 확인했지만 이 기록의 분석 결과를 불러오지 못했어요.');
+    }
     setLoading(false);
   };
 
   useEffect(() => {
     loadCheckup();
+    return () => { loadVersion.current += 1; };
   }, [token]);
+
+  const confirmSubmission = async (attempt = saveAttempt.current) => {
+    if (!attempt || attempt.owner !== owner || savePending.current || receiptPending.current) return;
+    receiptPending.current = attempt;
+    setReceipt('checking');
+    const isCurrent = () => currentOwner.current === attempt.owner && saveAttempt.current === attempt;
+    try {
+      const response = await getCheckupSubmission(token, attempt.requestId);
+      if (!isCurrent()) return;
+      if (response.data?.saved === false) {
+        setReceipt('not-found');
+        if (attempt.recovered && !hasDraft.current) {
+          hasDraft.current = true;
+          setForm({ ...createEmptyCheckupForm(), checkupDate: '' });
+          setBmiManuallyEdited(false);
+          setView('input');
+        }
+        return;
+      }
+      if (response.data?.saved !== true) throw new Error('저장 상태가 확인되지 않았습니다.');
+      await writeCheckupSubmission(attempt.owner, null, attempt.requestId);
+      if (!isCurrent()) return;
+      saveAttempt.current = null;
+      setReceipt(null);
+      setSaveError('');
+      setToast('이전에 보낸 검진 기록이 저장됐어요.');
+      loadCheckup();
+    } catch {
+      if (isCurrent()) setReceipt('unknown');
+    } finally {
+      if (receiptPending.current === attempt) receiptPending.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!token || owner == null || saveAttempt.current?.owner === owner) return undefined;
+    let active = true;
+    setReceipt(null);
+    readCheckupSubmission(owner).then(requestId => {
+      if (!active || currentOwner.current !== owner) return;
+      if (requestId) {
+        const attempt = { owner, requestId, recovered: true };
+        saveAttempt.current = attempt;
+        confirmSubmission(attempt);
+      }
+      setRestoredOwner(owner);
+    });
+    return () => { active = false; };
+  }, [token, owner]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -80,7 +157,10 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
     return () => clearTimeout(timeout);
   }, [toast]);
 
+  // 입력값을 폼에 반영하고, 키/몸무게가 바뀌면 BMI를 다시 계산합니다.
   const updateField = (key, value) => {
+    hasDraft.current = true;
+    setSaveError('');
     if (key === 'bmi') setBmiManuallyEdited(Boolean(value));
     setForm(previous => {
       const next = { ...previous, [key]: value };
@@ -92,7 +172,10 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
     });
   };
 
+  // 체험용 예시 수치로 폼을 채웁니다.
   const fillDemo = () => {
+    hasDraft.current = true;
+    setSaveError('');
     const demo = createDemoCheckupForm();
     demo.bmi = String(calculateBmi(demo.height, demo.weight));
     setForm(demo);
@@ -100,35 +183,55 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
     setView('input');
   };
 
+  // 입력 내용을 마지막으로 저장된 검진 값(없으면 빈 폼)으로 되돌립니다.
   const resetForm = () => {
+    hasDraft.current = false;
+    setSaveError('');
     setForm(latest ? checkupToForm(latest) : createEmptyCheckupForm());
     setBmiManuallyEdited(Boolean(latest?.bmi));
   };
 
+  // 폼을 검증한 뒤 저장하고, 새 분석 결과를 다시 불러와 분석 탭으로 전환합니다.
   const persist = async () => {
+    if (savePending.current || receiptPending.current || submissionUnavailable) return;
     const validationError = validateCheckupForm(form);
     if (validationError) {
-      Alert.alert('입력 확인', validationError);
+      setSaveError(validationError);
       return;
     }
+    savePending.current = true;
     setSaving(true);
-    setError(null);
+    setSaveError('');
     try {
-      await saveHealthCheckup(checkupToPayload(form), token);
+      const payload = checkupToPayload(form);
+      const previous = saveAttempt.current;
+      const attempt = previous?.owner === owner ? previous : { owner, requestId: Crypto.randomUUID() };
+      saveAttempt.current = attempt;
+      if (attempt !== previous) {
+        await writeCheckupSubmission(owner, attempt.requestId);
+      }
+      const response = await saveHealthCheckup(payload, token, attempt.requestId);
+      if (response.data?.id == null) throw new Error('저장 결과를 확인하지 못했어요. 다시 확인해 주세요.');
+      await writeCheckupSubmission(owner, null, attempt.requestId);
+      if (currentOwner.current !== owner) return;
+      saveAttempt.current = null;
+      setReceipt(null);
+      hasDraft.current = false;
       await loadCheckup();
+      if (currentOwner.current !== owner) return;
       setView('analysis');
-      setToast('검진 결과가 저장되어 AI 추천 기준에 반영됩니다.');
+      setToast('검진 수치를 저장했어요.');
     } catch (nextError) {
-      if (!isAuthError(nextError)) {
-        setError(nextError);
-        Alert.alert('저장 실패', getApiErrorMessage(nextError, '검진 결과를 저장하지 못했습니다.'));
+      if (currentOwner.current === owner && !isAuthError(nextError)) {
+        setReceipt('unknown');
+        setSaveError(getApiErrorMessage(nextError, '저장 결과를 확인하지 못했어요. 입력 내용은 유지됩니다.'));
       }
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   };
 
-  const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
 
   return (
     <View style={styles.container}>
@@ -139,49 +242,42 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
             <Text style={styles.mobileTitle}>건강검진 분석</Text>
             <Text style={styles.mobileSubtitle}>검진 수치를 식단 기준으로</Text>
           </View>
-          <IconButton icon="flask-outline" label="예시 수치 채우기" onPress={fillDemo} />
         </View>
       ) : null}
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.fill}>
-        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
-          <View style={[styles.hero, isDesktop && styles.heroDesktop]}>
-            <View style={styles.heroCopy}>
-              <Text style={styles.eyebrow}>CHECKUP TO TABLE · 02</Text>
-              <Text style={[styles.heroTitle, !isTablet && styles.heroTitleMobile]}>검진 결과를{isTablet ? ' ' : '\n'}오늘의 식사 기준으로.</Text>
-              <Text style={styles.heroBody}>수치를 다시 판정하는 대신, 서버가 분석한 고려 항목을 레시피의 재료·조리법·추천 우선순위에 연결합니다.</Text>
-              <View style={styles.heroActions}>
-                <Button label={latest ? '새 검진 결과 입력' : '검진 수치 입력'} icon="create-outline" onPress={() => setView('input')} />
-                <Button variant="ghost" label="예시로 체험" icon="flask-outline" onPress={fillDemo} textStyle={styles.heroGhostText} />
-              </View>
+        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={personalPage.content}>
+          <View style={styles.pageIntro}>
+            <View>
+              <Text accessibilityRole="header" aria-level={1} style={personalPage.title}>건강검진 분석</Text>
+              <Text style={personalPage.description}>검진 결과를 입력하고 식사에서 고려할 내용을 확인해요.</Text>
             </View>
-
-            <Card style={styles.statusCard}>
-              <View style={styles.statusTop}>
-                <Text style={styles.statusLabel}>LATEST CONNECTION</Text>
-                <View style={[styles.statusDot, latest && styles.statusDotActive]} />
+            {latest && !loading && (
+              <View style={styles.checkupMeta}>
+                <Text style={styles.statusLabel}>최근 검진일</Text>
+                <Text style={styles.statusDate}>{latest.checkupDate || '날짜 미입력'}</Text>
               </View>
-              <Text style={styles.statusDate}>{latest?.checkupDate || '연결 전'}</Text>
-              <Text style={styles.statusDescription}>{latest ? (risks.length ? `${risks.length}개 고려 항목이 현재 추천 정책에 연결되어 있습니다.` : '균형 유지 중심의 기본 추천 정책이 연결되어 있습니다.') : '최근 결과를 입력하면 분석 흐름을 시작합니다.'}</Text>
-              <View style={styles.statusRule} />
-              <View style={styles.statusMeta}>
-                <View><Text style={styles.statusMetaValue}>{latest ? 'ON' : 'OFF'}</Text><Text style={styles.statusMetaLabel}>추천 반영</Text></View>
-                <View><Text style={styles.statusMetaValue}>{risks.length}</Text><Text style={styles.statusMetaLabel}>고려 항목</Text></View>
-                <View><Text style={styles.statusMetaValue}>{analysis?.recommendationPolicies?.length || 0}</Text><Text style={styles.statusMetaLabel}>추천 정책</Text></View>
-              </View>
-            </Card>
-          </View>
-
-          <View style={styles.viewBar}>
+            )}
             <Tabs items={VIEW_ITEMS} value={view} onChange={setView} style={styles.tabs} />
-            {isTablet ? <Text style={styles.viewHint}>{view === 'analysis' ? '저장된 최신 결과를 기준으로 표시합니다.' : '결과지에 적힌 단위 그대로 입력하세요.'}</Text> : null}
           </View>
 
-          {error && !loading ? (
+          {loadError && !loading ? (
             <View style={styles.partialNotice}>
               <Ionicons name="cloud-offline-outline" size={18} color={color.info} />
-              <Text style={styles.partialText}>{getApiErrorMessage(error, '일부 검진 정보를 불러오지 못했습니다.')}</Text>
-              <Text style={styles.retry} onPress={loadCheckup} accessibilityRole="button">재시도</Text>
+              <Text style={styles.partialText} accessibilityRole="alert">{loadError}</Text>
+              <Button label="검진 정보 다시 불러오기" size="sm" variant="secondary" disabled={saving} onPress={loadCheckup} />
+            </View>
+          ) : null}
+
+          {receipt ? (
+            <View style={styles.partialNotice}>
+              <Text style={styles.partialText} accessibilityLiveRegion="polite">
+                {checkingReceipt ? '이전에 보낸 검진 기록의 저장 여부를 확인하고 있어요.'
+                  : receipt === 'not-found' ? '아직 저장된 검진 기록을 찾지 못했어요. 수치를 확인한 뒤 같은 요청으로 저장할 수 있어요.'
+                  : '검진 기록의 저장 여부를 다시 확인할 수 있어요.'}
+              </Text>
+              <Button label="저장 결과 확인" size="sm" variant="secondary" loading={checkingReceipt}
+                disabled={saving} onPress={() => confirmSubmission()} />
             </View>
           ) : null}
 
@@ -195,7 +291,7 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
               </View>
             </View>
           ) : view === 'analysis' ? (
-            <CheckupAnalysis
+            latest !== undefined && <CheckupAnalysis
               latest={latest}
               analysis={analysis}
               onStartInput={() => setView('input')}
@@ -205,14 +301,14 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
           ) : (
             <View style={styles.formArea}>
               <SectionHeader
-                eyebrow="CHECKUP INPUT"
-                title={latest ? '새 검진 결과 등록' : '첫 검진 결과 등록'}
+                title={latest === null ? '첫 검진 결과 등록' : '검진 결과 등록'}
                 description="빈 항목은 건너뛰어도 됩니다. 검진일과 확인 가능한 주요 수치만 정확히 입력해 주세요."
-                action={isTablet ? <Button variant="secondary" size="sm" label="예시 수치" icon="flask-outline" onPress={fillDemo} /> : null}
               />
 
+              <Button variant="secondary" size="sm" label="예시 수치 채우기" icon="flask-outline" onPress={fillDemo} disabled={saving} style={styles.demoButton} />
+
               <Card style={styles.inputNotice}>
-                <Ionicons name="lock-closed-outline" size={19} color={color.brand} />
+                <Ionicons name="lock-closed-outline" size={19} color={color.brandText} />
                 <View style={styles.inputNoticeCopy}>
                   <Text style={styles.inputNoticeTitle}>입력한 검진 정보는 내 계정에 저장됩니다</Text>
                   <Text style={styles.inputNoticeText}>수치 자체를 피드에 공개하지 않으며, 개인화된 식단 추천을 만드는 데 사용합니다.</Text>
@@ -223,7 +319,6 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
                 {CHECKUP_GROUPS.map(group => (
                   <Card key={group.id} style={styles.formCard}>
                     <View style={styles.formHeader}>
-                      <Text style={styles.formNumber}>{group.number}</Text>
                       <View style={styles.formHeaderCopy}>
                         <Text style={styles.formTitle}>{group.title}</Text>
                         <Text style={styles.formDescription}>{group.description}</Text>
@@ -236,6 +331,7 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
                           label={`${field.label}${field.unit ? ` · ${field.unit}` : ''}`}
                           value={form[field.key] || ''}
                           onChangeText={value => updateField(field.key, value)}
+                          editable={!saving}
                           placeholder={field.placeholder}
                           keyboardType={field.keyboardType}
                           autoCapitalize="none"
@@ -252,11 +348,13 @@ export default function HealthCheckupScreen({ onToggleSidebar, onNavigate, webMo
               <Card style={[styles.saveBar, isTablet && styles.saveBarWide]}>
                 <View style={styles.saveCopy}>
                   <Text style={styles.saveTitle}>입력 내용을 확인했나요?</Text>
-                  <Text style={styles.saveText}>저장하면 최신 검진 결과와 분석이 교체되고 다음 AI 추천부터 반영됩니다.</Text>
+                  <Text style={styles.saveText}>가장 최근 검진일의 기록을 분석과 AI 추천에 사용합니다.</Text>
+                  {!!saveError && <Text accessibilityRole="alert" style={styles.saveError}>{saveError}</Text>}
                 </View>
                 <View style={styles.saveActions}>
-                  <Button variant="ghost" label="입력 되돌리기" onPress={resetForm} disabled={saving} />
-                  <Button label="저장하고 분석 보기" icon="analytics-outline" onPress={persist} loading={saving} />
+                  <Button variant="ghost" label="입력 되돌리기" onPress={resetForm} disabled={saving || latest === undefined} />
+                  <Button label="저장하고 분석 보기" icon="analytics-outline" onPress={persist}
+                    loading={saving} disabled={submissionUnavailable} />
                 </View>
               </Card>
             </View>
@@ -276,50 +374,30 @@ const styles = StyleSheet.create({
   mobileHeaderCopy: { flex: 1, paddingHorizontal: spacing.xs },
   mobileTitle: { ...typography.label, fontSize: 16, color: color.text },
   mobileSubtitle: { ...typography.caption, color: color.textMuted, marginTop: 1 },
-  content: { width: '100%', maxWidth: 1180, alignSelf: 'center', padding: spacing.md, paddingBottom: spacing.canvas },
-  hero: { backgroundColor: color.brandStrong, borderRadius: radius.xxl, padding: spacing.xl, gap: spacing.xl, overflow: 'hidden' },
-  heroDesktop: { flexDirection: 'row', padding: spacing.xxl, gap: spacing.xxl },
-  heroCopy: { flex: 1, justifyContent: 'center' },
-  eyebrow: { ...typography.caption, color: '#F0A18A', letterSpacing: 1.4, fontWeight: '900' },
-  heroTitle: { ...typography.h1, color: color.inverse, marginTop: spacing.md },
-  heroTitleMobile: { ...typography.h2 },
-  heroBody: { ...typography.body, color: '#CAD5CE', marginTop: spacing.md, maxWidth: 630 },
-  heroActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xl },
-  heroGhostText: { color: '#EDF2EF' },
-  statusCard: { flex: 0.72, backgroundColor: '#24372D', borderColor: '#43564B', shadowOpacity: 0 },
-  statusTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  statusLabel: { ...typography.caption, color: '#9EADA4', letterSpacing: 1 },
-  statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.textSubtle },
-  statusDotActive: { backgroundColor: color.success },
-  statusDate: { ...typography.h2, color: color.inverse, marginTop: spacing.lg },
-  statusDescription: { ...typography.bodySmall, color: '#C7D2CB', marginTop: spacing.xs },
-  statusRule: { height: 1, backgroundColor: '#43564B', marginVertical: spacing.lg },
-  statusMeta: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
-  statusMetaValue: { ...typography.h3, color: color.inverse },
-  statusMetaLabel: { ...typography.caption, color: '#93A198', marginTop: 2 },
-  viewBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.lg, marginVertical: spacing.xl },
+  pageIntro: { gap: spacing.md, marginBottom: spacing.lg },
+  checkupMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center' },
+  statusLabel: { ...typography.bodySmall, color: color.textSecondary },
+  statusDate: { ...typography.label, color: color.text },
   tabs: { width: '100%', maxWidth: 430 },
-  viewHint: { ...typography.caption, color: color.textMuted, flex: 1, textAlign: 'right' },
-  partialNotice: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, backgroundColor: color.safety.partialBg, borderRadius: radius.md, padding: spacing.md, marginBottom: spacing.lg },
-  partialText: { ...typography.bodySmall, color: color.info, flex: 1 },
-  retry: { ...typography.label, color: color.info, padding: spacing.xs },
+  demoButton: { alignSelf: 'flex-start' },
+  partialNotice: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, backgroundColor: color.safety.partialBg, borderRadius: radius.md, padding: spacing.md, marginBottom: spacing.lg },
+  partialText: { ...typography.bodySmall, color: color.info, flexGrow: 1, flexShrink: 1 },
   loading: { gap: spacing.md },
   loadingBlock: { marginTop: spacing.sm },
   loadingGrid: { gap: spacing.md },
   loadingGridWide: { flexDirection: 'row' },
   loadingCard: { flex: 1 },
-  formArea: { gap: spacing.xl },
-  inputNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, backgroundColor: color.surfaceTint, borderColor: color.brandSoft, shadowOpacity: 0 },
+  formArea: { gap: spacing.md },
+  inputNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, backgroundColor: color.surfaceTint, borderColor: color.border },
   inputNoticeCopy: { flex: 1 },
   inputNoticeTitle: { ...typography.label, color: color.text },
-  inputNoticeText: { ...typography.bodySmall, color: color.textMuted, marginTop: 2 },
+  inputNoticeText: { ...typography.body, color: color.textSecondary, marginTop: 2 },
   formGroups: { gap: spacing.md },
-  formCard: { padding: spacing.xl },
+  formCard: { borderColor: color.border },
   formHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingBottom: spacing.lg, borderBottomWidth: 1, borderBottomColor: color.borderSubtle },
-  formNumber: { ...typography.caption, color: color.accent, letterSpacing: 1.1, paddingTop: 4 },
   formHeaderCopy: { flex: 1 },
   formTitle: { ...typography.h3, color: color.text },
-  formDescription: { ...typography.bodySmall, color: color.textMuted, marginTop: 3 },
+  formDescription: { ...typography.body, color: color.textSecondary, marginTop: 3 },
   fieldGrid: { gap: spacing.md, marginTop: spacing.lg },
   fieldGridWide: { flexDirection: 'row', flexWrap: 'wrap' },
   field: { width: '100%' },
@@ -328,6 +406,7 @@ const styles = StyleSheet.create({
   saveBarWide: { flexDirection: 'row', alignItems: 'center' },
   saveCopy: { flex: 1 },
   saveTitle: { ...typography.h3, color: color.text },
-  saveText: { ...typography.bodySmall, color: color.textMuted, marginTop: 4 },
+  saveText: { ...typography.body, color: color.textSecondary, marginTop: 4 },
+  saveError: { ...typography.bodySmall, color: color.error, marginTop: spacing.xs },
   saveActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
 });

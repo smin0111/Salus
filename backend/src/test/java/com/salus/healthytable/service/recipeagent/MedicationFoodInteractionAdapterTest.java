@@ -3,6 +3,7 @@ package com.salus.healthytable.service.recipeagent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -16,7 +17,13 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * 약물-음식 상호작용 확인 경로({@link OfficialMedicationFoodInteractionAdapter}) 테스트입니다.
+ * 가짜 식약처/openFDA/RxNorm 포트로 약 식별, 근거 추출, 상태 분류, 정책 연계를 확인합니다.
+ * 핵심 원칙: 근거를 찾지 못한 것은 "안전"이 아니며, 확인되지 않은 충돌을 지어내지 않습니다.
+ */
 class MedicationFoodInteractionAdapterTest {
+    // 실제 알레르겐 사전으로 만든 Matcher를 테스트 전체에서 공유합니다.
     private static com.salus.healthytable.service.allergen.AllergenMatcher sharedAllergenMatcher() {
         com.salus.healthytable.service.allergen.AllergenDictionary dictionary =
                 new com.salus.healthytable.service.allergen.AllergenDictionary();
@@ -27,6 +34,7 @@ class MedicationFoodInteractionAdapterTest {
 
     private final Clock clock = Clock.fixed(Instant.parse("2026-07-20T00:00:00Z"), ZoneId.of("Asia/Seoul"));
 
+    // 국내 제품명은 식약처 정보로 정규화하고, 복합 성분은 모두 보존해야 합니다.
     @Test
     void domesticProductNameIsNormalizedThroughMfdsAndCompoundIngredientsArePreserved() {
         FakeMfdsPort mfds = new FakeMfdsPort().with("복합정", mfdsFound("복합정", List.of("성분A", "성분B"), "", "", ""));
@@ -39,6 +47,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(normalized.confidence()).isGreaterThan(0.9);
     }
 
+    // 영문 성분명은 RxNorm으로 정규화할 수 있지만, RxNorm을 상호작용 근거로 쓰면 안 됩니다.
     @Test
     void englishIngredientCanBeNormalizedByRxNormButRxNormIsNotInteractionDatabase() {
         FakeMfdsPort mfds = new FakeMfdsPort().defaultResult(status(MedicationDataStatus.NOT_FOUND));
@@ -60,6 +69,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(fda.calls).isEqualTo(1);
     }
 
+    // 약 후보가 여러 개면 임의로 하나를 고르지 않아야 합니다.
     @Test
     void multipleMedicationMatchesAreNotAutoSelected() {
         OfficialMedicationFoodInteractionAdapter adapter = adapter(
@@ -75,6 +85,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(result.notices()).anyMatch(notice -> notice.contains("정확한 제품명"));
     }
 
+    // 라벨에서 명시된 음식만 근거로 추출하고 원문을 보존해야 합니다.
     @Test
     void labelExtractionUsesOnlyExplicitFoodsAndPreservesOriginalEvidence() {
         MedicationFoodEvidenceExtractor extractor = new MedicationFoodEvidenceExtractor(new DefaultFoodNutrientNormalizer());
@@ -94,6 +105,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(evidences.get(0).effectType()).isEqualTo(MedicationFoodEffectType.AVOID);
     }
 
+    // "피하라"는 명시적 라벨 지시가 레시피 재료와 일치하면 CONFIRMED_CONFLICT여야 합니다.
     @Test
     void explicitAvoidLabelMatchedWithRecipeIngredientBecomesConfirmedConflict() {
         OfficialMedicationFoodInteractionAdapter adapter = adapter(
@@ -111,6 +123,177 @@ class MedicationFoodInteractionAdapterTest {
         });
     }
 
+    @Test
+    void simvastatinTableInstructionMatchesKoreanGrapefruitJuiceIngredient() {
+        OpenFdaDrugLabelAdapter labels = new OpenFdaDrugLabelAdapter(WebClient.builder(), new ObjectMapper(), false, "", 5000);
+        DrugLabelEvidenceResult label = labels.parseLabelResponse("""
+                {"results":[{
+                  "set_id":"6de29f85-92e9-4a28-9bcc-6789f2f698de",
+                  "openfda":{"generic_name":["SIMVASTATIN"]},
+                  "drug_interactions_table":[
+                    "<table><tr><th>Grapefruit Juice</th></tr><tr><td>Intervention:</td><td>Avoid grapefruit juice when taking simvastatin.</td></tr><tr><td>Milk</td></tr></table>"
+                  ]
+                }]}
+                """);
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("simvastatin", mfdsFound("simvastatin", List.of("simvastatin"), "", "", "")),
+                new FakeOpenFdaPort().with("simvastatin", label),
+                new FakeRxNormPort(),
+                true);
+
+        MedicationInteractionResult result = adapter.check(List.of("simvastatin"), List.of("자몽주스 100ml"));
+
+        assertThat(result.status()).isEqualTo(InteractionStatus.CONFIRMED_CONFLICT);
+        assertThat(result.conflicts()).singleElement().satisfies(conflict ->
+                assertThat(conflict.ingredient()).isEqualTo("자몽주스 100ml"));
+        assertThat(adapter.check(List.of("simvastatin"), List.of("우유 100ml")).status())
+                .isEqualTo(InteractionStatus.NO_MATCHING_INTERACTION_FOUND);
+    }
+
+    @Test
+    void vitaminKIntakeConditionKeepsTheRecipeAndIdentifiesTheMedication() {
+        DrugLabelEvidenceResult label = fdaFound("vitamin-k", "", "warfarin", List.of("warfarin"),
+                new MedicationLabelSection(MedicationLabelSectionType.INFORMATION_FOR_PATIENTS,
+                        "Maintain a consistent intake of foods containing vitamin K."));
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("warfarin", mfdsFound("warfarin", List.of("warfarin"), "", "", "")),
+                new FakeOpenFdaPort().with("warfarin", label), new FakeRxNormPort(), true);
+
+        MedicationInteractionResult result = adapter.check(List.of("warfarin"), List.of("시금치 50g"));
+
+        assertThat(result.status()).isEqualTo(InteractionStatus.CAUTION);
+        assertThat(result.conflicts()).isEmpty();
+        assertThat(result.notices()).anyMatch(note -> note.contains("섭취량을 일정하게"))
+                .anyMatch(note -> note.contains("warfarin") && note.contains("https://"));
+    }
+
+    @Test
+    void standaloneDairyRestrictionDoesNotBecomeABlanketRecipeBlock() {
+        DrugLabelEvidenceResult label = fdaFound("dairy-condition", "", "ciprofloxacin", List.of("ciprofloxacin"),
+                new MedicationLabelSection(MedicationLabelSectionType.DOSAGE_AND_ADMINISTRATION,
+                        "Concomitant administration with dairy products or calcium-fortified juices alone should be avoided."));
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("ciprofloxacin", mfdsFound("ciprofloxacin", List.of("ciprofloxacin"), "", "", "")),
+                new FakeOpenFdaPort().with("ciprofloxacin", label), new FakeRxNormPort(), true);
+
+        MedicationInteractionResult result = adapter.check(List.of("ciprofloxacin"), List.of("우유 100ml", "칼슘 강화 주스"));
+
+        assertThat(result.status()).isEqualTo(InteractionStatus.FOOD_INTAKE_CONDITION);
+        assertThat(result.conflicts()).isEmpty();
+        assertThat(result.notices()).anyMatch(note -> note.contains("만으로 약을 복용하는 경우"));
+    }
+
+    @Test
+    void teaAliasesDoNotMatchSteakOrBrisket() {
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("확인정", mfdsFound("확인정", List.of("성분"), "Avoid tea.", "", "")),
+                new FakeOpenFdaPort(), new FakeRxNormPort(), true);
+
+        assertThat(adapter.check(List.of("확인정"), List.of("steak 200g", "차돌박이 200g")).conflicts()).isEmpty();
+        assertThat(adapter.check(List.of("확인정"), List.of("tea 200ml")).status())
+                .isEqualTo(InteractionStatus.CONFIRMED_CONFLICT);
+    }
+
+    @Test
+    void tyramineWarningAppliesToListedFoodsAndNotEveryMeal() {
+        DrugLabelEvidenceResult label = fdaFound("tyramine", "", "tranylcypromine", List.of("tranylcypromine"),
+                new MedicationLabelSection(MedicationLabelSectionType.INFORMATION_FOR_PATIENTS,
+                        "Avoid food containing significant tyramine."));
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("tranylcypromine", mfdsFound(
+                        "tranylcypromine", List.of("tranylcypromine"), "", "", "")),
+                new FakeOpenFdaPort().with("tranylcypromine", label), new FakeRxNormPort(), true);
+
+        assertThat(adapter.check(List.of("tranylcypromine"), List.of("숙성 치즈 50g", "살라미 20g")).status())
+                .isEqualTo(InteractionStatus.CONFIRMED_CONFLICT);
+        assertThat(adapter.check(List.of("tranylcypromine"), List.of("밥 200g", "일반 치즈 50g")).conflicts())
+                .isEmpty();
+    }
+
+    @Test
+    void levothyroxineMealAndSupplementDirectionsStayConditions() {
+        DrugLabelEvidenceResult label = fdaFound("intake-timing", "", "levothyroxine", List.of("levothyroxine"),
+                new MedicationLabelSection(MedicationLabelSectionType.DOSAGE_AND_ADMINISTRATION,
+                        "Take on an empty stomach. Separate iron supplements and calcium supplements by at least 4 hours."));
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("levothyroxine", mfdsFound(
+                        "levothyroxine", List.of("levothyroxine"), "", "", "")),
+                new FakeOpenFdaPort().with("levothyroxine", label), new FakeRxNormPort(), true);
+
+        var meal = adapter.check(List.of("levothyroxine"), List.of("밥 200g"));
+        var supplements = adapter.check(List.of("levothyroxine"), List.of("밥 200g", "철분 보충제", "칼슘 보충제"));
+
+        assertThat(meal.status()).isEqualTo(InteractionStatus.FOOD_INTAKE_CONDITION);
+        assertThat(meal.notices()).anyMatch(notice -> notice.contains("공복에 복용"));
+        assertThat(supplements.status()).isEqualTo(InteractionStatus.TIMING_CONDITION);
+        assertThat(supplements.conflicts()).isEmpty();
+        assertThat(supplements.notices()).anyMatch(notice -> notice.contains("철분 보충제") && notice.contains("간격"))
+                .anyMatch(notice -> notice.contains("칼슘 보충제") && notice.contains("간격"));
+    }
+
+    @Test
+    void unverifiedAssociationBetweenTableCellsDoesNotBecomeNoMatch() {
+        OpenFdaDrugLabelAdapter labels = new OpenFdaDrugLabelAdapter(WebClient.builder(), new ObjectMapper(), false, "", 5000);
+        DrugLabelEvidenceResult label = labels.parseLabelResponse("""
+                {"results":[{
+                  "openfda":{"generic_name":["test"]},
+                  "drug_interactions_table":[
+                    "<table><tr><td>Grapefruit juice</td><td>Avoid concomitant use.</td></tr></table>"
+                  ]
+                }]}
+                """);
+        FakeOpenFdaPort fda = new FakeOpenFdaPort().with("확인정", label);
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(
+                new FakeMfdsPort().with("확인정", mfdsFound("확인정", List.of("성분"), "", "", "")),
+                fda, new FakeRxNormPort(), true);
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MedicationInteractionResult result = adapter.check(List.of("확인정"), List.of("자몽주스"));
+            assertThat(result.status()).isEqualTo(InteractionStatus.EVIDENCE_INSUFFICIENT);
+            assertThat(result.conflicts()).isEmpty();
+        }
+        assertThat(fda.calls).isEqualTo(2);
+    }
+
+    @Test
+    void sourceFailureAfterIdentificationDoesNotBecomeNoIngredientMatch() {
+        FakeMfdsPort mfds = new FakeMfdsPort()
+                .with("확인정", mfdsFound("확인정", List.of("성분"), "", "", ""));
+        FakeOpenFdaPort fda = new FakeOpenFdaPort()
+                .defaultResult(new DrugLabelEvidenceResult(MedicationDataStatus.API_FAILED, List.of(), List.of()));
+
+        OfficialMedicationFoodInteractionAdapter adapter = adapter(mfds, fda, new FakeRxNormPort(), true);
+        MedicationInteractionResult result = adapter.check(List.of("확인정"), List.of("자몽주스"));
+
+        assertThat(result.status()).isEqualTo(InteractionStatus.API_FAILED);
+        assertThat(result.notices()).anyMatch(notice -> notice.contains("공식 정보 조회 오류"))
+                .noneMatch(notice -> notice.contains("일치하는 음식 근거를 찾지 못했습니다"));
+
+        fda.defaultResult(fdaFound("recovered", "확인정", "test", List.of("test"),
+                new MedicationLabelSection(MedicationLabelSectionType.DRUG_INTERACTIONS, "Avoid grapefruit juice.")));
+        assertThat(adapter.check(List.of("확인정"), List.of("자몽주스")).status())
+                .isEqualTo(InteractionStatus.CONFIRMED_CONFLICT);
+        assertThat(adapter.check(List.of("확인정"), List.of("두부")).status())
+                .isEqualTo(InteractionStatus.NO_MATCHING_INTERACTION_FOUND);
+        assertThat(fda.calls).isEqualTo(2);
+    }
+
+    @Test
+    void multipleVerifiedLabelsRemainUnresolved() {
+        FakeMfdsPort mfds = new FakeMfdsPort()
+                .with("확인정", mfdsFound("확인정", List.of("성분"), "", "", ""));
+        FakeOpenFdaPort fda = new FakeOpenFdaPort()
+                .defaultResult(new DrugLabelEvidenceResult(MedicationDataStatus.INCOMPLETE, List.of(), List.of()));
+
+        MedicationInteractionResult result = adapter(mfds, fda, new FakeRxNormPort(), true)
+                .check(List.of("확인정"), List.of("자몽주스"));
+
+        assertThat(result.status()).isEqualTo(InteractionStatus.EVIDENCE_INSUFFICIENT);
+        assertThat(result.notices()).anyMatch(notice -> notice.contains("확인을 완료하지 못했습니다"))
+                .noneMatch(notice -> notice.contains("일치하는 음식 근거를 찾지 못했습니다"));
+    }
+
+    // 섭취 제한/주의, 복용 간격, 식사 조건을 서로 다른 상태로 구분해야 합니다.
     @Test
     void limitCautionTimingAndFoodIntakeConditionsAreSeparated() {
         OfficialMedicationFoodInteractionAdapter caution = adapter(
@@ -134,6 +317,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(withFood.check(List.of("식후정"), List.of("밥 1공기")).status()).isEqualTo(InteractionStatus.FOOD_INTAKE_CONDITION);
     }
 
+    // "음식과 관계없이 복용" 같은 부정/중립 문장은 충돌이 되면 안 됩니다.
     @Test
     void foodNegationAndNeutralInstructionsDoNotBecomeConflicts() {
         MedicationFoodEvidenceExtractor extractor = new MedicationFoodEvidenceExtractor(new DefaultFoodNutrientNormalizer());
@@ -163,6 +347,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(result.status()).isNotEqualTo(InteractionStatus.SAFE);
     }
 
+    // 음식 단어가 들어 있다는 이유만으로 근거로 분류하면 안 됩니다.
     @Test
     void syntheticFoodEvidenceClassificationsAreNotTriggeredByFoodWordsAlone() {
         MedicationFoodEvidenceExtractor extractor = new MedicationFoodEvidenceExtractor(new DefaultFoodNutrientNormalizer());
@@ -211,6 +396,7 @@ class MedicationFoodInteractionAdapterTest {
                 .isEmpty();
     }
 
+    // 조건부 식사 지시는 충돌이 아니라 식사 조건(FOOD_INTAKE_CONDITION)으로 남아야 합니다.
     @Test
     void conditionalFoodInstructionsRemainFoodIntakeConditions() {
         OfficialMedicationFoodInteractionAdapter withFood = adapter(
@@ -231,6 +417,7 @@ class MedicationFoodInteractionAdapterTest {
                 .isEqualTo(MedicationFoodEffectType.TAKE_ON_EMPTY_STOMACH);
     }
 
+    // 같은 라벨의 중복 근거는 한 번만 세야 합니다.
     @Test
     void duplicateFoodEvidenceFromSameLabelIsCountedOnce() {
         MedicationFoodEvidenceExtractor extractor = new MedicationFoodEvidenceExtractor(new DefaultFoodNutrientNormalizer());
@@ -244,6 +431,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(evidences).hasSize(1);
     }
 
+    // 공식 근거가 없다는 것은 안전하다는 뜻이 아니며, 식별하지 못한 약은 따로 보고해야 합니다.
     @Test
     void noOfficialMatchDoesNotMeanSafeAndUnidentifiedMedicationIsReported() {
         OfficialMedicationFoodInteractionAdapter noMatch = adapter(
@@ -265,6 +453,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(unidentifiedResult.status()).isEqualTo(InteractionStatus.MEDICATION_NOT_IDENTIFIED);
     }
 
+    // API 실패로 충돌을 지어내지 않고, 다른 공식 출처는 계속 사용할 수 있어야 합니다.
     @Test
     void apiFailureDoesNotInventConflictAndOtherOfficialSourceCanStillSucceed() {
         OfficialMedicationFoodInteractionAdapter fdaSuccess = adapter(
@@ -283,6 +472,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(mfdsSuccess.check(List.of("openfda실패정"), List.of("자몽 1개")).status()).isEqualTo(InteractionStatus.CONFIRMED_CONFLICT);
     }
 
+    // 한 약의 확인된 충돌이 다른 약의 식별 실패를 가리면 안 됩니다.
     @Test
     void confirmedConflictDoesNotHideAnotherMedicationIdentificationFailure() throws Exception {
         FakeMfdsPort mfds = new FakeMfdsPort()
@@ -306,6 +496,7 @@ class MedicationFoodInteractionAdapterTest {
                 && notice.contains("식별하지 못해") && notice.contains("확인하지 못"));
     }
 
+    // 식사 조건 결과가 API 실패를, "매칭 없음"이 여러 후보 상태를 가리면 안 됩니다.
     @Test
     void intakeConditionDoesNotHideApiFailureAndNoMatchDoesNotHideMultipleCandidates() throws Exception {
         FakeMfdsPort firstMfds = new FakeMfdsPort()
@@ -337,8 +528,9 @@ class MedicationFoodInteractionAdapterTest {
                 .containsExactly(InteractionStatus.NO_MATCHING_INTERACTION_FOUND, InteractionStatus.MULTIPLE_MEDICATION_MATCHES);
     }
 
+    // 공식 조회가 꺼져 있어도 알 수 없는 약 두 개는 각각 따로 기록되어야 합니다.
     @Test
-    void twoUnknownMedicationsRemainSeparateWhenOfficialLookupIsDisabled() throws Exception {
+    void twoMedicationsRemainSeparateWhenOfficialLookupIsDisabled() throws Exception {
         OfficialMedicationFoodInteractionAdapter adapter = adapter(
                 new FakeMfdsPort(),
                 new FakeOpenFdaPort(),
@@ -347,12 +539,14 @@ class MedicationFoodInteractionAdapterTest {
 
         MedicationInteractionResult result = adapter.check(List.of("테스트약A", "테스트약B"), List.of("두부 1모"));
 
-        assertThat(result.status()).isEqualTo(InteractionStatus.UNKNOWN);
-        assertMedicationSummary(result, 0, 2, 0, 0, 0, 0);
-        assertThat(perDrugStatuses(result)).containsExactly(InteractionStatus.UNKNOWN, InteractionStatus.UNKNOWN);
+        assertThat(result.status()).isEqualTo(InteractionStatus.API_DISABLED);
+        assertMedicationSummary(result, 0, 0, 0, 0, 0, 0);
+        assertThat(perDrugStatuses(result)).containsExactly(InteractionStatus.API_DISABLED, InteractionStatus.API_DISABLED);
+        assertThat(result.notices()).anyMatch(notice -> notice.contains("공식 근거를 조회하지 않았습니다"));
         assertThat(result.notices()).contains("상호작용이 없다는 의미는 아닙니다.");
     }
 
+    // 결과의 약별 상호작용 상태 목록을 꺼내는 도우미입니다.
     @SuppressWarnings("unchecked")
     private List<InteractionStatus> perDrugStatuses(MedicationInteractionResult result) throws Exception {
         Object perDrug = result.getClass().getDeclaredMethod("perDrugResults").invoke(result);
@@ -364,6 +558,7 @@ class MedicationFoodInteractionAdapterTest {
         return statuses;
     }
 
+    // 약별 결과 요약 건수를 한 번에 검사하는 도우미입니다.
     private void assertMedicationSummary(
             MedicationInteractionResult result,
             int identified,
@@ -381,6 +576,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(summary.getClass().getDeclaredMethod("withoutFoodEvidenceCount").invoke(summary)).isEqualTo(withoutFoodEvidence);
     }
 
+    // 공식 출처끼리 서로 모순되면 자동 차단하지 않고 안내해야 합니다.
     @Test
     void conflictingOfficialSourcesDoNotAutoBlock() {
         OfficialMedicationFoodInteractionAdapter adapter = adapter(
@@ -397,8 +593,9 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(result.notices()).anyMatch(notice -> notice.contains("서로 달라"));
     }
 
+    // 약물 정책이 알레르기 우선순위를 뒤집지 않고, 알레르기와 약물 충돌이 함께 기록되어야 합니다.
     @Test
-    void medicationPolicyDoesNotOverrideAllergyPriorityAndConfirmedConflictBeatsFridgeUse() {
+    void medicationPolicyDoesNotOverrideAllergyPriority() {
         RecipePersonalizationPolicyEngine engine = engine(adapter(
                 new FakeMfdsPort().with("자몽주의정", mfdsFound("자몽주의정", List.of("성분"), "자몽주스와 함께 복용하지 마십시오.", "", "")),
                 new FakeOpenFdaPort(),
@@ -422,7 +619,6 @@ class MedicationFoodInteractionAdapterTest {
                 List.of(),
                 List.of("자몽주의정"),
                 List.of(),
-                List.of(new FridgeIngredientContext("자몽", 1.0, "개", LocalDate.of(2026, 7, 21))),
                 List.of());
 
         RecipePersonalizationDecision decision = engine.evaluate(recipe, context);
@@ -430,9 +626,9 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(decision.decisionType()).isEqualTo(RecipeDecisionType.BLOCK);
         assertThat(decision.conflicts()).anyMatch(conflict -> conflict.type() == RecipeConflictType.ALLERGY);
         assertThat(decision.conflicts()).anyMatch(conflict -> conflict.type() == RecipeConflictType.MEDICATION_INTERACTION);
-        assertThat(decision.fridgeItemsUsed()).contains("자몽");
     }
 
+    // 약물 충돌로 제거한 재료는 조리 단계에서도 지워져야 합니다.
     @Test
     void medicationModificationRemovesMatchedIngredientFromSteps() {
         MedicationFoodInteractionPort port = adapter(
@@ -451,7 +647,7 @@ class MedicationFoodInteractionAdapterTest {
                 List.of("플레인 요거트"),
                 List.of("자몽"),
                 List.of());
-        UserRecipeContext context = new UserRecipeContext(1L, List.of(), List.of(), List.of(), List.of("자몽주의정"), List.of(), List.of(), List.of());
+        UserRecipeContext context = new UserRecipeContext(1L, List.of(), List.of(), List.of(), List.of("자몽주의정"), List.of(), List.of());
 
         RecipePersonalizationDecision decision = engine(port).evaluate(recipe, context);
         RecipeCandidate personalized = new RecipeModificationService().apply(recipe, decision);
@@ -461,6 +657,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(personalized.steps()).noneMatch(step -> step.contains("자몽"));
     }
 
+    // 답변에 복용약 섹션은 있되 "복용 중단/용량 변경" 같은 지시는 없어야 합니다.
     @Test
     void responseContainsMedicationSectionButNoStopDoseInstruction() {
         MedicationFoodInteractionPort port = adapter(
@@ -479,7 +676,7 @@ class MedicationFoodInteractionAdapterTest {
                 List.of("자몽"),
                 List.of("탄산수"),
                 List.of());
-        UserRecipeContext context = new UserRecipeContext(1L, List.of(), List.of(), List.of(), List.of("자몽주의정"), List.of(), List.of(), List.of());
+        UserRecipeContext context = new UserRecipeContext(1L, List.of(), List.of(), List.of(), List.of("자몽주의정"), List.of(), List.of());
         RecipePersonalizationDecision decision = engine(port).evaluate(recipe, context);
         PersonalizedRecipeResult result = new PersonalizedRecipeResult(recipe, new RecipeModificationService().apply(recipe, decision), decision, List.of());
 
@@ -489,6 +686,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(reply).doesNotContain("복용을 중단").doesNotContain("용량을 변경");
     }
 
+    // 공용 약물 캐시에 사용자 건강 정보나 복용 약 목록을 저장하지 않아야 합니다.
     @Test
     void commonMedicationCacheDoesNotStoreUserHealthContextOrMedicationList() throws Exception {
         InMemoryMedicationEvidenceCache cache = new InMemoryMedicationEvidenceCache();
@@ -503,7 +701,8 @@ class MedicationFoodInteractionAdapterTest {
                 new MedicationEvidenceSource(MedicationEvidenceSourceType.MFDS_EASY_DRUG, "ITEM1", "자몽주의정", "", null, LocalDateTime.now()),
                 0.95);
 
-        cache.put(cache.key(medication), medication, List.of(evidence));
+        cache.put(cache.key(medication), medication, new MedicationEvidenceLookup(
+                List.of(evidence), MedicationDataStatus.FOUND, MedicationDataStatus.NOT_FOUND, List.of()));
 
         String json = new ObjectMapper().findAndRegisterModules().writeValueAsString(cache.snapshot());
         assertThat(json).contains("자몽주의정").contains("ITEM1");
@@ -511,8 +710,9 @@ class MedicationFoodInteractionAdapterTest {
                 .doesNotContain("contextSnapshot").doesNotContain("personalizedRecipe");
     }
 
+    // 기능이 꺼져 있으면 조회하지 않으며, 플래그 기본값은 비활성 상태를 유지합니다.
     @Test
-    void disabledFeatureKeepsExistingUnknownFallbackAndFeatureFlagsRemainDefaultOff() throws Exception {
+    void disabledFeatureDoesNotLookUpEvidenceAndFlagsRemainDefaultOff() throws Exception {
         OfficialMedicationFoodInteractionAdapter adapter = adapter(
                 new FakeMfdsPort().with("자몽주의정", mfdsFound("자몽주의정", List.of("성분"), "자몽주스와 함께 복용하지 마십시오.", "", "")),
                 new FakeOpenFdaPort(),
@@ -522,7 +722,7 @@ class MedicationFoodInteractionAdapterTest {
         MedicationInteractionResult result = adapter.check(List.of("자몽주의정"), List.of("자몽 1개"));
         String properties = java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/application.properties"));
 
-        assertThat(result.status()).isEqualTo(InteractionStatus.UNKNOWN);
+        assertThat(result.status()).isEqualTo(InteractionStatus.API_DISABLED);
         assertThat(properties).contains("recipe.agent.medication-interaction-enabled=${RECIPE_AGENT_MEDICATION_INTERACTION_ENABLED:false}");
         assertThat(properties).contains("recipe.agent.mfds-drug-product-permit-enabled=${RECIPE_AGENT_MFDS_DRUG_PRODUCT_PERMIT_ENABLED:false}");
         assertThat(properties).contains("recipe.agent.medication-live-eval-enabled=${RECIPE_AGENT_MEDICATION_LIVE_EVAL_ENABLED:false}");
@@ -533,6 +733,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(properties).contains("ollama.timeout-seconds=${OLLAMA_TIMEOUT_SECONDS:180}");
     }
 
+    // 채팅 응답 DTO 형태가 바뀌지 않아야 합니다.
     @Test
     void chatApiShapeRemainsStable() {
         com.salus.healthytable.dto.ChatDto.Response response = new com.salus.healthytable.dto.ChatDto.Response(10L, "reply", true, false);
@@ -543,6 +744,7 @@ class MedicationFoodInteractionAdapterTest {
         assertThat(response.isMealSaved()).isFalse();
     }
 
+    // 아래 private 메서드/클래스들은 가짜 포트와 테스트 데이터를 만드는 도우미입니다.
     private OfficialMedicationFoodInteractionAdapter adapter(
             MfdsMedicationInformationPort mfds,
             OpenFdaDrugLabelPort fda,
@@ -557,7 +759,8 @@ class MedicationFoodInteractionAdapterTest {
                 new MedicationFoodEvidenceExtractor(foodNormalizer),
                 new MedicationRecipeEvidenceMatcher(foodNormalizer),
                 new InMemoryMedicationEvidenceCache(),
-                new UnknownMedicationFoodInteractionAdapter());
+                new UnknownMedicationFoodInteractionAdapter(),
+                org.mockito.Mockito.mock(MedicationFoodEvidenceArchive.class));
         ReflectionTestUtils.setField(adapter, "enabled", enabled);
         return adapter;
     }
@@ -568,8 +771,7 @@ class MedicationFoodInteractionAdapterTest {
                 new MedicationInteractionPolicy(port),
                 new ChronicConditionPolicy(),
                 new DietaryRestrictionPolicy(),
-                new ExplicitExclusionPolicy(),
-                new FridgeAdaptationPolicy(clock)));
+                new ExplicitExclusionPolicy()));
     }
 
     private NormalizedMedication normalized(String name) {

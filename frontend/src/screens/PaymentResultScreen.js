@@ -1,214 +1,108 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Platform, TouchableOpacity } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
 import config from '../config';
 import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
+import { Button } from '../components/common';
+import { isAuthError } from '../utils/apiError';
 import { colors } from '../theme/colors';
 
-/**
- * 카카오페이 결제 완료 후 m_redirect_url로 리다이렉트되는 결제 결과 화면
- * URL 쿼리 파라미터: imp_uid, merchant_uid, imp_success
- */
-export default function PaymentResultScreen({ onNavigate }) {
-    const [status, setStatus] = useState('loading'); // loading | success | fail
-    const [message, setMessage] = useState('');
-    const { token, refreshUser, loading: authLoading } = useAuth();
+export default function PaymentResultScreen({ paymentId, onNavigate }) {
+    const { token, refreshUser, loading: authLoading, requestGeneration } = useAuth();
+    const [result, setResult] = useState({ state: 'checking' });
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
-        if (Platform.OS !== 'web') return;
         if (authLoading) return;
-
+        if (!paymentId) {
+            setResult({ state: 'missing' });
+            return;
+        }
         if (!token) {
-            setStatus('fail');
-            setMessage('로그인 상태를 확인할 수 없습니다. 다시 로그인한 뒤 결제를 확인해 주세요.');
+            setResult({ state: 'signed-out' });
             return;
         }
 
-        const params = new URLSearchParams(window.location.search);
-        const impUid = params.get('imp_uid');
-        const merchantUid = params.get('merchant_uid');
-        const impSuccess = params.get('imp_success');
-
-        if (!impUid || !merchantUid || impSuccess === 'false') {
-            setStatus('fail');
-            setMessage('결제가 취소되었거나 실패했습니다.');
-            return;
-        }
-
-        verifyPayment(impUid, merchantUid);
-    }, [authLoading, token]);
-
-    const verifyPayment = async (impUid, merchantUid) => {
-        try {
-            const response = await axios.post(`${config.API_BASE_URL}/payments/verify`, {
-                impUid,
-                merchantUid,
-            }, {
-                headers: token ? { Authorization: `Bearer ${token}` } : {},
-            });
-
-            if (response.data.success) {
-                await refreshUser();
-                setStatus('success');
-                setMessage('플러스 회원이 되신 것을 환영합니다.');
+        // 리디렉션의 code/message와 무관하게 실제 주문 상태를 서버가 확인합니다.
+        // 재시도에서는 결제창을 열거나 주문을 새로 만들지 않습니다.
+        const controller = new AbortController();
+        setResult({ state: 'checking' });
+        axios.post(`${config.API_BASE_URL}/payments/verify`, { paymentId }, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+            _salusAuthGeneration: requestGeneration,
+        }).then(({ data }) => {
+            if (controller.signal.aborted) return;
+            if (data?.success && data.plus?.plusActive) {
+                setResult({ state: 'success', expiresAt: data.plus.plusExpiresAt });
+                refreshUser();
             } else {
-                setStatus('fail');
-                setMessage(response.data.message || '결제 검증에 실패했습니다.');
+                setResult({ state: 'unconfirmed' });
             }
-        } catch (e) {
-            if (isAuthError(e)) {
-                setStatus('fail');
-                setMessage('로그인이 만료되었습니다. 다시 로그인한 뒤 결제를 확인해 주세요.');
-                return;
-            }
-            setStatus('fail');
-            setMessage(getErrorMessage(e, '서버 통신에 실패했습니다.'));
-        }
+        }).catch(error => {
+            if (controller.signal.aborted) return;
+            if (isAuthError(error)) setResult({ state: 'signed-out' });
+            else if (error.response?.status === 404) setResult({ state: 'not-found' });
+            else setResult({ state: 'unconfirmed' });
+        });
+        return () => controller.abort();
+    }, [authLoading, token, paymentId, attempt, requestGeneration]);
+
+    const copy = {
+        checking: ['결제 확인 중', '서버에서 이 주문의 결제 내역을 확인하고 있어요.'],
+        missing: ['결제 번호가 없어요', 'PLUS 이용권 화면에서 이용 상태를 확인할 수 있어요.'],
+        'signed-out': ['로그인이 필요해요', '결제한 계정으로 로그인한 뒤 PLUS 이용 상태를 확인해 주세요.'],
+        'not-found': ['이 계정에서 주문을 찾지 못했어요', '결제한 계정과 주문 번호를 확인해 주세요.'],
+        unconfirmed: ['결제 결과를 아직 확인하지 못했어요', '잠시 후 다시 확인해 주세요. 결제창은 다시 열리지 않아요.'],
+        success: ['PLUS 이용권이 적용됐어요', '새로운 요리 웹 검색을 횟수 제한 없이 이용할 수 있어요.'],
     };
+    const [title, description] = copy[result.state];
 
     return (
-        <View style={styles.container}>
+        <ScrollView contentContainerStyle={styles.container}>
             <View style={styles.card}>
-                {status === 'loading' && (
-                    <>
-                        <ActivityIndicator size="large" color={colors.primary} style={{ marginBottom: 24 }} />
-                        <Text style={styles.title}>결제 확인 중...</Text>
-                        <Text style={styles.subtitle}>잠시만 기다려 주세요</Text>
-                    </>
+                {result.state === 'checking' && <ActivityIndicator size="large" color={colors.primary} />}
+                {result.state === 'success' && <Ionicons name="checkmark-circle-outline" size={44} color={colors.success} />}
+                <View accessibilityLiveRegion="polite" style={styles.status}>
+                    <Text accessibilityRole="header" aria-level={1} style={styles.title}>{title}</Text>
+                    <Text style={styles.subtitle}>{description}</Text>
+                    {result.expiresAt && <Text style={styles.subtitle}>이용 종료일 {result.expiresAt.slice(0, 10)}</Text>}
+                </View>
+                {result.state === 'unconfirmed' && <Button label="결제 다시 확인" onPress={() => {
+                    setResult({ state: 'checking' });
+                    setAttempt(count => count + 1);
+                }} />}
+                {result.state === 'signed-out' && <Button label="로그인" onPress={() => onNavigate?.('login', { returnTo: 'payment-result', paymentId })} />}
+                {result.state === 'missing' && (
+                    <Button label="PLUS 이용 상태 보기" onPress={() => onNavigate?.('upgrade')} />
                 )}
-
-                {status === 'success' && (
-                    <>
-                        <View style={styles.iconCircleSuccess}>
-                            <Ionicons name="checkmark" size={48} color="white" />
-                        </View>
-                        <Text style={styles.title}>결제 완료!</Text>
-                        <Text style={styles.subtitle}>{message}</Text>
-
-                        <View style={styles.benefitBox}>
-                            <BenefitRow icon="flash" text="우선 순위 빠른 응답" />
-                            <BenefitRow icon="restaurant" text="무제한 맞춤 레시피" />
-                            <BenefitRow icon="images" text="레시피 이미지 생성" />
-                        </View>
-
-                        <TouchableOpacity
-                            style={styles.button}
-                            onPress={() => onNavigate && onNavigate('chat')}
-                        >
-                            <Text style={styles.buttonText}>AI 셰프 시작하기 →</Text>
-                        </TouchableOpacity>
-                    </>
-                )}
-
-                {status === 'fail' && (
-                    <>
-                        <View style={styles.iconCircleFail}>
-                            <Ionicons name="close" size={48} color="white" />
-                        </View>
-                        <Text style={styles.title}>결제 실패</Text>
-                        <Text style={styles.subtitle}>{message}</Text>
-
-                        <TouchableOpacity
-                            style={[styles.button, { backgroundColor: colors.textSecondary }]}
-                            onPress={() => onNavigate && onNavigate('chat')}
-                        >
-                            <Text style={styles.buttonText}>홈으로 돌아가기</Text>
-                        </TouchableOpacity>
-                    </>
-                )}
+                {result.state !== 'checking' && <Button label="채팅으로 돌아가기" variant="ghost" onPress={() => onNavigate?.('chat')} />}
             </View>
-        </View>
+        </ScrollView>
     );
 }
 
-const BenefitRow = ({ icon, text }) => (
-    <View style={styles.benefitRow}>
-        <Ionicons name={icon} size={18} color={colors.primary} style={{ marginRight: 10 }} />
-        <Text style={styles.benefitText}>{text}</Text>
-    </View>
-);
-
 const styles = StyleSheet.create({
     container: {
-        flex: 1,
+        flexGrow: 1,
         backgroundColor: colors.background,
         justifyContent: 'center',
         alignItems: 'center',
-        padding: 24,
+        padding: 20,
     },
     card: {
         backgroundColor: colors.surface,
-        borderRadius: 20,
-        padding: 40,
-        alignItems: 'center',
-        maxWidth: 420,
+        borderRadius: 12,
+        padding: 24,
+        alignItems: 'stretch',
+        maxWidth: 440,
         width: '100%',
         borderWidth: 1,
         borderColor: colors.border,
-        boxShadow: '0px 8px 32px rgba(23,35,29,0.08)',
+        gap: 14,
     },
-    iconCircleSuccess: {
-        width: 88,
-        height: 88,
-        borderRadius: 44,
-        backgroundColor: colors.success,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginBottom: 24,
-    },
-    iconCircleFail: {
-        width: 88,
-        height: 88,
-        borderRadius: 44,
-        backgroundColor: colors.error,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginBottom: 24,
-    },
-    title: {
-        fontSize: 26,
-        fontWeight: 'bold',
-        color: colors.text,
-        marginBottom: 8,
-        textAlign: 'center',
-    },
-    subtitle: {
-        fontSize: 15,
-        color: colors.textSecondary,
-        textAlign: 'center',
-        marginBottom: 28,
-        lineHeight: 22,
-    },
-    benefitBox: {
-        width: '100%',
-        backgroundColor: colors.primaryLight,
-        borderRadius: 14,
-        padding: 18,
-        marginBottom: 28,
-    },
-    benefitRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingVertical: 7,
-    },
-    benefitText: {
-        fontSize: 14,
-        color: colors.text,
-        fontWeight: '500',
-    },
-    button: {
-        backgroundColor: colors.primary,
-        paddingHorizontal: 32,
-        paddingVertical: 14,
-        borderRadius: 14,
-        width: '100%',
-        alignItems: 'center',
-    },
-    buttonText: {
-        color: 'white',
-        fontWeight: 'bold',
-        fontSize: 16,
-    },
+    status: { gap: 8 },
+    title: { fontSize: 24, fontWeight: '700', color: colors.text, textAlign: 'center' },
+    subtitle: { fontSize: 15, color: colors.textSecondary, textAlign: 'center', lineHeight: 22 },
 });
