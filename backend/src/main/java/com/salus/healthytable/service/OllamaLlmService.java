@@ -88,12 +88,13 @@ public class OllamaLlmService implements LlmService {
                 Map.of(
                         "temperature", 0.1,
                         "top_p", 0.65,
-                        "num_predict", 700),
+                        "num_predict", task == Task.VOICE_COOKING ? 80 : 700),
                 switch (task) {
                     case RECIPE_CONTINUITY -> RecipeContinuityService.DECISION_SCHEMA;
                     case RECIPE_MEMORY_INTENT -> RecipeContinuityService.MEMORY_INTENT_SCHEMA;
                     case RECIPE_COOKING_REPORT -> RecipeContinuityService.COOKING_REPORT_SCHEMA;
                     case RECIPE_QUANTITY_OPERATION -> RecipeContinuityService.QUANTITY_OPERATION_SCHEMA;
+                    case VOICE_COOKING -> VoiceCookingService.SCHEMA;
                     default -> null;
                 });
 
@@ -150,7 +151,7 @@ public class OllamaLlmService implements LlmService {
             return "";
         }
         if (task == Task.RECIPE_CONTINUITY || task == Task.RECIPE_MEMORY_INTENT || task == Task.RECIPE_COOKING_REPORT
-                || task == Task.RECIPE_QUANTITY_OPERATION) {
+                || task == Task.RECIPE_QUANTITY_OPERATION || task == Task.VOICE_COOKING) {
             return reply.trim(); // JSON 문자열 안의 발화 근거는 사용자가 보낸 원문과 대조합니다.
         }
         return reply
@@ -172,6 +173,7 @@ public class OllamaLlmService implements LlmService {
             case RECIPE_MEMORY_INTENT -> RecipeContinuityService.MEMORY_INTENT_INSTRUCTION;
             case RECIPE_COOKING_REPORT -> RecipeContinuityService.COOKING_REPORT_INSTRUCTION;
             case RECIPE_QUANTITY_OPERATION -> RecipeContinuityService.QUANTITY_OPERATION_INSTRUCTION;
+            case VOICE_COOKING -> VoiceCookingService.INSTRUCTION;
         };
     }
 

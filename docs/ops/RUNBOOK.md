@@ -77,6 +77,7 @@
 - 배포 전 확인: 백엔드 전체 테스트, CI의 "백엔드 MySQL 통합 테스트"(빈 MySQL에 V1부터 적용), 웹·어드민 빌드.
 - 레시피 이어쓰기는 기본 꺼짐입니다. 승인된 베타에서 검증할 때 `.env.beta`의 `SALUS_RECIPE_CONTINUITY_ENABLED=true`를 백엔드에 반영한 뒤, 조리 피드백 확인과 새 대화에서의 인분 조정을 확인합니다.
 - 공유 피드는 기본 꺼짐입니다. 승인된 베타에서 `FEED_ENABLED=true`를 백엔드에 반영한 뒤, 로그인 상태에서 공유·신고·차단과 관리자 검토를 확인합니다.
+- PLUS 실시간 음성 요리는 기본 꺼짐입니다. 격리 검증에서는 다국어 모델을 사용하는 로컬 `whisper-server`의 `/inference` 주소를 `SALUS_VOICE_COOKING_WHISPER_URL`로 지정하고 `SALUS_VOICE_COOKING_ENABLED=true`를 사용합니다. 모델 서버는 Salus 백엔드만 연결할 수 있는 내부 주소에서 실행합니다. HTTPS 또는 루프백 주소로 연 지원 브라우저에서 마이크, 한국어 읽기, 끼어들기, 진행 단계와 타이머를 확인합니다.
 
 ## 5. 자주 나는 장애
 | 증상 | 먼저 볼 것 | 조치 |

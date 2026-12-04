@@ -1,21 +1,66 @@
 package com.salus.healthytable.service;
 
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.stereotype.Service;
-import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
-/**
- * 음성 파일을 텍스트로 변환하는 서비스입니다. 아직 실제 음성 인식 API가 연결되지 않은 임시(Mock) 구현입니다.
- */
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.time.Duration;
+
 @Service
+@RequiredArgsConstructor
 public class VoiceService {
+    public static final int MAX_WAV_BYTES = 44 + 16000 * 2 * 10;
 
-    // TODO: OpenAI Whisper API 연동 필요
-    // https://api.openai.com/v1/audio/transcriptions
+    private final WebClient webClient;
 
-    public Mono<String> transcribe(MultipartFile audioFile) {
-        // 현재는 임시(Mock) 구현입니다.
-        // 실제 구현에서는 파일을 Whisper API로 보내고 변환된 텍스트를 반환해야 합니다.
-        return Mono.just("음성 인식이 아직 연결되지 않았습니다. (Mock)");
+    @Value("${salus.voice-cooking.whisper-url:http://127.0.0.1:8178/inference}")
+    private String whisperUrl;
+
+    public Mono<String> transcribe(byte[] audio) {
+        validateWave(audio);
+        var form = new MultipartBodyBuilder();
+        form.part("file", new ByteArrayResource(audio)).filename("utterance.wav")
+                .contentType(MediaType.parseMediaType("audio/wav"));
+        form.part("language", "ko");
+        form.part("response_format", "json");
+        return webClient.post().uri(whisperUrl)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .bodyValue(form.build())
+                .retrieve().bodyToMono(Transcription.class)
+                .timeout(Duration.ofSeconds(12))
+                .map(result -> result.text() == null ? "" : result.text().strip())
+                .onErrorMap(error -> new ResponseStatusException(
+                        HttpStatus.SERVICE_UNAVAILABLE, "음성 인식에 연결하지 못했어요. 잠시 후 다시 말씀해 주세요."));
     }
+
+    // Accept the fixed mono PCM format produced by the Salus recorder, without external format conversion.
+    static void validateWave(byte[] audio) {
+        if (audio.length <= 44 || audio.length > MAX_WAV_BYTES || (audio.length & 1) != 0) {
+            throw invalidAudio();
+        }
+        var header = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN);
+        if (header.getInt(0) != 0x46464952 || header.getInt(4) != audio.length - 8
+                || header.getInt(8) != 0x45564157 || header.getInt(12) != 0x20746d66
+                || header.getInt(16) != 16 || header.getShort(20) != 1 || header.getShort(22) != 1
+                || header.getInt(24) != 16000 || header.getInt(28) != 32000
+                || header.getShort(32) != 2 || header.getShort(34) != 16
+                || header.getInt(36) != 0x61746164 || header.getInt(40) != audio.length - 44) {
+            throw invalidAudio();
+        }
+    }
+
+    private static ResponseStatusException invalidAudio() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "음성 형식을 확인하지 못했어요.");
+    }
+
+    private record Transcription(String text) {}
 }

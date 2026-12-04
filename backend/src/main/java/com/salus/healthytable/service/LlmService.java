@@ -28,7 +28,8 @@ public interface LlmService {
         RECIPE_CONTINUITY,
         RECIPE_MEMORY_INTENT,
         RECIPE_COOKING_REPORT,
-        RECIPE_QUANTITY_OPERATION
+        RECIPE_QUANTITY_OPERATION,
+        VOICE_COOKING
     }
 
     /**

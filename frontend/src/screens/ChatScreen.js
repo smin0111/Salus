@@ -12,6 +12,8 @@ import { getGuestSearchId } from '../utils/guestSearchId';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
+import VoiceCookingDialog from '../components/VoiceCookingDialog';
+import { supportsCookingVoice } from '../utils/cookingVoiceCapture';
 import ChatHistorySidebar from '../components/ChatHistorySidebar';
 
 /*
@@ -383,7 +385,7 @@ const recipeToPlainText = (recipe) => {
     return lines.join('\n');
 };
 
-const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, handleStreamingComplete, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId }) => {
+const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, handleStreamingComplete, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking }) => {
     const scaleAnim = useRef(new Animated.Value(0.95)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
     const isHovered = useRef(new Animated.Value(1)).current;
@@ -486,6 +488,14 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                                 color={speakingMessageId === item.id ? colors.primary : colors.textTertiary}
                             />
                         </TouchableOpacity>
+
+                        {openVoiceCooking && recipe?.cardId && recipe.steps?.length > 0 && (
+                            <TouchableOpacity style={styles.addToPlanButton} accessibilityRole="button" accessibilityLabel="실시간 음성 요리"
+                                onPress={() => openVoiceCooking(recipe.cardId)}>
+                                <Ionicons name="mic-outline" size={16} color={colors.primary} />
+                                <Text style={styles.addToPlanText}>실시간 음성 요리</Text>
+                            </TouchableOpacity>
+                        )}
 
                         {/* 식단 추가는 사용자 데이터 저장이 필요하므로 로그인 상태에서만 보여줍니다.
                             레시피를 막은 답변·일반 대화처럼 레시피가 없는 답변에는 기록할 메뉴가 없어 보이지 않습니다(2026-11-12 베타). */}
@@ -605,6 +615,22 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const wide = width >= 768;
     const compactChat = width - (wide && desktopHistoryOpen ? 260 : 0) < 600;
     const { isLoggedIn, user, token, loading: authLoading, requestGeneration } = useAuth();
+    const [voiceCookingAvailable, setVoiceCookingAvailable] = useState(false);
+    const [voiceCookingCard, setVoiceCookingCard] = useState(null);
+    useEffect(() => {
+        setVoiceCookingCard(null);
+    }, [active, requestGeneration]);
+    useEffect(() => {
+        setVoiceCookingAvailable(false);
+        if (!active || !token || user?.grade !== 'PLUS' || Platform.OS !== 'web' || !supportsCookingVoice()) return;
+        const controller = new AbortController();
+        axios.get(`${config.API_BASE_URL}/voice-cooking/status`, {
+            signal: controller.signal, _salusAuthGeneration: requestGeneration, timeout: 10000,
+        }).then(({ data }) => {
+            if (!controller.signal.aborted) setVoiceCookingAvailable(data.available === true);
+        }).catch(() => {});
+        return () => controller.abort();
+    }, [active, token, user?.grade, requestGeneration]);
     const latestRequestGeneration = useRef(requestGeneration);
     latestRequestGeneration.current = requestGeneration;
     const [inputText, setInputText] = useState('');
@@ -1408,6 +1434,10 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 setCopiedMessageId={setCopiedMessageId}
                 saveToMyRecipes={saveToMyRecipes}
                 savingRecipeId={savingRecipeId}
+                openVoiceCooking={voiceCookingAvailable ? cardId => {
+                    void Speech.stop();
+                    setVoiceCookingCard(cardId);
+                } : null}
             />
             {isLoggedIn && item.cookingFeedbackProposalId && !item.isTyping ? (
                 <View style={styles.cookingFeedbackChoices}>
@@ -1565,6 +1595,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             </View>
                 </View>
             </View>
+            {active && voiceCookingCard && <VoiceCookingDialog key={voiceCookingCard} cardId={voiceCookingCard}
+                onClose={() => setVoiceCookingCard(null)} />}
             <Modal visible={active && !wide && !!isSidebarOpen} transparent animationType="fade" onRequestClose={onCloseSidebar}>
                 <View style={styles.historyOverlay}>
                     <Pressable style={StyleSheet.absoluteFill} onPress={onCloseSidebar} accessibilityRole="button" accessibilityLabel="채팅 기록 닫기" />
