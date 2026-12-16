@@ -325,10 +325,15 @@ public class FeedService {
      */
     FeedPost readablePost(Long viewerId, Long postId) {
         FeedPost post = unhiddenPost(viewerId, postId);
-        if (!post.getUserId().equals(viewerId) && userBlockRepository.existsByBlockerIdAndBlockedId(viewerId, post.getUserId())) {
+        if (hasBlockedAuthor(viewerId, post.getUserId())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, NOT_FOUND_MESSAGE);
         }
         return post;
+    }
+
+    boolean hasBlockedAuthor(Long viewerId, Long authorId) {
+        return authorId != null && !authorId.equals(viewerId)
+                && userBlockRepository.existsByBlockerIdAndBlockedId(viewerId, authorId);
     }
 
     /**

@@ -98,12 +98,12 @@ public class FeedReportService {
         return new Target(post.getUserId(), feedService.publicSnapshot(post));
     }
 
-    // 공유본 → 댓글 순서로 확인하고, 공개 댓글(지우지 않았고 숨기지 않음)만 신고할 수 있습니다.
+    // 공유본 → 댓글 순서로 확인하고, 신고자에게 표시되는 공개 댓글만 신고할 수 있습니다.
     private Target commentTarget(Long userId, Long commentId) {
         FeedComment comment = commentRepository.findById(commentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, NOT_FOUND_MESSAGE));
         feedService.readablePost(userId, comment.getPostId());
-        if (!comment.isPublic()) {
+        if (!comment.isPublic() || feedService.hasBlockedAuthor(userId, comment.getUserId())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, NOT_FOUND_MESSAGE);
         }
         if (userId.equals(comment.getUserId())) {

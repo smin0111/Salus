@@ -56,7 +56,7 @@ import static org.mockito.Mockito.when;
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({FeedService.class, FeedCommentService.class, FeedTxHelper.class, FeedWriteQuota.class, FeedReportService.class, ModerationService.class,
+@Import({FeedService.class, FeedCommentService.class, FeedTxHelper.class, FeedWriteQuota.class, FeedReportService.class, FeedBlockService.class, ModerationService.class,
         ModerationRetentionJob.class, UserRecipeService.class, UserRecipeTxHelper.class, NicknameService.class,
         AllergenDictionary.class, AllergenMatcher.class, TimeConfig.class, JacksonAutoConfiguration.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -89,6 +89,9 @@ class FeedModerationMySqlIT {
 
     @Autowired
     private FeedReportService reportService;
+
+    @Autowired
+    private FeedBlockService blockService;
 
     @Autowired
     private ModerationService moderationService;
@@ -143,6 +146,33 @@ class FeedModerationMySqlIT {
 
     private Long reportPost(Long reporter, Long post) {
         return reportService.report(reporter, new FeedDto.ReportRequest(FeedReportService.FEED_POST, post, "SPAM", null)).reportId();
+    }
+
+    @Test
+    void blockingClosesDirectAccessAndNewReportsButPreservesAReportAlreadyMade() {
+        Long ownPost = sharedPost(author, "차단 대상의 공유");
+        Long mixedPost = sharedPost(other, "다른 작성자의 공개 공유");
+        Long reported = commentService.create(author, mixedPost, new FeedDto.CommentRequest("이전에 신고한 댓글", null, null)).comment().id();
+        Long unreported = commentService.create(author, mixedPost, new FeedDto.CommentRequest("숨겨질 댓글", null, null)).comment().id();
+        var previous = new FeedDto.ReportRequest(FeedReportService.FEED_COMMENT, reported, "SPAM", null);
+        var newReport = new FeedDto.ReportRequest(FeedReportService.FEED_COMMENT, unreported, "SPAM", null);
+        var existing = reportService.report(reader, previous);
+
+        var block = blockService.block(reader, new FeedDto.BlockRequest(FeedReportService.FEED_POST, ownPost));
+
+        assertThat(feedService.list(reader, null, 20).items()).extracting(FeedDto.Summary::id).containsExactly(mixedPost);
+        assertThatThrownBy(() -> feedService.get(reader, ownPost))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        assertThatThrownBy(() -> reportService.report(reader, newReport))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        assertThat(reportService.report(reader, previous)).isEqualTo(new FeedDto.ReportResult(existing.reportId(), false));
+        assertThat(count("SELECT COUNT(*) FROM feed_reports WHERE target_id = ? AND target_type = 'FEED_COMMENT'", unreported)).isZero();
+
+        blockService.unblock(reader, block.blockId());
+        assertThat(feedService.get(reader, ownPost).id()).isEqualTo(ownPost);
+        assertThat(reportService.report(reader, newReport).created()).isTrue();
     }
 
     private ModerationDto.ActionResult act(Long post, String action, Long cutoff) {
