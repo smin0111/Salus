@@ -22,6 +22,27 @@ case "$#:${1:-}" in
 esac
 command -v python3 >/dev/null || fail "Docker 응답 시간 제한에 python3가 필요합니다."
 
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    if ! df -Pk "$ROOT" | awk 'NR == 2 {
+        if ($4 < 1048576) printf "[디스크] 여유 %.0f MiB, 사용률 %s\n", $4 / 1024, $5;
+        else printf "[디스크] 여유 %.1f GiB, 사용률 %s\n", $4 / 1048576, $5;
+    }'; then
+        echo "[주의] 호스트 디스크 여유를 확인하지 못했습니다." >&2
+    fi
+    if backup_status="$(python3 scripts/beta/check-mysql-backup.py 2>&1)"; then
+        printf '%s\n' "$backup_status"
+    else
+        printf '[백업 주의] %s\n' "${backup_status#\[중단\] }" >&2
+    fi
+    if command -v launchctl >/dev/null; then
+        if launchctl print "gui/$(id -u)/com.salus.mysql-backup" >/dev/null 2>&1; then
+            echo "[백업] 정기 작업이 등록되어 있습니다."
+        else
+            echo "[백업 주의] 현재 로그인 세션에 정기 백업 작업이 등록되어 있지 않습니다." >&2
+        fi
+    fi
+fi
+
 [ -f "$ENV_FILE" ] || fail "$ENV_FILE 이 없습니다. scripts/beta/beta.env.example 을 복사해 값을 채우세요."
 for key in MYSQL_PASSWORD MYSQL_ROOT_PASSWORD JWT_SECRET APP_CORS_ALLOWED_ORIGINS; do
     grep -Eq "^${key}=.+" "$ENV_FILE" || fail "$ENV_FILE 의 ${key} 값이 비어 있습니다."
@@ -30,8 +51,9 @@ grep -q "salus.example.ts.net" "$ENV_FILE" && echo "[주의] APP_CORS_ALLOWED_OR
 [ -f searxng/settings.yml ] || fail "searxng/settings.yml 이 없습니다."
 [ -f frontend/src/secrets.js ] || fail "frontend/src/secrets.js 가 없습니다(웹 빌드에 필요)."
 
-WEB_PORT="${WEB_PORT:-$(sed -n 's/^WEB_PORT=//p' "$ENV_FILE")}"
-WEB_PORT="${WEB_PORT:-8090}"
+published_ports="$(compose_published_ports 15 "$PROJECT" "$ENV_FILE")" \
+    || fail "Compose에서 서비스 포트를 확인할 수 없습니다. .env.beta 값과 Docker Compose 상태를 점검하세요."
+read -r BACKEND_PUBLISHED_PORT ADMIN_PUBLISHED_PORT WEB_PORT <<< "$published_ports"
 
 TS="$(command -v tailscale || true)"
 [ -z "$TS" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
@@ -67,8 +89,8 @@ if [ -n "$TS" ]; then
     check_web_funnel >/dev/null
 fi
 
-# 개발 서버(백엔드 8080, Expo 8081)가 켜져 있으면 포트가 겹칩니다.
-for port in 8080 8081 "$WEB_PORT"; do
+# Compose가 실제로 열 호스트 포트만 개발 서버와 겹치는지 확인합니다.
+for port in "$BACKEND_PUBLISHED_PORT" "$ADMIN_PUBLISHED_PORT" "$WEB_PORT"; do
     if lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $1}' | grep -vq "com.docke"; then
         fail "${port} 포트를 다른 프로그램이 쓰고 있습니다(개발 서버를 먼저 끄세요): $(lsof -nP -iTCP:"$port" -sTCP:LISTEN | awk 'NR==2 {print $1}')"
     fi
@@ -80,8 +102,6 @@ else
     [ "$?" -ne 124 ] || fail "Docker Desktop 이 12초 안에 응답하지 않았습니다."
     fail "Docker Desktop 상태를 확인할 수 없습니다."
 fi
-docker_with_deadline 15 compose -p "$PROJECT" --env-file "$ENV_FILE" -f docker-compose.prod.yml config --quiet >/dev/null 2>&1 \
-    || fail "Compose 설정을 확인할 수 없습니다. .env.beta 값과 Docker Compose 상태를 점검하세요."
 
 # 1. Ollama: Docker 밖(맥)에서 돌려야 맥북 GPU를 씁니다.
 ollama_tags() { curl -fs --connect-timeout 2 --max-time 4 http://localhost:11434/api/tags; }
@@ -139,9 +159,9 @@ fi
 # 관리자 접근 모드를 마지막으로 성공한 모드(기록이 없으면 anywhere)로 되돌립니다. 위 빌드가 admin을 서버 본체 전용으로 다시 만들기 때문입니다.
 # 마지막 전환이 실패·중단됐으면 restore는 아무것도 열지 않습니다. 실패하면 실제 상태를 다시 읽어 보여 줍니다.
 if [ -n "$TS" ]; then
-    if ! scripts/beta/admin-access.sh restore; then
+    if ! ADMIN_PORT="$ADMIN_PUBLISHED_PORT" WEB_PORT="$WEB_PORT" scripts/beta/admin-access.sh restore; then
         echo "[주의] 관리자 접근 모드를 적용하지 못했습니다. 실제 상태:"
-        scripts/beta/admin-access.sh status || true
+        ADMIN_PORT="$ADMIN_PUBLISHED_PORT" WEB_PORT="$WEB_PORT" scripts/beta/admin-access.sh status || true
     fi
 fi
 

@@ -81,7 +81,8 @@ jobs:
           cache: maven
 
       - name: MySQL 통합 테스트 실행
-        run: mvn -Dtest='*MySqlIT' -Dsurefire.failIfNoSpecifiedTests=false test
+        # 테스트 클래스별 Hikari 풀이 캐시에 남아 MySQL 기본 연결 한도를 소진하지 않게 합니다.
+        run: mvn -Dtest='*MySqlIT' -Dspring.test.context.cache.maxSize=4 -Dsurefire.failIfNoSpecifiedTests=false test
 
       # 환경변수가 없으면 통합 테스트가 모두 건너뛰고도 성공하므로, 실제로 실행됐는지 확인합니다.
       - name: 건너뛴 통합 테스트가 없는지 확인
@@ -259,6 +260,9 @@ jobs:
       - name: 높음 이상 보안 취약점 차단
         run: node ../.github/scripts/npm-audit-policy.mjs high frontend
 
+      - name: 채팅과 음성 모드 회귀 테스트
+        run: node --experimental-default-type=module --test tests/*.test.mjs
+
       - name: 웹 번들 생성
         run: npx expo export --platform web --output-dir dist
 
@@ -327,12 +331,18 @@ jobs:
           cp frontend/src/secrets.example.js frontend/src/secrets.js
           docker build -t salus-web:ci ./frontend
 
-      - name: 새 DB에서 운영 기동, 공유 피드 접근, 결제 웹훅 확인
+      - name: 어드민 이미지 빌드
+        run: docker build --build-arg VITE_API_BASE_URL=/api -t salus-admin:ci ./admin
+
+      - name: 어드민 컨테이너 non-root 확인
+        run: docker run --rm --entrypoint sh salus-admin:ci -c 'test "$(id -u)" != "0"'
+
+      - name: 새 DB에서 운영 기동, 관리자 경로, 공유 피드 접근, 결제 웹훅 확인
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh salus-web:ci -c 'test "$(id -u)" != "0"'
           docker run --rm salus-web:ci nginx -t
-          export WEB_PORT=18082 BACKEND_PORT=18080
+          export WEB_PORT=18082 BACKEND_PORT=18080 ADMIN_PORT=18081
           export JWT_SECRET="$(openssl rand -hex 48)"
           export FEED_ENABLED=true
           # 격리된 CI에서 미등록 주문의 웹훅 수신만 확인합니다.
@@ -349,20 +359,30 @@ jobs:
               image: salus-backend:ci
             web:
               image: salus-web:ci
+            admin:
+              image: salus-admin:ci
           YAML
           C() { docker compose -p "salus-ci-startup-$GITHUB_RUN_ID" --env-file .env.example -f docker-compose.prod.yml -f "$override" "$@"; }
           cleanup() {
             result="$?"
-            if [ "$result" -ne 0 ]; then C logs --tail 100 mysql redis backend web || true; fi
+            if [ "$result" -ne 0 ]; then C logs --tail 100 mysql redis backend web admin || true; fi
             C down --volumes
             rm -f "$override"
           }
           trap cleanup EXIT
           C up -d --wait --wait-timeout 180 mysql redis
           C up -d --no-deps --no-build --wait --wait-timeout 360 backend
-          C up -d --no-deps --no-build --wait --wait-timeout 90 web
+          C up -d --no-deps --no-build --wait --wait-timeout 90 web admin
           curl -fsS --max-time 5 http://127.0.0.1:18082/ >/dev/null
           curl -fsS --max-time 5 -X POST http://127.0.0.1:18082/api/auth/nonce >/dev/null
+          curl -fsS --max-time 5 http://127.0.0.1:18081/ >/dev/null
+          curl -fsS --max-time 5 -X POST -H 'Origin: http://127.0.0.1:18081' \
+            http://127.0.0.1:18081/api/auth/nonce >/dev/null
+          admin_path='/api/admin/auth/me'
+          admin_status="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:18081$admin_path")"
+          public_status="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:18082$admin_path")"
+          test "$admin_status" = 401
+          test "$public_status" = 404
           # 외부 SMTP를 사용하지 않고 임시 가입 계정으로 실제 로그인합니다.
           C exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --database="$MYSQL_DATABASE"' <<'SQL'
           INSERT INTO users (email, password, name) VALUES ('feed-ci@example.invalid', '', '피드 검증 계정');
@@ -410,24 +430,3 @@ jobs:
           expect(body.rstrip(), headers, 400)
           expect(body, {}, 400)
           PY
-
-      - name: 어드민 이미지 빌드
-        run: docker build --build-arg VITE_API_BASE_URL=/api -t salus-admin:ci ./admin
-
-      - name: 어드민 컨테이너 non-root 확인
-        run: docker run --rm --entrypoint sh salus-admin:ci -c 'test "$(id -u)" != "0"'
-
-      - name: 어드민 정적 페이지 응답 확인
-        run: |
-          docker run -d --name salus-admin-ci-check -p 18081:8080 salus-admin:ci
-          for i in $(seq 1 10); do
-            if curl -fsS http://localhost:18081/ >/tmp/salus-admin-index.html 2>/tmp/salus-admin-curl.log; then
-              docker rm -f salus-admin-ci-check
-              exit 0
-            fi
-            sleep 1
-          done
-          cat /tmp/salus-admin-curl.log
-          docker logs salus-admin-ci-check
-          docker rm -f salus-admin-ci-check
-          exit 1

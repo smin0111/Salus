@@ -10,12 +10,12 @@
 
 ## 2. 켜기·끄기·상태 확인
 아래 `C`는 운영 compose 명령을 감싼 셸 함수입니다(저장소 루트에서, zsh·bash 공통): `C() { docker compose -p salus-beta --env-file .env.beta -f docker-compose.prod.yml "$@"; }`
-- 사전 점검은 `scripts/beta/start-beta.sh --check`로 실행합니다. 환경 파일, 포트, Tailscale 443 공개 설정, Docker Desktop 및 Compose 설정, 실행 중인 Ollama와 필요한 모델을 확인합니다. 컨테이너, Ollama, Funnel, 관리자 접근 설정은 변경하지 않습니다. 명령의 응답 시간 제한에 `python3`, Tailscale 상태 확인에 `jq`를 사용합니다.
+- 사전 점검은 `scripts/beta/start-beta.sh --check`로 실행합니다. 호스트 디스크 여유, 최신 로컬 백업의 시각과 체크섬, 정기 백업 등록 여부를 먼저 출력하고, 환경 파일, 포트, Tailscale 443 공개 설정, Docker Desktop 및 Compose 설정, 실행 중인 Ollama와 필요한 모델을 확인합니다. 포트 충돌과 웹 Funnel 대상은 Compose가 확정한 포트 기준으로 확인합니다. Docker가 응답하지 않아도 먼저 출력한 진단을 볼 수 있습니다. 백업 점검 결과는 기동 점검 종료 코드에 영향을 주지 않습니다. 컨테이너, Ollama, Funnel, 관리자 접근 설정은 변경하지 않습니다. 명령의 응답 시간 제한에 `python3`, Tailscale 상태 확인에 `jq`를 사용합니다. [Docker Compose 설정 명령](https://docs.docker.com/reference/cli/docker/compose/config/)
 - 켜기는 `scripts/beta/start-beta.sh`로 실행합니다. Compose 서비스가 준비된 뒤 웹과 `/api/auth/nonce`의 응답을 확인하고 Funnel과 잠자기 방지를 켭니다.
   - Tailscale 443이 비어 있으면 Salus 웹 경로를 적용하고 상태를 다시 확인합니다. Salus만 이미 공개 중이면 기존 설정을 사용합니다. 443에 다른 경로나 비공개 Serve 설정이 있으면 시작을 중단합니다. [Tailscale Serve 상태 확인](https://tailscale.com/docs/reference/tailscale-cli/serve#get-the-status)
   - 백엔드 초기 기동 유예는 4분이며, Compose 서비스의 준비 확인에는 최대 6분을 사용합니다. 정상 응답이 오면 바로 다음 단계로 넘어갑니다. [Docker 헬스체크](https://docs.docker.com/reference/dockerfile/#healthcheck)
 - 끄기: `scripts/beta/stop-beta.sh` (DB 볼륨은 유지, 컨테이너와 그 로그는 지워짐 → 로그가 필요하면 먼저 6절 방식으로 저장)
-  - 종료 스크립트는 Salus 웹·관리자 프록시를 가리키는 Funnel만 닫습니다. Docker 또는 Funnel 종료를 확인하지 못하면 실패 코드와 점검할 항목을 표시합니다. [Tailscale Funnel 명령](https://tailscale.com/docs/reference/tailscale-cli/funnel)
+  - 종료 스크립트는 Compose의 웹·관리자 포트를 사용해 Salus 프록시를 가리키는 Funnel을 찾습니다. Compose 설정을 읽지 못하면 환경 파일의 숫자 포트나 기본 포트를 사용합니다. Docker 또는 Funnel 종료를 확인하지 못하면 실패 코드와 점검할 항목을 표시합니다. [Tailscale Funnel 명령](https://tailscale.com/docs/reference/tailscale-cli/funnel)
 - 외부 접속만 막기(컨테이너·로그 유지): `C stop web admin`. 다시 열기: `C start admin web`
 - 상태: `C ps`, 백엔드 `curl -fsS http://127.0.0.1:8080/actuator/health`
 - 로그(컨테이너당 10MB × 5개 회전): `C logs backend --tail 200`
@@ -37,7 +37,9 @@
   - 백업과 같은 위치에 `.sha256` 파일을 둡니다. Docker 응답 제한에 `python3`를 사용합니다. 데이터 적재는 최대 15분이며, 임시 컨테이너 정리를 확인하지 못하면 이름을 표시하고 실패로 종료합니다.
   - 예전 덤프에 DB 생성·선택 구문이 없으면 `RESTORE_DATABASE` 환경변수에 원래 Salus DB 이름을 지정합니다. 예를 들어 원래 이름이 `mychefai`라면 `RESTORE_DATABASE=mychefai BACKUP_KEY_FILE=... scripts/beta/restore-mysql-check.sh <파일>`을 실행합니다. 임시 컨테이너에서만 이 이름으로 DB를 준비합니다.
   - CI의 MySQL 통합 테스트가 끝난 뒤 같은 테스트 DB의 암호화 백업을 동시에 두 건 생성합니다. 두 건의 체크섬을 확인한 뒤 한 건을 별도 컨테이너에 복구합니다. DB 선택 구문이 없는 옛 방식 덤프도 별도 컨테이너에 복구합니다. 두 복구의 Flyway 버전이 저장소의 마지막 마이그레이션과 일치해야 통과합니다.
-  - 체크섬, 복구, 테이블 수, Flyway 마지막 버전·실패 0건을 확인합니다. 2026-11-30 합성 데이터로 채운 임시 DB에서 암호화 백업과 별도 컨테이너 복구 리허설을 통과했습니다(V35, 테이블 44개, Flyway 실패 기록 0건).
+  - 체크섬, 복구, 테이블 수, Flyway 마지막 버전·실패 0건을 확인합니다.
+  - 2026-12-11에는 베타 MySQL의 암호화 백업을 새로 생성하고 임시 MySQL에 복구했습니다. 테이블 44개, Flyway V37, 실패 기록 0건을 확인한 뒤 임시 컨테이너를 정리했습니다.
+  - 2026-12-05에는 합성 데이터가 담긴 V37 백업을 새 볼륨으로 복구한 뒤, 그 볼륨에 연결한 백엔드에서 기존 계정 로그인, 동의, 건강 프로필, 식단, 레시피 카드, 활동 기록을 다시 확인했습니다. 운영 데이터와 키는 사용하지 않았습니다.
   - 로컬 MySQL 8.4의 임시 DB에 Flyway V37까지 적용하고, 동시에 만든 암호화 백업 두 건을 별도 인스턴스에 복구해 테이블 수, Flyway 이력, 합성 데이터가 일치하는 것을 확인했습니다.
 - 실제 복구(운영 DB 교체)는 복원 시점 이후 쓰기를 잃을 수 있어 운영 책임자가 결정합니다.
   1. 복구할 백업과 함께 돌아갈 코드 커밋 및 그 커밋의 마지막 Flyway 버전을 기록합니다. 원본 컨테이너가 살아 있으면 현재 마운트를 기록합니다. `docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/mysql"}}{{.Name}}{{end}}{{end}}' "$(C ps -q mysql)"`
@@ -46,7 +48,8 @@
   4. `.env.beta`의 `SALUS_MYSQL_VOLUME`과 `SALUS_MYSQL_VOLUME_EXTERNAL`을 준비 명령이 출력한 두 값으로 저장합니다. 셸에 같은 이름의 변수가 설정되어 있으면 제거한 뒤 `C up -d --no-deps --force-recreate --wait mysql`을 실행합니다. 1단계의 마운트 확인 명령으로 새 볼륨 이름이 실제로 연결됐는지 확인합니다.
   5. 복구 대상 코드로 `C up -d --build --wait backend`를 실행하고 백엔드 로그에서 Flyway 오류가 없는지 확인합니다. 점검 중에는 1회 결제와 월 구독을 비활성 상태로 둡니다. 검증이 끝나면 `C up -d --build --wait admin web`을 실행해 로그인·대화·내 레시피를 확인합니다.
   6. 원복이 필요하면 웹·어드민·백엔드를 다시 멈추고 기존 코드와 기존 볼륨 지정값을 복원합니다. 원래 두 변수를 쓰지 않았다면 `.env.beta`에서 제거합니다. 4단계와 같은 MySQL 재생성 명령으로 원본 마운트를 확인한 뒤 5단계로 복귀합니다. 두 볼륨은 후속 확인이 끝날 때까지 보존합니다.
-- Redis(AOF 영속)는 6시간짜리 작업 세션과 단기 검색 카운터를 보관하며 별도로 백업하지 않습니다. 작업 세션 사본은 TTL 만료로 사라집니다.
+- 운영 백엔드는 6시간짜리 임시 레시피 작업 상태를 메모리에만 보관합니다. 백엔드를 재시작하면 작업 상태가 초기화되고, MySQL에 저장된 대화·레시피는 유지됩니다. Redis의 AOF 영속은 검색 횟수 카운터에 사용하며 Redis 볼륨은 별도로 백업하지 않습니다.
+- 예전 버전에서 쓴 레시피 작업 상태는 TTL이 지나 Redis에서 읽을 수 없어도 기존 AOF나 스냅숏 파일에 남을 수 있습니다. 전환 후 구버전 쓰기가 끝난 시점을 기준으로 6시간이 지난 뒤 `keys=$(C exec -T redis redis-cli --scan --pattern 'salus:recipe-session:*') && test -z "$keys"`가 성공하는지 확인합니다. 이후 `C exec -T redis redis-cli BGREWRITEAOF`를 실행하고 `C exec -T redis redis-cli INFO persistence`에서 `aof_rewrite_in_progress:0`과 `aof_last_bgrewrite_status:ok`를 확인합니다. 기존 스냅숏이나 별도 사본은 운영자가 보관 위치를 확인해 파기하고, 해당 사본을 복구 대상으로 사용하지 않습니다.
 
 ### macOS 정기 백업
 
@@ -75,9 +78,16 @@
   - 그래서 배포 전에 백업을 먼저 하고, 마이그레이션이 있는 배포를 되돌릴 때는 그 백업으로 복구합니다(3절).
   - 기존 `V*__*.sql`은 절대 고치지 않습니다. 고칠 일이 있으면 새 버전을 추가합니다.
 - 배포 전 확인: 백엔드 전체 테스트, CI의 "백엔드 MySQL 통합 테스트"(빈 MySQL에 V1부터 적용), 웹·어드민 빌드.
+- 웹의 개인정보 처리방침과 백엔드가 같은 문서 버전을 제공하는지 확인합니다. 2026-12-13 개정판은 음성 인식 처리와 채팅 저장 내용을 반영했습니다. 개정판 적용 후 기존 회원은 다시 동의합니다.
+- 2026-12-11에는 작업 트리에서 백엔드·웹·어드민 이미지를 새로 빌드하고 별도 로컬 Compose 프로젝트에서 MySQL·Redis·SearXNG와 함께 기동했습니다. 베타 호스트의 `--check`, 사용자 로그인·피드 조회, 사용자 주소의 관리자 API 차단, 가짜 포트원 서명 웹훅, 음성 캡처 파일 제공을 확인했습니다.
+- 2026-12-11에는 임시 MySQL과 `prod` 프로필로 로컬 백엔드를 두 차례 재시작했습니다. 첫 재시작 후 같은 대화의 승인 김치찌개를 원본 버전과 맵기를 유지한 채 2인분에서 3인분으로 바꿨습니다. 두 번째 재시작 후 해당 레시피를 내일 점심으로 저장하고 `GET /api/meallogs`로 날짜·끼니·3인분 상세를 확인했습니다. 이 검증에서는 Redis와 외부 추론에 연결하지 않았습니다.
 - 레시피 이어쓰기는 기본 꺼짐입니다. 승인된 베타에서 검증할 때 `.env.beta`의 `SALUS_RECIPE_CONTINUITY_ENABLED=true`를 백엔드에 반영한 뒤, 조리 피드백 확인과 새 대화에서의 인분 조정을 확인합니다.
+- 2026-12-13에는 별도 MySQL 8.4.6에 Flyway V1~V38을 적용하고, 로컬 Ollama와 백엔드 API로 레시피 이어쓰기를 확인했습니다. 확인 전에는 기록을 만든 계정만 후보를 조회하고 확인할 수 있었습니다. 조리 기록만 확인한 뒤 백엔드를 재시작하고 새 대화에서 3인분을 요청하자, 2인분에 넣었던 고추 2개를 3개로 환산했습니다. 별도의 빈 MySQL 8.4.6에서 전체 `*MySqlIT` 108개가 통과했습니다.
 - 공유 피드는 기본 꺼짐입니다. 승인된 베타에서 `FEED_ENABLED=true`를 백엔드에 반영한 뒤, 로그인 상태에서 공유·신고·차단과 관리자 검토를 확인합니다.
-- PLUS 실시간 음성 요리는 기본 꺼짐입니다. 격리 검증에서는 다국어 모델을 사용하는 로컬 `whisper-server`의 `/inference` 주소를 `SALUS_VOICE_COOKING_WHISPER_URL`로 지정하고 `SALUS_VOICE_COOKING_ENABLED=true`를 사용합니다. 모델 서버는 Salus 백엔드만 연결할 수 있는 내부 주소에서 실행합니다. HTTPS 또는 루프백 주소로 연 지원 브라우저에서 마이크, 한국어 읽기, 끼어들기, 진행 단계와 타이머를 확인합니다.
+- PLUS 실시간 음성 모드는 기본 꺼짐입니다. 격리 검증에서는 다국어 모델을 사용하는 로컬 `whisper-server`의 `/inference` 주소를 `SALUS_VOICE_COOKING_WHISPER_URL`로 지정하고 `SALUS_VOICE_COOKING_ENABLED=true`를 사용합니다. 모델 서버는 Salus 백엔드만 연결할 수 있는 내부 주소에서 실행합니다. HTTPS 또는 루프백 주소로 연 지원 브라우저에서 마이크, 한국어 읽기, 끼어들기, 진행 단계와 타이머를 확인합니다. 음성 파일로 인식 API를 점검할 때는 브라우저가 보내는 16 kHz·16비트 모노 PCM과 같은 44바이트 WAV 헤더를 사용합니다. 요리 모드에서 “2분 30초”는 150초로 설정되고, 나머지 시간을 판별할 수 없는 발화는 타이머를 시작하지 않는지 확인합니다.
+- 노트북 내장 스피커와 마이크를 함께 쓰는 상태에서 답변을 한 차례 끝까지 듣습니다. 스피커 소리로 새 사용자 메시지가 생기지 않는지 확인합니다. 다음 답변을 읽는 중에 새 질문을 말해 음성이 멈추고 사용자 메시지가 한 번만 들어가는지 확인합니다. 길게 말할 때는 최종 전사 전에 중간 자막이 나타나는지도 확인합니다.
+- 2026-12-13에는 최신 웹 빌드를 Chrome에서 열고 Web Audio에 합성 한국어 발화를 입력했습니다. 로컬 Whisper로 중간·최종 전사를 받아 같은 채팅에 두 번 전송하고, 브라우저의 한국어 음성 재생 중 끼어들기와 종료 시 오디오 트랙 해제를 확인했습니다. 같은 음성으로 재실행했을 때 두부 분량 답변은 현재 카드의 2인분 기준 150g을 읽었고, 해당 채팅 API 응답은 개선 전 약 20.4초, 개선 후 60ms였습니다. 이 수치는 전사와 음성 재생 시간을 제외합니다.
+- Chrome의 320px·360px 모바일 뷰포트에서 음성 모드를 열고 닫을 때 포커스가 각각 마이크 제어와 실행 버튼으로 이동하는지 확인했습니다. 임시 MySQL에 이전 동의만 있는 PLUS 계정을 만들고, 360px 화면에서 개정 문서를 열고 동의한 뒤 음성 대화까지 진행했습니다. 이전 동의 기록과 새 동의 기록이 DB에 따로 남았습니다.
 
 ## 5. 자주 나는 장애
 | 증상 | 먼저 볼 것 | 조치 |
