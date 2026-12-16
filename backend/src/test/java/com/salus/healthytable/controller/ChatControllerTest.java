@@ -88,19 +88,36 @@ class ChatControllerTest {
                         .accept("text/event-stream", "application/json")
                         .content("{\"message\":\"안녕\"}"))
                 .andExpect(request().asyncStarted())
-                .andExpect(header().string("X-Accel-Buffering", "no"))
-                .andExpect(content().contentTypeCompatibleWith("text/event-stream"))
                 .andReturn();
 
         try {
-            assertThat(pending.getResponse().getContentAsString()).contains("event:delta", "First sentence.")
-                    .doesNotContain("event:done");
+            // 스트림 응답의 헤더와 본문은 비동기 스레드가 첫 이벤트를 쓸 때 기록됩니다. asyncStarted 직후에는
+            // 아직 비어 있을 수 있어(2026-12-16 CI에서만 실패) 첫 이벤트가 기록될 때까지 기다린 뒤 확인합니다.
+            String firstEvent = awaitCompleteEvent(pending, "First sentence.");
+            assertThat(pending.getResponse().getHeader("X-Accel-Buffering")).isEqualTo("no");
+            assertThat(org.springframework.http.MediaType.parseMediaType(pending.getResponse().getContentType())
+                    .isCompatibleWith(org.springframework.http.MediaType.TEXT_EVENT_STREAM)).isTrue();
+            assertThat(firstEvent).contains("event:delta", "First sentence.").doesNotContain("event:done");
         } finally {
             result.tryEmitValue(new ChatDto.Response("Final reply"));
         }
         mvc.perform(asyncDispatch(pending)).andExpect(status().isOk());
         assertThat(pending.getResponse().getContentAsString())
                 .containsSubsequence("event:delta", "First sentence.", "event:done", "Final reply");
+    }
+
+    // 기대한 내용이 담긴 SSE 이벤트가 빈 줄(이벤트 끝)까지 기록된 시점의 본문을 한 번 읽어 돌려줍니다.
+    // 최종 응답은 아직 풀지 않았으므로 그 뒤로는 본문이 바뀌지 않습니다. 5초 안에 기록되지 않으면 실패합니다.
+    private static String awaitCompleteEvent(org.springframework.test.web.servlet.MvcResult pending, String expected) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            String body = pending.getResponse().getContentAsString();
+            if (body.contains(expected) && body.endsWith("\n\n")) {
+                return body;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("첫 SSE 이벤트가 5초 안에 기록되지 않았습니다: " + pending.getResponse().getContentAsString());
     }
 
     @Test
