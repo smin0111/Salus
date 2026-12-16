@@ -41,8 +41,12 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Base64;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -118,8 +122,13 @@ class PaymentWebhookMySqlIT {
     @Test
     void underpaymentKeepsTheOrderPendingAndDoesNotGrantThirtyDays() throws Exception {
         expectLookup().andRespond(withSuccess(paid(1000), MediaType.APPLICATION_JSON));
+        String underpaid = paid(9900).replace("\"paid\":9900", "\"paid\":1000");
+        expectLookup().andRespond(withSuccess(underpaid, MediaType.APPLICATION_JSON));
         mvc.perform(webhook("Transaction.Paid")).andExpect(status().isOk());
 
+        assertPendingWithoutEntitlement();
+        when(authenticatedUserProvider.requireUserId()).thenReturn(userId);
+        mvc.perform(verifyRequest()).andExpect(status().isBadRequest());
         assertPendingWithoutEntitlement();
         portOne.verify();
     }
@@ -145,11 +154,79 @@ class PaymentWebhookMySqlIT {
     }
 
     @Test
+    void verifyAndSignedWebhookConfirmTheSameOrderConcurrentlyOnlyOnce() throws Exception {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(userId);
+        var lookedUp = new CountDownLatch(2);
+        var paidResponse = withSuccess(paid(9900), MediaType.APPLICATION_JSON);
+        org.springframework.test.web.client.ResponseCreator concurrentResponse = request -> {
+            lookedUp.countDown();
+            try {
+                assertThat(lookedUp.await(10, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException("Interrupted while waiting for both payment lookups", error);
+            }
+            return paidResponse.createResponse(request);
+        };
+        expectLookup().andRespond(concurrentResponse);
+        expectLookup().andRespond(concurrentResponse);
+
+        var requests = Executors.newFixedThreadPool(2);
+        try {
+            var browser = requests.submit(() -> mvc.perform(verifyRequest()).andExpect(status().isOk()));
+            var webhook = requests.submit(() -> mvc.perform(webhook("Transaction.Paid")).andExpect(status().isOk()));
+            browser.get(20, TimeUnit.SECONDS);
+            webhook.get(20, TimeUnit.SECONDS);
+        } finally {
+            requests.shutdownNow();
+        }
+        assertThat(orderStatus()).isEqualTo("PAID");
+        assertThat(jdbc.queryForList("SELECT amount FROM payments WHERE merchant_uid = ?", Integer.class, orderId))
+                .containsExactly(9900);
+        assertThat(plusExpiry()).isEqualTo(LocalDateTime.now(CLOCK).plusDays(30));
+        portOne.verify();
+    }
+
+    @Test
+    void refundConfirmedBeforeDelayedBrowserVerificationCannotGrantPlus() throws Exception {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(userId);
+        var browserLookingUp = new CountDownLatch(1);
+        var refundApplied = new CountDownLatch(1);
+        var stalePaid = withSuccess(paid(9900), MediaType.APPLICATION_JSON);
+        expectLookup().andRespond(request -> {
+            browserLookingUp.countDown();
+            try {
+                assertThat(refundApplied.await(10, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException("Interrupted while waiting for the refund", error);
+            }
+            return stalePaid.createResponse(request);
+        });
+        expectLookup().andRespond(withSuccess(cancelledPayment(), MediaType.APPLICATION_JSON));
+
+        var requests = Executors.newSingleThreadExecutor();
+        try {
+            var browser = requests.submit(() -> mvc.perform(verifyRequest()).andExpect(status().isConflict()));
+            assertThat(browserLookingUp.await(10, TimeUnit.SECONDS)).isTrue();
+            mvc.perform(webhook("Transaction.Cancelled")).andExpect(status().isOk());
+            assertThat(orderStatus()).isEqualTo("CANCELLED");
+            refundApplied.countDown();
+            browser.get(20, TimeUnit.SECONDS);
+        } finally {
+            refundApplied.countDown();
+            requests.shutdownNow();
+        }
+        assertThat(orderStatus()).isEqualTo("CANCELLED");
+        assertNoEntitlement();
+        portOne.verify();
+    }
+
+    @Test
     void fullCancellationRetriesWithoutRevokingPlusUntilProviderConfirms() throws Exception {
         expectLookup().andRespond(withSuccess(paid(9900), MediaType.APPLICATION_JSON));
         expectLookup().andRespond(withResourceNotFound());
-        String cancelled = paid(9900).replace("\"PAID\"", "\"CANCELLED\"").replace("\"cancelled\":0", "\"cancelled\":9900");
-        expectLookup().andRespond(withSuccess(cancelled, MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelledPayment(), MediaType.APPLICATION_JSON));
 
         mvc.perform(webhook("Transaction.Paid")).andExpect(status().isOk());
         mvc.perform(webhook("Transaction.Cancelled")).andExpect(status().isBadGateway());
@@ -162,6 +239,48 @@ class PaymentWebhookMySqlIT {
                 .isEqualTo("cancelled");
         assertThat(jdbc.queryForObject("SELECT grade FROM users WHERE id = ?", String.class, userId)).isEqualTo("BASIC");
         assertThat(plusExpiry()).isEqualTo(LocalDateTime.now(CLOCK));
+        portOne.verify();
+    }
+
+    @Test
+    void cancellationLookupMustIdentifyTheOriginalPaymentBeforeChangingEntitlement() throws Exception {
+        String cancelled = cancelledPayment();
+        expectLookup().andRespond(withSuccess(paid(9900), MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelled.replace("\"id\":\"" + orderId + "\"", "\"id\":\"other-payment\""),
+                MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelled.replace("store-test", "other-store"), MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelled.replace("\"KRW\"", "\"USD\""), MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelled.replace("\"transactionId\":\"tx-" + orderId + "\"", "\"transactionId\":\"\""),
+                MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelled.replace("\"CANCELLED\"", "\"PARTIAL_CANCELLED\""), MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelled, MediaType.APPLICATION_JSON));
+
+        mvc.perform(webhook("Transaction.Paid")).andExpect(status().isOk());
+        for (int attempt = 0; attempt < 4; attempt++) {
+            mvc.perform(webhook("Transaction.Cancelled")).andExpect(status().isBadGateway());
+            assertThat(orderStatus()).isEqualTo("PAID");
+            assertThat(plusExpiry()).isEqualTo(LocalDateTime.now(CLOCK).plusDays(30));
+        }
+        mvc.perform(webhook("Transaction.PartialCancelled")).andExpect(status().isOk());
+        assertThat(orderStatus()).isEqualTo("PAID");
+        assertThat(plusExpiry()).isEqualTo(LocalDateTime.now(CLOCK).plusDays(30));
+
+        mvc.perform(webhook("Transaction.Cancelled")).andExpect(status().isOk());
+        assertThat(orderStatus()).isEqualTo("CANCELLED");
+        assertThat(plusExpiry()).isEqualTo(LocalDateTime.now(CLOCK));
+        portOne.verify();
+    }
+
+    @Test
+    void cancellationWebhookNeverGrantsPlusFromAStalePaidLookup() throws Exception {
+        expectLookup().andRespond(withSuccess(paid(9900), MediaType.APPLICATION_JSON));
+        expectLookup().andRespond(withSuccess(cancelledPayment(), MediaType.APPLICATION_JSON));
+
+        mvc.perform(webhook("Transaction.Cancelled")).andExpect(status().isBadGateway());
+        assertPendingWithoutEntitlement();
+        mvc.perform(webhook("Transaction.Cancelled")).andExpect(status().isOk());
+        assertThat(orderStatus()).isEqualTo("CANCELLED");
+        assertNoEntitlement();
         portOne.verify();
     }
 
@@ -178,6 +297,10 @@ class PaymentWebhookMySqlIT {
                 """.formatted(orderId, orderId, amount, amount);
     }
 
+    private String cancelledPayment() {
+        return paid(9900).replace("\"PAID\"", "\"CANCELLED\"").replace("\"cancelled\":0", "\"cancelled\":9900");
+    }
+
     private MockHttpServletRequestBuilder webhook(String type) throws Exception {
         byte[] body = """
                 {"type":"%s","data":{"paymentId":"%s","storeId":"store-test"}}
@@ -192,8 +315,17 @@ class PaymentWebhookMySqlIT {
                 .header("webhook-id", id).header("webhook-timestamp", timestamp).header("webhook-signature", signature);
     }
 
+    private MockHttpServletRequestBuilder verifyRequest() {
+        return post("/api/payments/verify").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"paymentId\":\"%s\"}".formatted(orderId));
+    }
+
     private void assertPendingWithoutEntitlement() {
         assertThat(orderStatus()).isEqualTo("PENDING");
+        assertNoEntitlement();
+    }
+
+    private void assertNoEntitlement() {
         assertThat(jdbc.queryForList("SELECT amount FROM payments WHERE merchant_uid = ?", Integer.class, orderId)).isEmpty();
         assertThat(jdbc.queryForObject("SELECT grade FROM users WHERE id = ?", String.class, userId)).isEqualTo("BASIC");
         assertThat(plusExpiry()).isNull();

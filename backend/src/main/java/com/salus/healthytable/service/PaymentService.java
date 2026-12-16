@@ -286,6 +286,10 @@ public class PaymentService {
             return;
         }
         String status = text(payment.get(), "status");
+        // 취소 알림보다 조회 결과가 늦게 갱신될 수 있습니다. 이전 PAID 상태로 이용권을 주지 말고 다시 확인합니다.
+        if ("Transaction.Cancelled".equals(type) && !"CANCELLED".equals(status)) {
+            throw paymentGatewayException("webhook_cancellation_unconfirmed");
+        }
         Long userId = order.get().getUser() == null ? null : order.get().getUser().getId();
         if ("PAID".equals(status) && order.get().getStatus() == PaymentOrderStatus.PENDING) {
             ConfirmedPayment confirmed;
@@ -298,8 +302,14 @@ public class PaymentService {
             paymentTxHelper.completeOrder(order.get().getId(), confirmed.transactionId(), confirmed.paidAmount());
             log.info("Payment completed by webhook.");
         } else if ("CANCELLED".equals(status)) {
-            String transactionId = text(payment.get(), "transactionId");
-            if (transactionId != null && paymentTxHelper.cancelOrder(order.get().getId(), transactionId)) {
+            String transactionId;
+            try {
+                requirePaymentIdentity(payment.get(), order.get(), userId);
+                transactionId = requireTransactionId(payment.get(), userId);
+            } catch (IllegalArgumentException e) {
+                throw paymentGatewayException("webhook_cancelled_payment_mismatch");
+            }
+            if (paymentTxHelper.cancelOrder(order.get().getId(), transactionId)) {
                 log.info("Payment cancelled by webhook.");
             }
         }
@@ -330,6 +340,20 @@ public class PaymentService {
             logPaymentValidationFailure("status_not_paid", userId);
             throw new IllegalArgumentException("결제가 완료되지 않은 거래입니다.");
         }
+        requirePaymentIdentity(payment, order, userId);
+        JsonNode amount = payment.path("amount");
+        Integer total = paymentAmount(amount.path("total"));
+        Integer paid = paymentAmount(amount.path("paid"));
+        Integer cancelled = paymentAmount(amount.path("cancelled"));
+        if (!Integer.valueOf(order.getAmount()).equals(total) || !total.equals(paid) || !Integer.valueOf(0).equals(cancelled)) {
+            log.warn("Payment validation failed. reason=amount_mismatch, userId={}, expectedAmount={}, total={}, paid={}, cancelled={}",
+                    userId, order.getAmount(), total, paid, cancelled);
+            throw new IllegalArgumentException("결제 금액이 일치하지 않습니다. 의심되는 거래입니다.");
+        }
+        return new ConfirmedPayment(requireTransactionId(payment, userId), paid);
+    }
+
+    private void requirePaymentIdentity(JsonNode payment, PaymentOrder order, Long userId) {
         if (!order.getMerchantUid().equals(text(payment, "id"))) {
             logPaymentValidationFailure("payment_id_mismatch", userId);
             throw new IllegalArgumentException("주문번호가 일치하지 않습니다.");
@@ -342,21 +366,15 @@ public class PaymentService {
             logPaymentValidationFailure("currency_mismatch", userId);
             throw new IllegalArgumentException("결제 통화가 일치하지 않습니다.");
         }
-        JsonNode amount = payment.path("amount");
-        Integer total = paymentAmount(amount.path("total"));
-        Integer paid = paymentAmount(amount.path("paid"));
-        Integer cancelled = paymentAmount(amount.path("cancelled"));
-        if (!Integer.valueOf(order.getAmount()).equals(total) || !total.equals(paid) || !Integer.valueOf(0).equals(cancelled)) {
-            log.warn("Payment validation failed. reason=amount_mismatch, userId={}, expectedAmount={}, total={}, paid={}, cancelled={}",
-                    userId, order.getAmount(), total, paid, cancelled);
-            throw new IllegalArgumentException("결제 금액이 일치하지 않습니다. 의심되는 거래입니다.");
-        }
+    }
+
+    private String requireTransactionId(JsonNode payment, Long userId) {
         String transactionId = text(payment, "transactionId");
         if (transactionId == null) {
             logPaymentValidationFailure("transaction_id_missing", userId);
             throw new IllegalArgumentException("결제 정보가 올바르지 않습니다.");
         }
-        return new ConfirmedPayment(transactionId, paid);
+        return transactionId;
     }
 
     private static Integer paymentAmount(JsonNode node) {
