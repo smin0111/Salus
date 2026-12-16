@@ -9,6 +9,9 @@ import {
     landingType,
 } from './landingTheme';
 
+// 랜딩 03 섹션: 레시피가 사용자에게 보이기까지의 검증 과정(검색 → 생성 → 검증 → 통과/차단 → 결과)을 스크롤에 맞춰 보여 줍니다.
+
+// 검증 과정 단계 설명(실제 백엔드 파이프라인 흐름을 사용자 눈높이로 요약)
 const STEPS = [
     {
         number: '01',
@@ -45,6 +48,7 @@ const STEPS = [
     },
 ];
 
+// 섹션 번호/라벨
 function SectionLabel() {
     return (
         <View style={styles.sectionLabel}>
@@ -55,6 +59,10 @@ function SectionLabel() {
     );
 }
 
+/**
+ * 검증 단계 한 개입니다. 스크롤 위치가 이 단계에 가까워지면 진하게, 멀어지면 흐리게 보이도록
+ * scrollY.interpolate로 투명도와 위치를 계산합니다(좁은 화면이나 동작 줄이기 설정에서는 애니메이션 없음).
+ */
 function ValidationStep({ step, index, compact, scrollY, sectionOffset, reducedMotion }) {
     const stageStart = sectionOffset + 410 + index * 280;
     const motionStyle = compact || reducedMotion ? null : {
@@ -102,6 +110,7 @@ function ValidationStep({ step, index, compact, scrollY, sectionOffset, reducedM
     );
 }
 
+// 오른쪽 예시 레시피 카드의 재료 한 줄
 function ProofIngredientRow({ name, note, opacity, visible }) {
     const checkMotion = visible ? null : {
         opacity: opacity.interpolate({ inputRange: [0, 1], outputRange: [0.24, 1] }),
@@ -120,8 +129,13 @@ function ProofIngredientRow({ name, note, opacity, visible }) {
     );
 }
 
+/**
+ * 스크롤하는 동안 화면에 고정되어 보이는 예시 레시피 카드입니다.
+ * 스크롤이 진행될수록 재료 확인 → 요청 확인 → 구조 확인 → "검토 완료" 상태가 차례로 나타납니다.
+ */
 function StickyRecipeProof({ compact, scrollY, sectionOffset, reducedMotion }) {
     const showAll = compact || reducedMotion;
+    // 섹션 시작 위치 + at(px) 근처를 지날 때 0 → 1로 변하는 애니메이션 값을 만듭니다.
     const createReveal = (at) => scrollY.interpolate({
         inputRange: [sectionOffset + at - 90, sectionOffset + at + 80],
         outputRange: [0, 1],
@@ -239,7 +253,7 @@ function StickyRecipeProof({ compact, scrollY, sectionOffset, reducedMotion }) {
                             <Text style={styles.proofResultLabel}>사용자에게 보여주는 결과</Text>
                             <Text style={styles.proofResultText}>SALUS 검증 완료</Text>
                         </View>
-                        <Ionicons name="arrow-forward" size={18} color={landingColors.ink} />
+                        <Ionicons name="arrow-forward" size={18} color={landingColors.inkText} />
                     </Animated.View>
                 </View>
 
@@ -252,11 +266,16 @@ function StickyRecipeProof({ compact, scrollY, sectionOffset, reducedMotion }) {
     );
 }
 
+/**
+ * 검증 과정 섹션 전체입니다.
+ * scrollY: 페이지 스크롤 위치(애니메이션 값), sectionOffset: 페이지에서 이 섹션이 시작되는 y 위치
+ */
 export default function ValidationJourney({ width, scrollY, sectionOffset, reducedMotion }) {
     const gutter = getLandingGutter(width);
     const sectionType = getSectionType(width);
     const compact = width < 768;
     const stacked = width < 980;
+    // 섹션 전체 진행률(0~1). 진행 막대 등의 표시에 사용합니다.
     const progress = compact || reducedMotion ? 1 : scrollY.interpolate({
         inputRange: [sectionOffset + 280, sectionOffset + 1580],
         outputRange: [0, 1],
@@ -318,7 +337,7 @@ const styles = StyleSheet.create({
     sectionLabelText: { color: landingColors.inkMuted, fontSize: 11, fontWeight: '900', letterSpacing: 1.8 },
     header: { flexDirection: 'row', justifyContent: 'space-between', gap: 56, marginTop: 39, alignItems: 'flex-end' },
     headerStacked: { flexDirection: 'column', alignItems: 'flex-start', gap: 25 },
-    title: { flex: 1, color: landingColors.ink, fontWeight: '800', maxWidth: 700, ...landingType.keepKorean },
+    title: { flex: 1, color: landingColors.inkText, fontWeight: '800', maxWidth: 700, ...landingType.keepKorean },
     lead: { color: landingColors.inkSecondary, fontSize: 16, lineHeight: 28, maxWidth: 390, ...landingType.keepKorean },
     headerAside: { width: 390, maxWidth: '100%' },
     trustMessage: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 18, paddingTop: 14, borderTopWidth: 1, borderTopColor: landingColors.line },
@@ -343,7 +362,7 @@ const styles = StyleSheet.create({
     stepDotAccent: { backgroundColor: landingColors.accent },
     stepCopy: { flex: 1 },
     stepTechnical: { color: landingColors.inkMuted, fontSize: 11, fontWeight: '900', letterSpacing: 1.3, marginBottom: 11 },
-    stepTitle: { color: landingColors.ink, fontSize: 24, lineHeight: 34, fontWeight: '850', letterSpacing: -0.9, ...landingType.keepKorean },
+    stepTitle: { color: landingColors.inkText, fontSize: 24, lineHeight: 34, fontWeight: '850', letterSpacing: -0.9, ...landingType.keepKorean },
     stepBody: { color: landingColors.inkSecondary, fontSize: 14, lineHeight: 24, marginTop: 11, maxWidth: 470, ...landingType.keepKorean },
     stepOutcomeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 20 },
     stepOutcome: { borderWidth: 1, borderColor: '#A7BCA9', backgroundColor: landingColors.herbSoft, borderRadius: 15, paddingHorizontal: 11, paddingVertical: 7 },
@@ -372,7 +391,7 @@ const styles = StyleSheet.create({
         }),
     },
     proofHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 15 },
-    proofEdition: { color: landingColors.ink, fontSize: 9, fontWeight: '900', letterSpacing: 1.5 },
+    proofEdition: { color: landingColors.inkText, fontSize: 9, fontWeight: '900', letterSpacing: 1.5 },
     proofRevision: { color: landingColors.inkMuted, fontSize: 9, fontWeight: '800', letterSpacing: 0.2, marginTop: 4 },
     proofStatusSlot: { width: 86, height: 28, position: 'relative', alignItems: 'flex-end', justifyContent: 'center' },
     proofLiveBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: landingColors.line, borderRadius: 15, paddingHorizontal: 9, paddingVertical: 6 },
@@ -389,7 +408,7 @@ const styles = StyleSheet.create({
     sourceTrace: { position: 'absolute', right: 17, bottom: -28, width: 9, height: 28, alignItems: 'center' },
     sourceTraceLine: { width: 1, flex: 1, backgroundColor: landingColors.accent },
     sourceTraceDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: landingColors.accent },
-    proofTitle: { color: landingColors.ink, fontSize: 27, lineHeight: 35, fontWeight: '900', letterSpacing: -1.2, marginTop: 22 },
+    proofTitle: { color: landingColors.inkText, fontSize: 27, lineHeight: 35, fontWeight: '900', letterSpacing: -1.2, marginTop: 22 },
     proofSubtitle: { color: landingColors.inkSecondary, fontSize: 11, lineHeight: 18, marginTop: 6 },
     proofMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 12 },
     proofMeta: { color: landingColors.accentText, fontSize: 9, fontWeight: '900', letterSpacing: 1 },
@@ -397,12 +416,12 @@ const styles = StyleSheet.create({
     proofMetaStatus: { width: 64, height: 13, position: 'relative' },
     proofMetaOverlay: { position: 'absolute', left: 0, top: 0 },
     proofMetaReviewed: { color: landingColors.herb, fontSize: 9, fontWeight: '900', letterSpacing: 1 },
-    proofRule: { height: 1, backgroundColor: landingColors.ink, marginTop: 19 },
+    proofRule: { height: 1, backgroundColor: landingColors.inkText, marginTop: 19 },
     proofBodyLabel: { color: landingColors.accentText, fontSize: 9, fontWeight: '900', letterSpacing: 0.1, marginTop: 14, marginBottom: 3 },
     proofIngredientList: { borderBottomWidth: 1, borderBottomColor: landingColors.line },
     proofIngredientRow: { minHeight: 37, flexDirection: 'row', alignItems: 'center', gap: 12, borderTopWidth: 1, borderTopColor: landingColors.line },
     proofIngredientCopy: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    proofIngredientName: { color: landingColors.ink, fontSize: 11, fontWeight: '800' },
+    proofIngredientName: { color: landingColors.inkText, fontSize: 11, fontWeight: '800' },
     proofIngredientNote: { color: landingColors.inkSecondary, fontSize: 9, fontWeight: '750' },
     proofCheckIcon: { width: 20, height: 20, borderRadius: 10, backgroundColor: landingColors.herb, alignItems: 'center', justifyContent: 'center' },
     proofCorrection: { minHeight: 57, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: 1, borderBottomColor: landingColors.line },
@@ -411,18 +430,18 @@ const styles = StyleSheet.create({
     proofCorrectionArrow: { marginLeft: 'auto' },
     proofCorrectionResult: { minWidth: 74, backgroundColor: landingColors.accentSoft, borderRadius: 3, paddingHorizontal: 9, paddingVertical: 6 },
     proofCorrectionResultLabel: { color: landingColors.accentText, fontSize: 9, fontWeight: '900', letterSpacing: 0.1 },
-    proofCorrectionResultText: { color: landingColors.ink, fontSize: 9, fontWeight: '850', marginTop: 3 },
+    proofCorrectionResultText: { color: landingColors.inkText, fontSize: 9, fontWeight: '850', marginTop: 3 },
     proofCookingReview: { minHeight: 70, paddingVertical: 10, position: 'relative', overflow: 'hidden', borderBottomWidth: 1, borderBottomColor: landingColors.line },
     proofCookingMarker: { position: 'absolute', left: 0, right: 0, top: 27, height: 25, backgroundColor: '#F3E3B8', ...Platform.select({ web: { transformOrigin: 'left' }, default: {} }) },
     proofCookingLabel: { color: landingColors.accentText, fontSize: 9, fontWeight: '900', letterSpacing: 0.1 },
-    proofCookingText: { color: landingColors.ink, fontSize: 10, lineHeight: 17, fontWeight: '800', marginTop: 6, position: 'relative', ...landingType.keepKorean },
+    proofCookingText: { color: landingColors.inkText, fontSize: 10, lineHeight: 17, fontWeight: '800', marginTop: 6, position: 'relative', ...landingType.keepKorean },
     proofCookingAnnotation: { color: landingColors.herb, fontSize: 9, fontWeight: '850', marginTop: 4 },
     proofResult: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: landingColors.herbSoft, borderRadius: 4, padding: 14, marginTop: 17 },
     proofResultMark: { width: 37, height: 37, borderRadius: 19, borderWidth: 1, borderColor: '#A7BCA9', alignItems: 'center', justifyContent: 'center' },
     proofResultMarkInner: { width: 11, height: 19, borderRadius: 9, backgroundColor: landingColors.accent, transform: [{ rotate: '38deg' }] },
     proofResultCopy: { flex: 1 },
     proofResultLabel: { color: landingColors.herb, fontSize: 9, fontWeight: '900', letterSpacing: 0.1 },
-    proofResultText: { color: landingColors.ink, fontSize: 13, fontWeight: '850', marginTop: 3 },
+    proofResultText: { color: landingColors.inkText, fontSize: 13, fontWeight: '850', marginTop: 3 },
     proofUnderCaption: { flexDirection: 'row', gap: 16, marginTop: 17, paddingHorizontal: 4 },
     proofUnderIndex: { color: landingColors.accentText, fontSize: 10, fontWeight: '900', letterSpacing: 0.1 },
     proofUnderText: { flex: 1, color: landingColors.inkSecondary, fontSize: 11, lineHeight: 18 },
