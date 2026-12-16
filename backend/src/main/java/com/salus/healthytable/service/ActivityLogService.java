@@ -10,7 +10,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * 사용자의 일별 활동 기록을 남기는 서비스입니다.
@@ -30,27 +29,12 @@ public class ActivityLogService {
 
     /**
      * 오늘 활동을 기록합니다. 하루에 한 행만 유지합니다.
-     * - 오늘 기록이 이미 있으면: AI 사용 요청일 때만 hasAiInteraction을 true로 올립니다(한 번 true면 다시 false로 내리지 않음).
-     * - 오늘 기록이 없으면: 새 행을 만듭니다.
+     * 같은 날의 요청이 겹쳐도 DB에서 삽입과 AI 사용 표시를 한 번에 처리합니다.
      */
     @Transactional
     public ActivityLog logActivity(User user, boolean isAiInteraction) {
         LocalDate today = LocalDate.now(clock);
-        Optional<ActivityLog> existing = activityLogRepository.findByUserAndActivityDate(user, today);
-
-        ActivityLog log;
-        if (existing.isPresent()) {
-            log = existing.get();
-            if (isAiInteraction) {
-                log.setHasAiInteraction(true);
-            }
-        } else {
-            log = new ActivityLog();
-            log.setUser(user);
-            log.setActivityDate(today);
-            log.setHasAiInteraction(isAiInteraction);
-        }
-
-        return activityLogRepository.save(log);
+        activityLogRepository.recordDay(user.getId(), today, isAiInteraction);
+        return activityLogRepository.findByUserAndActivityDate(user, today).orElseThrow();
     }
 }

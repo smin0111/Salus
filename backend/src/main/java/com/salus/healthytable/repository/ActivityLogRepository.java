@@ -3,6 +3,9 @@ package com.salus.healthytable.repository;
 import com.salus.healthytable.domain.ActivityLog;
 import com.salus.healthytable.domain.User;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -19,6 +22,16 @@ public interface ActivityLogRepository extends JpaRepository<ActivityLog, Long> 
     List<ActivityLog> findByUser(User user);
 
     Optional<ActivityLog> findByUserAndActivityDate(User user, LocalDate activityDate);
+
+    @Modifying
+    @Query(value = """
+            INSERT INTO activity_logs (user_id, activity_date, has_ai_interaction)
+            VALUES (:userId, :activityDate, :isAi)
+            ON DUPLICATE KEY UPDATE has_ai_interaction =
+                CASE WHEN :isAi THEN TRUE ELSE has_ai_interaction END
+            """, nativeQuery = true)
+    void recordDay(@Param("userId") Long userId, @Param("activityDate") LocalDate activityDate,
+            @Param("isAi") boolean isAi);
 
     long countByUser(User user);
 
