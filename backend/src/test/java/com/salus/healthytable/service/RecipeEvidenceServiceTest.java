@@ -100,7 +100,7 @@ class RecipeEvidenceServiceTest {
     @Test
     void registeredMedicationInTitleIsNotSentToExternalSearch() {
         RecipeEvidenceService.RagData result = service.resolve(
-                "와파린 나물무침", List.of(), "RECIPE_REQUEST", List.of("와파린")).block();
+                "와 파린 나물무침", List.of(), "RECIPE_REQUEST", List.of("와파린")).block();
 
         assertThat(result).isNotNull();
         assertThat(result.source()).isEqualTo("query-blocked");

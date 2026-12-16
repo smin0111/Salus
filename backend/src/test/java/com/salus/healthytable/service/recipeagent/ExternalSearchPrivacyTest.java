@@ -74,7 +74,7 @@ class ExternalSearchPrivacyTest {
         UserRecipeContext context = new UserRecipeContext(1L, List.of(), List.of(), List.of(), List.of("와파린"), List.of(), List.of());
         RecipeResearchPlan plan = new DefaultRecipeRequestPlanner(new RecipeNormalizer())
                 .plan("와파린 나물무침 레시피 알려줘", context)
-                .withSearchQueries(List.of("와파린 나물무침", "와파린 나물무침 레시피"));
+                .withSearchQueries(List.of("와 파린 나물무침", "고혈\u200B압 반찬 레시피", "０１０–１２３４–５６７８ 레시피"));
 
         assertThat(composite.search(plan, context)).isEmpty();
 

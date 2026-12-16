@@ -7,6 +7,7 @@ Code anchors verified at `7aaeefc`; `(WIP)` items come from uncommitted work and
 - Unknown != safe. Absence of evidence != evidence of absence.
 - Never infer allergen safety without evidence. An empty result, a parse failure, a timeout or a missing profile is "unknown", not "no allergen".
 - Fail closed: if an authenticated user's health context cannot be loaded, do not return personalized recipes (`ChatService.processChat`, `SafetyContext.healthContextAvailable`).
+- The methods that translate a profile or checkup query failure into a blocked result do not wrap the read in a service transaction. Both queries materialize scalar data in one read. When a database error marks a service transaction for rollback, its commit can replace the blocked result with an unexpected rollback exception.
 - Registered allergies outrank ad-hoc statements: phrases like "빼고" / "제외" in a message never switch off conflict detection (`ChatSafetyContextService.findAllergyConflicts`).
 - LLM output is untrusted: parse -> validate -> bounded repair -> fail. Never show an unvalidated draft.
 - Do not replace uncertain values with confident guesses (e.g. (WIP) calories without a base serving count are not assumed to be per-serving; menus absent from the approved catalog are not generated without reliable evidence).
@@ -58,6 +59,7 @@ Source: `docs/allergen-declaration-parser.md` and `service/allergen/AllergenDecl
 - Recipe Agent, YouTube, MFDS medication, RxNorm and openFDA integrations are off by default (`recipe.agent.*`). Do not enable live calls in tests or defaults.
 - External evidence can be stale or wrong; treat missing or failed lookups as unknown and never present results as clinical advice.
 - Outbound search queries (web and MFDS recipe search) pass `service/ExternalSearchQueryPolicy` first: dish-name-length only, no health terms, measurements, contacts or the user's registered conditions/medications, and never the raw message as a fallback. Blocked queries mean "no web evidence", not "safe". The Recipe Agent re-filters expanded queries (withExcludedSources, withAvoidIngredients) in `CompositeRecipeSourceDiscoveryAdapter` before YouTube/web, and the legacy `RecipeEvidenceService.resolve` receives the registered terms. Request titles and dish names are logged as length only (`ExternalSearchQueryPolicy.forLog`).
+- The outbound check normalizes Unicode forms, ignores invisible formatting marks, and compares health terms and registered names across whitespace. It recognizes common phone separators and internationalized email characters. The comparison leaves allowed queries unchanged. Health expressions outside the detection rules can still be missed.
 
 ## 6. Change checklist
 Before: read the relevant section above; locate guard tests with `rg -n "<ClassName>" backend/src/test`; note existing WIP in the files.

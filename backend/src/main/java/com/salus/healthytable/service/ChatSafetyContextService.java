@@ -52,7 +52,6 @@ public class ChatSafetyContextService {
      * "알레르기 정보를 못 읽음"을 "알레르기 없음"으로 취급하면 위험하므로,
      * 호출하는 쪽(ChatService)은 이 값이 false면 개인화 레시피 생성을 거부합니다(fail closed).
      */
-    @Transactional(readOnly = true)
     public SafetyContext build(Optional<Long> authenticatedUserId, ChatDto.Request request) {
         Set<String> allergies = new LinkedHashSet<>();
         Set<String> chronicConditions = new LinkedHashSet<>();
@@ -140,7 +139,6 @@ public class ChatSafetyContextService {
      * 최신 건강검진 수치와 분석 결과를 LLM 프롬프트에 덧붙입니다.
      * 조회에 실패하면 false를 반환해 호출자가 실패를 알 수 있게 합니다. 검진 기록이 없는 경우는 true입니다.
      */
-    @Transactional(readOnly = true)
     public boolean appendLatestCheckupContext(StringBuilder systemContext, Long userId) {
         try {
             healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(userId).ifPresent(checkup -> {

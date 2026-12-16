@@ -1,5 +1,6 @@
 package com.salus.healthytable.service;
 
+import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -25,7 +26,8 @@ public final class ExternalSearchQueryPolicy {
             "약물", "약 먹", "먹는 약", "진단", "수술", "질환", "환자", "병원", "위염", "역류성", "장염", "과민성",
             "크론", "빈혈", "골다공증", "심장", "뇌졸중", "우울", "체중", "몸무게",
             "천식", "비염", "피부염", "두드러기", "궤양", "신부전", "관절염", "류마티스", "치매", "파킨슨", "결핵",
-            "감기", "몸살", "독감", "코로나", "설사", "변비", "두통", "생리", "폐경", "갱년기", "치료", "증상", "아파", "아픈");
+            "감기", "몸살", "독감", "코로나", "설사", "변비", "두통", "생리", "폐경", "갱년기", "치료", "증상", "아파", "아픈")
+            .stream().map(term -> term.replace(" ", "")).distinct().toList();
 
     // "천식 있는 사람", "~가 있는데", "~ 앓는", "~ 때문에"처럼 자기 상태를 말하는 표현입니다. 목록에 없는 질환도 이 표현으로 막습니다.
     private static final Pattern PERSONAL_CONDITION = Pattern.compile(
@@ -38,8 +40,11 @@ public final class ExternalSearchQueryPolicy {
                     + "gout|anemia|celiac|crohn\\w*|ibs|gerd|depress\\w*|weight\\s*loss)\\b");
 
     private static final Pattern MEASUREMENT = Pattern.compile("\\d+(?:\\.\\d+)?\\s*(?:kg|mg/dl|mmhg|mmol)");
-    private static final Pattern EMAIL = Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.]+");
-    private static final Pattern PHONE = Pattern.compile("\\d{2,3}-?\\d{3,4}-?\\d{4}");
+    private static final Pattern EMAIL = Pattern.compile(
+            "[\\p{L}\\p{M}\\p{N}_.+-]+@[\\p{L}\\p{M}\\p{N}-]+(?:\\.[\\p{L}\\p{M}\\p{N}-]+)+");
+    private static final Pattern PHONE = Pattern.compile("\\d{2,3}[\\h\\p{Pd}]*\\d{3,4}[\\h\\p{Pd}]*\\d{4}");
+    private static final Pattern INVISIBLE_FORMAT = Pattern.compile("\\p{Cf}");
+    private static final Pattern QUERY_SPACING = Pattern.compile("[\\p{Z}\\s]+");
 
     private ExternalSearchQueryPolicy() {
     }
@@ -74,29 +79,39 @@ public final class ExternalSearchQueryPolicy {
      * privateTerms에는 사용자가 등록한 질환·복용 약처럼 검색어에 나가면 안 되는 말을 넘깁니다.
      */
     public static boolean isAllowed(String query, List<String> privateTerms) {
-        if (query == null || query.isBlank()) {
+        if (query == null || query.isBlank() || query.trim().length() > MAX_QUERY_LENGTH) {
             return false;
         }
-        String normalized = query.trim().toLowerCase(Locale.ROOT);
-        if (normalized.length() > MAX_QUERY_LENGTH) {
+        String normalized = normalizeForInspection(query);
+        if (normalized.isEmpty() || normalized.length() > MAX_QUERY_LENGTH) {
             return false;
         }
-        if (HEALTH_TERMS.stream().anyMatch(normalized::contains)) {
+        String compact = normalized.replace(" ", "");
+        if (HEALTH_TERMS.stream().anyMatch(compact::contains)) {
             return false;
         }
         if (PERSONAL_CONDITION.matcher(normalized).find() || ENGLISH_HEALTH.matcher(normalized).find()) {
             return false;
         }
-        if (MEASUREMENT.matcher(normalized).find() || EMAIL.matcher(normalized).find() || PHONE.matcher(normalized).find()) {
+        if (MEASUREMENT.matcher(normalized).find() || EMAIL.matcher(compact).find() || PHONE.matcher(normalized).find()) {
             return false;
         }
         if (privateTerms != null) {
             for (String term : privateTerms) {
-                if (term != null && term.trim().length() >= 2 && normalized.contains(term.trim().toLowerCase(Locale.ROOT))) {
+                if (term == null) continue;
+                String knownPrivateTerm = normalizeForInspection(term).replace(" ", "");
+                if (knownPrivateTerm.length() >= 2 && compact.contains(knownPrivateTerm)) {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    // 비교용 표기만 맞춥니다. 허용된 검색어의 실제 내용은 호출자가 그대로 사용합니다.
+    private static String normalizeForInspection(String value) {
+        String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        String visible = INVISIBLE_FORMAT.matcher(normalized).replaceAll("");
+        return QUERY_SPACING.matcher(visible).replaceAll(" ").trim();
     }
 }

@@ -2,6 +2,7 @@ package com.salus.healthytable.service;
 
 import org.junit.jupiter.api.Test;
 
+import java.text.Normalizer;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,6 +42,20 @@ class ExternalSearchQueryPolicyTest {
         assertThat(ExternalSearchQueryPolicy.isAllowed("와파린 나물무침 레시피", List.of("와파린"))).isFalse();
         assertThat(ExternalSearchQueryPolicy.isAllowed("나물무침 레시피", List.of("와파린"))).isTrue();
         assertThat(ExternalSearchQueryPolicy.isAllowed("약밥 레시피", List.of("약"))).isTrue();
+    }
+
+    @Test
+    void visuallyEquivalentSensitiveDetailsAreBlocked() {
+        for (String query : List.of(
+                Normalizer.normalize("당뇨 죽 레시피", Normalizer.Form.NFD),
+                "고혈\u200B압 반찬 레시피", "당 뇨 반찬 레시피",
+                "０１０–１２３４–５６７８ 레시피", "010 1234 5678 레시피",
+                "테스트＠예시．test 레시피", "ａｓｔｈｍａ soup recipe")) {
+            assertThat(ExternalSearchQueryPolicy.isAllowed(query)).as(query).isFalse();
+        }
+        assertThat(ExternalSearchQueryPolicy.isAllowed("와 파린 나물무침 레시피", List.of("와파린"))).isFalse();
+        assertThat(ExternalSearchQueryPolicy.isAllowed("Metformin 죽 레시피", List.of("Ｍｅｔｆｏｒｍｉｎ"))).isFalse();
+        assertThat(ExternalSearchQueryPolicy.isAllowed(Normalizer.normalize("된장찌개 레시피", Normalizer.Form.NFD))).isTrue();
     }
 
     // 로그에는 요청 제목 내용을 남기지 않고 길이만 남깁니다(등록한 약 이름은 이 자리에서 알 수 없음).
