@@ -4,6 +4,8 @@ import com.salus.healthytable.domain.MealLog;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.MealLogDTO;
 import com.salus.healthytable.repository.MealLogRepository;
+import com.salus.healthytable.repository.UserRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
@@ -25,9 +27,15 @@ import static org.mockito.Mockito.when;
 class MealLogServiceTest {
 
     private final MealLogRepository mealLogRepository = mock(MealLogRepository.class);
+    private final UserRepository userRepository = mock(UserRepository.class);
     private final GeminiService geminiService = mock(GeminiService.class);
     private final MutableClock clock = new MutableClock(java.time.Instant.parse("2026-07-20T00:00:00Z"));
-    private final MealLogService service = new MealLogService(mealLogRepository, geminiService, new MonthlyAnalysisGuard(clock));
+    private final MealLogService service = new MealLogService(mealLogRepository, userRepository, geminiService, new MonthlyAnalysisGuard(clock));
+
+    @BeforeEach
+    void memberIsAvailableForUpdate() {
+        when(userRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(user(1L)));
+    }
 
     // 새 식단 기록을 현재 사용자로 만들고 입력값을 정리해 저장해야 합니다.
     @Test

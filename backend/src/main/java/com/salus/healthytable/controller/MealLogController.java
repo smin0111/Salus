@@ -8,11 +8,13 @@ import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
 import com.salus.healthytable.service.MealLogService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -54,6 +56,13 @@ public class MealLogController {
         User user = getCurrentUser();
         // @RequestBody가 프론트엔드에서 보낸 JSON을 MealLogDTO로 변환해 줍니다.
         return ResponseEntity.ok(mealLogService.saveOrUpdateMealLog(user, dto));
+    }
+
+    @DeleteMapping("/{date}/{slot}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteMeal(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                           @PathVariable String slot) {
+        mealLogService.deleteMeal(getCurrentUser(), date, slot);
     }
 
     /**

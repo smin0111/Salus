@@ -530,12 +530,12 @@ export default function AppNavigator() {
           }}
           webMode={true} />;
       case 'calendar':
-        return <CalendarScreen mealData={mealData} mealWriteVersion={mealWriteVersion} onMealsLoaded={onMealsLoaded}
+        return <CalendarScreen mealData={mealData} mealWriteVersion={mealWriteVersion} onMealsLoaded={onMealsLoaded} onMealChanged={onMealSaved}
           isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health':
         return <HealthScreen healthProfile={healthProfile} setHealthProfile={setHealthProfile} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health-checkup':
-        return <HealthCheckupScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
+        return <HealthCheckupScreen key={requestGeneration} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'account-settings':
         return <AccountSettingsScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'login':

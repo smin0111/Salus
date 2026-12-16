@@ -10,6 +10,7 @@ import com.salus.healthytable.service.MealLogService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
@@ -22,6 +23,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * {@link MealLogController} 테스트입니다.
@@ -37,6 +40,20 @@ class MealLogControllerTest {
             userRepository,
             authenticatedUserProvider,
             consentService);
+
+    @Test
+    void deletingASlotUsesTheAuthenticatedMemberAndDoesNotRequireNewConsent() throws Exception {
+        User user = user(1L);
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(delete("/api/meallogs/2026-07-03/lunch"))
+                .andExpect(status().isNoContent());
+
+        verify(mealLogService).deleteMeal(user, LocalDate.of(2026, 7, 3), "lunch");
+        verifyNoInteractions(consentService);
+    }
 
     // 식단 조회는 현재 로그인 사용자의 기록을 반환해야 합니다.
     @Test

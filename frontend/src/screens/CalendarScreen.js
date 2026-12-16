@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
-import { getActivities, getMealLogs, getMonthlyMealAnalysis } from '../api/meals';
-import { isAuthError } from '../utils/apiError';
+import { deleteMealSlot, getActivities, getMealLogs, getMonthlyMealAnalysis } from '../api/meals';
+import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import {
   Button,
   Card,
@@ -49,13 +49,15 @@ const snackNames = value => {
     .map(name => name.trim());
 };
 
+const aiFieldFor = slot => `isAi${slot.charAt(0).toUpperCase()}${slot.slice(1)}`;
+
 /**
  * 식단 기록(캘린더) 화면입니다.
  * 오늘/주간/월간 보기로 끼니별 기록과 칼로리, AI 추천 여부, 저장된 레시피 상세를 보여 주고,
  * 월간 AI 식단 총평을 함께 표시합니다. 식사 추가 버튼은 AI 채팅으로 이동해 추천을 요청합니다.
  */
-export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoaded, onToggleSidebar, onNavigate, webMode = false }) {
-  const { isLoggedIn, token, user } = useAuth();
+export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoaded, onMealChanged, onToggleSidebar, onNavigate, webMode = false }) {
+  const { isLoggedIn, token, user, requestGeneration, isCurrentSession } = useAuth();
   const [view, setView] = useState('today');
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [displayMonth, setDisplayMonth] = useState(new Date());
@@ -70,6 +72,8 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
   const [mealError, setMealError] = useState(null);
   const [activityError, setActivityError] = useState(null);
   const [expandedMeal, setExpandedMeal] = useState(null);
+  const [mealDeletion, setMealDeletion] = useState(null);
+  const deletionRequest = useRef(null);
 
   // 식단 기록과 활동 기록을 불러와 화면에서 쓰기 쉬운 "날짜 → 기록" 형태로 바꿉니다.
   const loadMeals = () => {
@@ -164,7 +168,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
   const recordedDays = Object.entries(mealData).filter(([date, meal]) =>
     date.startsWith(displayedMonthKey) && (meal.breakfast || meal.lunch || meal.dinner || meal.snacks?.length)
   ).length;
-  const analysisKey = isLoggedIn && user?.id != null ? `${user.id}/${displayedMonthKey}` : null;
+  const analysisKey = isLoggedIn && user?.id != null ? `${user.id}/${displayedMonthKey}/${mealWriteVersion}` : null;
   const visibleAnalysis = monthlyAnalysis?.key === analysisKey ? monthlyAnalysis : null;
 
   useEffect(() => {
@@ -192,6 +196,37 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
   const chooseDate = date => {
     setSelectedDate(date);
     setExpandedMeal(null);
+    setMealDeletion(current => current?.pending ? current : null);
+  };
+
+  const confirmMealDeletion = async selection => {
+    if (!token || deletionRequest.current || !isCurrentSession(selection.generation)) return;
+    deletionRequest.current = selection;
+    setMealDeletion({ ...selection, pending: true, error: null });
+    try {
+      await deleteMealSlot(selection.date, selection.slot, token, selection.generation);
+      if (!isCurrentSession(selection.generation)) return;
+      onMealChanged(records => {
+        const previous = records[selection.date];
+        if (!previous) return records;
+        const mealDetails = { ...previous.mealDetails };
+        delete mealDetails[selection.slot];
+        const cleared = selection.slot === 'snacks' ? { snacks: [] } : {
+          [selection.slot]: null,
+          [`${selection.slot}Calories`]: null,
+          [aiFieldFor(selection.slot)]: false,
+        };
+        return { ...records, [selection.date]: { ...previous, ...cleared, mealDetails } };
+      });
+      setMealDeletion(current => current?.date === selection.date && current?.slot === selection.slot ? null : current);
+    } catch (error) {
+      if (!isCurrentSession(selection.generation)) return;
+      setMealDeletion(current => current?.date === selection.date && current?.slot === selection.slot ? {
+        ...selection, pending: false, error: getApiErrorMessage(error, '기록을 삭제하지 못했어요. 다시 시도해 주세요.'),
+      } : current);
+    } finally {
+      if (deletionRequest.current === selection) deletionRequest.current = null;
+    }
   };
 
   const navigateMonth = delta => {
@@ -215,10 +250,12 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
       ? selectedMeal.snacks?.join(', ')
       : selectedMeal[slot.id];
     const calorie = selectedMeal[`${slot.id}Calories`];
-    const aiField = `isAi${slot.id.charAt(0).toUpperCase()}${slot.id.slice(1)}`;
+    const aiField = aiFieldFor(slot.id);
     const details = selectedMeal.mealDetails?.[slot.id];
     const fullText = typeof details?.fullText === 'string' ? details.fullText : '';
-    const expanded = expandedMeal === slot.id;
+    const expanded = !!fullText && expandedMeal === slot.id;
+    const deletion = mealDeletion?.date === selectedKey && mealDeletion?.slot === slot.id
+      && mealDeletion?.generation === requestGeneration ? mealDeletion : null;
     return (
       <View key={slot.id} style={styles.mealRow}>
         <View style={styles.mealTop}>
@@ -232,17 +269,33 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
           </View>
           {!!calorie && <Text style={styles.calorie}>{calorie} kcal</Text>}
         </View>
-        {(!content || fullText) && (
-          <View style={styles.mealActions}>
-            {!!fullText && (
-              <Button variant="ghost" size="sm" label={expanded ? '레시피 접기' : '레시피 보기'}
-                onPress={() => setExpandedMeal(expanded ? null : slot.id)} accessibilityState={{ expanded }} />
-            )}
-            {!content && (
-              <Button variant="secondary" size="sm" icon="add" label="식사 추가"
-                accessibilityLabel={`${slot.label} 식사 추가`}
-                onPress={() => askAi(`${dateLabel(selectedDate)} ${slot.label} 식사를 추천하고 식단에 저장할 수 있게 도와줘`)} />
-            )}
+        <View style={styles.mealActions}>
+          {!!fullText && (
+            <Button variant="ghost" size="sm" label={expanded ? '레시피 접기' : '레시피 보기'}
+              onPress={() => setExpandedMeal(expanded ? null : slot.id)} accessibilityState={{ expanded }} />
+          )}
+          {!content && (
+            <Button variant="secondary" size="sm" icon="add" label="식사 추가"
+              accessibilityLabel={`${slot.label} 식사 추가`}
+              onPress={() => askAi(`${dateLabel(selectedDate)} ${slot.label} 식사를 추천하고 식단에 저장할 수 있게 도와줘`)} />
+          )}
+          {!!(content || details || calorie != null || selectedMeal[aiField]) && !deletion && (
+            <Button variant="ghost" size="sm" label="기록 삭제"
+              accessibilityLabel={`${slot.label} 기록 삭제`}
+              disabled={mealDeletion?.generation === requestGeneration && mealDeletion?.pending}
+              onPress={() => setMealDeletion({ date: selectedKey, slot: slot.id, generation: requestGeneration })} />
+          )}
+        </View>
+        {deletion && (
+          <View style={styles.inlineRecipe}>
+            <Text style={styles.mealTitle}>{dateLabel(selectedDate)} {slot.label} 기록을 삭제할까요?</Text>
+            {slot.id === 'snacks' && <Text style={styles.inlineRecipeText}>이날 저장한 간식을 모두 삭제해요.</Text>}
+            {!!deletion.error && <Text accessibilityRole="alert" style={styles.inlineRecipeText}>{deletion.error}</Text>}
+            <View style={styles.confirmActions}>
+              <Button variant="secondary" size="sm" label="취소" disabled={deletion.pending} onPress={() => setMealDeletion(null)} />
+              <Button variant="danger" size="sm" label={deletion.pending ? '삭제 중' : '삭제'}
+                disabled={deletion.pending} onPress={() => confirmMealDeletion(deletion)} />
+            </View>
           </View>
         )}
         {expanded && (
@@ -458,6 +511,7 @@ const styles = StyleSheet.create({
   mealValue: { ...typography.body, color: color.textSecondary, marginTop: spacing.xxs },
   calorie: { ...typography.bodySmall, color: color.textSecondary },
   mealActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs, marginLeft: 28 },
+  confirmActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
   inlineRecipe: { marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.sm, backgroundColor: color.canvasMuted },
   inlineRecipeText: { ...typography.body, color: color.textSecondary, marginTop: spacing.xs },
   analysisSection: { marginTop: spacing.xxl, gap: spacing.sm },
