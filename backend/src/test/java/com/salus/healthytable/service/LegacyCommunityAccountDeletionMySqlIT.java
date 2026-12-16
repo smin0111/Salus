@@ -2,6 +2,8 @@ package com.salus.healthytable.service;
 
 import com.salus.healthytable.config.TimeConfig;
 import com.salus.healthytable.dto.UserDataSummaryDTO;
+import com.salus.healthytable.repository.ChatSessionRepository;
+import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,13 +13,22 @@ import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabas
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 예전 커뮤니티 API를 없앤 뒤에도 남아 있는 예전 글·댓글·좋아요·공유 기록이 회원 탈퇴 때 실제 MySQL에서 FK 오류 없이 정리되는지 확인합니다.
@@ -30,9 +41,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   mvn -Dtest=LegacyCommunityAccountDeletionMySqlIT test
  * 결과에서 Tests run이 0보다 크고 Skipped가 0인지 확인해야 실제로 실행된 것입니다.
  */
-@DataJpaTest
+@DataJpaTest(properties = "app.recipe-work.redis-enabled=false")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({UserAccountService.class, TimeConfig.class})
+@Import({UserAccountService.class, RecipeWorkSessionService.class, TimeConfig.class, JacksonAutoConfiguration.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @EnabledIfEnvironmentVariable(named = "SALUS_IT_MYSQL_URL", matches = "jdbc:mysql:.+")
 class LegacyCommunityAccountDeletionMySqlIT {
@@ -49,9 +60,10 @@ class LegacyCommunityAccountDeletionMySqlIT {
         registry.add("spring.flyway.enabled", () -> "true");
     }
 
-    // 탈퇴 시 레시피 작업 세션(Redis) 정리는 이 테스트 범위가 아니라 가짜로 둡니다.
-    @MockBean
-    private RecipeWorkSessionService recipeWorkSessionService;
+    @MockBean private StringRedisTemplate redis;
+    @Autowired private RecipeWorkSessionService recipeWorkSessionService;
+    @Autowired private ChatSessionRepository chatSessions;
+    @Autowired private PlatformTransactionManager transactions;
 
     @Autowired
     private UserAccountService userAccountService;
@@ -62,6 +74,55 @@ class LegacyCommunityAccountDeletionMySqlIT {
     private Long leaver;
     private Long other;
     private Long recipe;
+
+    @Test
+    void delayedRecipeWriteCannotRecreateWorkStateAfterAccountDeletion() throws Exception {
+        Long deletedSession = insertSession(leaver);
+        Long otherSession = insertSession(other);
+        recipeWorkSessionService.saveRecommendation(leaver, deletedSession, "탈퇴 전에 만든 레시피");
+        recipeWorkSessionService.saveRecommendation(other, otherSession, "다른 회원 레시피");
+        assertThat(recipeWorkSessionService.find(leaver, deletedSession)).isPresent();
+
+        var deletionFlushed = new CountDownLatch(1);
+        var allowCommit = new CountDownLatch(1);
+        var lateWriteStarted = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var deleting = executor.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                userAccountService.deleteAccount(leaver);
+                chatSessions.flush();
+                deletionFlushed.countDown();
+                try {
+                    assertThat(allowCommit.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+            }));
+            assertThat(deletionFlushed.await(10, TimeUnit.SECONDS)).isTrue();
+            var lateWrite = executor.submit(() -> {
+                lateWriteStarted.countDown();
+                recipeWorkSessionService.saveRecommendation(leaver, deletedSession, "늦게 끝난 레시피");
+            });
+            assertThat(lateWriteStarted.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> lateWrite.get(250, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+            allowCommit.countDown();
+            deleting.get(10, TimeUnit.SECONDS);
+            lateWrite.get(10, TimeUnit.SECONDS);
+            assertThat(recipeWorkSessionService.find(leaver, deletedSession)).isEmpty();
+            assertThat(recipeWorkSessionService.find(other, otherSession)).isPresent();
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
+            recipeWorkSessionService.clear(other, otherSession);
+        }
+    }
+
+    private Long insertSession(Long memberId) {
+        jdbc.update("INSERT INTO chat_sessions (user_id, title) VALUES (?, ?)", memberId, "임시 작업 상태 테스트");
+        return jdbc.queryForObject("SELECT MAX(id) FROM chat_sessions WHERE user_id = ?", Long.class, memberId);
+    }
 
     @BeforeEach
     void setUp() {

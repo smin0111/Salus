@@ -58,6 +58,20 @@ class ConsentServiceTest {
         assertThat(service.status(1L).required()).isTrue();
     }
 
+    @Test
+    void previousPrivacyConsentCannotBeReusedForTheVoicePolicy() {
+        when(repository.existsByUserIdAndConsentTypeAndVersion(eq(1L), any(), anyString())).thenReturn(true);
+        when(repository.existsByUserIdAndConsentTypeAndVersion(1L, ConsentType.PRIVACY, "2026-12-13")).thenReturn(false);
+
+        assertThat(service.status(1L).versions()).containsEntry(ConsentType.PRIVACY, "2026-12-13");
+        assertThat(service.status(1L).required()).isTrue();
+        assertThatThrownBy(() -> service.agree(1L,
+                new ConsentService.AgreeRequest("2026-10-31", "2026-10-31", "2026-10-29", true)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(repository, never()).insertIfAbsent(any(), any(), any(), any());
+    }
+
     // 현재 버전에 모두 동의하면 네 종류를 "없으면 넣기"로 기록합니다(동시 요청 안전성은 ConsentMySqlIT에서 확인).
     @Test
     void agreeInsertsAllCurrentVersionsIfAbsent() {

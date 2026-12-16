@@ -8,6 +8,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -15,6 +16,7 @@ import reactor.core.publisher.Mono;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * 로컬 LLM 서버(Ollama)의 /api/chat을 호출하는 일반 채팅용 {@link LlmService} 구현체입니다.
@@ -29,6 +31,7 @@ import java.util.Map;
 public class OllamaLlmService implements LlmService {
 
     private final WebClient webClient;
+    private final Mono<Void> voiceModelPreparation;
 
     // 사용할 모델 이름(application.properties의 ollama.model, 현재 기본 설정은 qwen3:8b)
     @Value("${ollama.model:gemma2}")
@@ -45,6 +48,23 @@ public class OllamaLlmService implements LlmService {
 
     public OllamaLlmService(WebClient webClient) {
         this.webClient = webClient;
+        this.voiceModelPreparation = Mono.defer(() -> webClient.post()
+                .uri(primaryUrl)
+                .bodyValue(Map.of("model", ollamaModel, "stream", false))
+                .retrieve()
+                .toBodilessEntity()
+                .then())
+                .timeout(Duration.ofSeconds(25))
+                .onErrorResume(error -> {
+                    log.debug("[Ollama] Voice model preparation unavailable. category={}", error.getClass().getSimpleName());
+                    return Mono.empty();
+                })
+                .cache(Duration.ofSeconds(30));
+    }
+
+    @Override
+    public Mono<Void> prepareVoiceModel() {
+        return voiceModelPreparation;
     }
 
     /**
@@ -68,36 +88,7 @@ public class OllamaLlmService implements LlmService {
      */
     @Override
     public Mono<String> getChatResponse(Task task, String currentMessage, List<ChatDto.Message> history) {
-        List<OllamaMessage> messages = new java.util.ArrayList<>();
-        messages.add(new OllamaMessage("system", systemInstructionFor(task)));
-
-        if (history != null) {
-            for (ChatDto.Message msg : history) {
-                // 클라이언트의 "model" 역할은 Ollama 형식의 "assistant"로 바꿉니다.
-                String role = "user".equals(msg.getRole()) ? "user" : "assistant";
-                messages.add(new OllamaMessage(role, msg.getContent()));
-            }
-        }
-        messages.add(new OllamaMessage("user", currentMessage));
-
-        OllamaRequest request = new OllamaRequest(
-                ollamaModel,
-                messages,
-                false,
-                thinkingSettingFor(ollamaModel),
-                Map.of(
-                        "temperature", 0.1,
-                        "top_p", 0.65,
-                        "num_predict", task == Task.VOICE_COOKING ? 80 : 700),
-                switch (task) {
-                    case RECIPE_CONTINUITY -> RecipeContinuityService.DECISION_SCHEMA;
-                    case RECIPE_MEMORY_INTENT -> RecipeContinuityService.MEMORY_INTENT_SCHEMA;
-                    case RECIPE_COOKING_REPORT -> RecipeContinuityService.COOKING_REPORT_SCHEMA;
-                    case RECIPE_QUANTITY_OPERATION -> RecipeContinuityService.QUANTITY_OPERATION_SCHEMA;
-                    case VOICE_COOKING -> VoiceCookingService.SCHEMA;
-                    default -> null;
-                });
-
+        OllamaRequest request = buildRequest(task, currentMessage, history, false);
         log.info("[Ollama] Initiating request to primary instance using model: {}...", ollamaModel);
 
         // 1차 메인 로컬 AI 인스턴스 호출 (Port 11434)
@@ -109,10 +100,10 @@ public class OllamaLlmService implements LlmService {
                 .bodyToMono(OllamaResponse.class)
                 .timeout(Duration.ofSeconds(ollamaTimeoutSeconds))
                 .map(response -> {
-                    if (response != null && response.getMessage() != null && response.getMessage().getContent() != null) {
+                    if (response.getMessage() != null && response.getMessage().getContent() != null) {
                         return sanitizeReply(task, response.getMessage().getContent());
                     }
-                    throw new RuntimeException("Primary instance returned empty response");
+                    throw new IllegalStateException("Primary instance returned empty response");
                 })
                 .onErrorResume(primaryError -> {
                     if (secondaryUrl == null || secondaryUrl.isBlank() || secondaryUrl.equals(primaryUrl)) {
@@ -129,14 +120,8 @@ public class OllamaLlmService implements LlmService {
                             .retrieve()
                             .bodyToMono(OllamaResponse.class)
                             .timeout(Duration.ofSeconds(ollamaTimeoutSeconds))
-                            .map(response -> {
-                                if (response != null && response.getMessage() != null && response.getMessage().getContent() != null) {
-                                    log.info("[Ollama] Secondary instance fallback call succeeded.");
-                                    return sanitizeReply(task, response.getMessage().getContent());
-                                }
-                                return SECONDARY_EMPTY_REPLY;
-                            })
-                            // 1차, 2차 로컬 인스턴스가 모두 다운된 경우의 최종 예외 처리
+                            .map(response -> response.getMessage() != null && response.getMessage().getContent() != null
+                                    ? sanitizeReply(task, response.getMessage().getContent()) : SECONDARY_EMPTY_REPLY)
                             .onErrorResume(secondaryError -> {
                                 log.error("[Ollama] Both configured instances are unavailable. category={}",
                                         secondaryError.getClass().getSimpleName());
@@ -145,12 +130,90 @@ public class OllamaLlmService implements LlmService {
                 });
     }
 
+    private OllamaRequest buildRequest(Task task, String currentMessage, List<ChatDto.Message> history, boolean stream) {
+        List<OllamaMessage> messages = new java.util.ArrayList<>();
+        messages.add(new OllamaMessage("system", systemInstructionFor(task)));
+
+        if (history != null) {
+            for (ChatDto.Message msg : history) {
+                // 클라이언트의 "model" 역할은 Ollama 형식의 "assistant"로 바꿉니다.
+                String role = "user".equals(msg.getRole()) ? "user" : "assistant";
+                messages.add(new OllamaMessage(role, msg.getContent()));
+            }
+        }
+        messages.add(new OllamaMessage("user", currentMessage));
+
+        return new OllamaRequest(
+                ollamaModel,
+                messages,
+                stream,
+                thinkingSettingFor(ollamaModel),
+                Map.of(
+                        "temperature", 0.1,
+                        "top_p", 0.65,
+                        "num_predict", task == Task.VOICE_COOKING ? 80 : 700),
+                switch (task) {
+                    case RECIPE_CONTINUITY -> RecipeContinuityService.DECISION_SCHEMA;
+                    case RECIPE_MEMORY_INTENT -> RecipeContinuityService.MEMORY_INTENT_SCHEMA;
+                    case RECIPE_MEMORY_CHANGE -> RecipeContinuityService.MEMORY_CHANGE_SCHEMA;
+                    case RECIPE_COOKING_REPORT -> RecipeContinuityService.COOKING_REPORT_SCHEMA;
+                    case RECIPE_QUANTITY_OPERATION -> RecipeContinuityService.QUANTITY_OPERATION_SCHEMA;
+                    case VOICE_COOKING -> VoiceCookingService.SCHEMA;
+                    default -> null;
+                });
+
+    }
+
+    @Override
+    public Mono<String> streamConversation(String prompt, List<ChatDto.Message> history, Consumer<String> onText) {
+        return Mono.defer(() -> {
+            var request = buildRequest(Task.CONVERSATION, prompt, history, true);
+            var text = new StringBuilder();
+            return readConversationStream(primaryUrl, request, text, onText)
+                    .onErrorResume(error -> {
+                        if (!text.isEmpty() || secondaryUrl == null || secondaryUrl.isBlank() || secondaryUrl.equals(primaryUrl)) {
+                            return Mono.error(error);
+                        }
+                        return readConversationStream(secondaryUrl, request, new StringBuilder(), onText);
+                    })
+                    .onErrorResume(error -> {
+                        log.warn("[Ollama] Chat stream did not complete. category={}", error.getClass().getSimpleName());
+                        return Mono.just(UNAVAILABLE_REPLY);
+                    });
+        });
+    }
+
+    private Mono<String> readConversationStream(String url, OllamaRequest request, StringBuilder text, Consumer<String> onText) {
+        return webClient.post()
+                .uri(url)
+                .accept(MediaType.APPLICATION_NDJSON)
+                .bodyValue(request)
+                .retrieve()
+                .bodyToFlux(OllamaResponse.class)
+                .takeUntil(OllamaResponse::isDone)
+                .doOnNext(frame -> {
+                    String content = frame.getMessage() == null ? null : frame.getMessage().getContent();
+                    if (content != null && !content.isEmpty()) {
+                        text.append(content);
+                        onText.accept(text.toString());
+                    }
+                })
+                .last()
+                .timeout(Duration.ofSeconds(ollamaTimeoutSeconds))
+                .map(frame -> {
+                    String reply = sanitizeReply(Task.CONVERSATION, text.toString());
+                    if (!frame.isDone() || reply.isBlank()) throw new IllegalStateException("Incomplete Ollama chat stream");
+                    return reply;
+                });
+    }
+
     // 답변에서 이모지를 제거하고 불필요한 공백을 정리합니다.
     private String sanitizeReply(Task task, String reply) {
         if (reply == null) {
             return "";
         }
-        if (task == Task.RECIPE_CONTINUITY || task == Task.RECIPE_MEMORY_INTENT || task == Task.RECIPE_COOKING_REPORT
+        if (task == Task.RECIPE_CONTINUITY || task == Task.RECIPE_MEMORY_INTENT
+                || task == Task.RECIPE_MEMORY_CHANGE || task == Task.RECIPE_COOKING_REPORT
                 || task == Task.RECIPE_QUANTITY_OPERATION || task == Task.VOICE_COOKING) {
             return reply.trim(); // JSON 문자열 안의 발화 근거는 사용자가 보낸 원문과 대조합니다.
         }
@@ -171,6 +234,7 @@ public class OllamaLlmService implements LlmService {
             case MEAL_LOG_SUMMARY -> mealLogSummaryInstruction();
             case RECIPE_CONTINUITY -> RecipeContinuityService.INSTRUCTION;
             case RECIPE_MEMORY_INTENT -> RecipeContinuityService.MEMORY_INTENT_INSTRUCTION;
+            case RECIPE_MEMORY_CHANGE -> RecipeContinuityService.MEMORY_CHANGE_INSTRUCTION;
             case RECIPE_COOKING_REPORT -> RecipeContinuityService.COOKING_REPORT_INSTRUCTION;
             case RECIPE_QUANTITY_OPERATION -> RecipeContinuityService.QUANTITY_OPERATION_INSTRUCTION;
             case VOICE_COOKING -> VoiceCookingService.INSTRUCTION;
@@ -218,6 +282,8 @@ public class OllamaLlmService implements LlmService {
                 - "안녕", "넌 누구야"처럼 인사하거나 정체를 물을 때만 "안녕하세요, 저는 Salus예요"처럼 짧게 소개하세요.
                 - 기분·잡담·질문에는 자기소개와 인사 없이 첫 문장부터 바로 답하세요.
                 - 이모지와 영어 표현을 쓰지 마세요.
+                - 짧은 답변은 문장으로 끝내세요. 여러 내용을 구분해야 할 때만 짧은 마크다운 제목과 목록을 쓰세요.
+                - 꼭 눈에 띄어야 할 핵심 표현만 **굵게** 표시하세요.
 
                 [정확성]
                 - 확실히 아는 것만 말하세요. 식재료의 정체·다른 이름·분류, 영양 수치, 칼로리처럼 사실을 묻는데 확실하지 않으면 지어내지 말고 "확실하지 않아요"라고 말하세요.
@@ -226,6 +292,7 @@ public class OllamaLlmService implements LlmService {
 
                 [메뉴 추천]
                 - "뭐 먹을까", "점심 추천"처럼 메뉴를 물으면 메뉴 3개 이내를 제안하고, 메뉴마다 왜 좋은지 한 문장씩만 붙이세요.
+                - 메뉴 추천은 "추천 메뉴예요."로 시작하고, 메뉴를 하나만 제안하더라도 각 후보는 "1. **요리 이름** – 이유" 형식으로 적으세요. 사용자가 번호로 고를 수 있게 합니다.
                 - 사용자가 거절하거나 불만을 말하면("귀찮아", "별로야") 먼저 인정하고 더 쉬운 다른 메뉴를 제안하세요. 같은 메뉴를 다시 권하지 마세요.
                 - 야외·도시락·이동 중이면 휴대성, 식어도 맛있는지, 손에 덜 묻는지를 먼저 고려하세요.
 

@@ -36,7 +36,7 @@ class ChatFollowUpApprovedAdjustmentTest {
             mock(LlmService.class), workSessions, mock(MealLogService.class), mock(UserRepository.class),
             mock(ChatSessionService.class), mock(RecipeGenerationCoordinator.class), mock(RecipeResponseSanitizer.class),
             mock(ChatRequestParser.class), mock(RecipeReplyParser.class), mock(ChatSafetyContextService.class),
-            approvedRecipeService, Clock.systemDefaultZone());
+            approvedRecipeService, mock(ChatRecipeCardService.class), Clock.systemDefaultZone());
 
     // 직전 레시피가 김치찌개여도 "불닭계란말이 레시피"는 새 요리 요청입니다. 아주 맵게 조정한 김치찌개를 내면 안 됩니다.
     @Test

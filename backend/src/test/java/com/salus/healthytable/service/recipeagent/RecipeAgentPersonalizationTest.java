@@ -852,8 +852,10 @@ class RecipeAgentPersonalizationTest {
     @Test
     void ttlExpiryDropsStaleHealthSnapshotBeforeNextOperationalRequest() {
         MutableClock mutableClock = new MutableClock(Instant.parse("2026-07-21T00:00:00Z"), ZoneId.of("Asia/Seoul"));
+        var chatSessions = mock(com.salus.healthytable.repository.ChatSessionRepository.class);
+        when(chatSessions.lockOwnedSession(77L, 1L)).thenReturn(Optional.of(new com.salus.healthytable.domain.ChatSession()));
         RecipeWorkSessionService workSessions = new RecipeWorkSessionService(
-                mock(StringRedisTemplate.class), new ObjectMapper().findAndRegisterModules(), mutableClock);
+                mock(StringRedisTemplate.class), new ObjectMapper().findAndRegisterModules(), mutableClock, chatSessions, true);
         Map<String, Object> stale = agentSessionMap(tunaKimbap());
         stale.put("contextSnapshot", Map.of(
                 "allergies", List.of("깻잎"),

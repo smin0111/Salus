@@ -18,20 +18,21 @@ function readTabId() {
     return null;
 }
 
-function rememberInTab(id) {
+function rememberId(id) {
+    inMemoryId = id;
     try {
         if (typeof window !== 'undefined') window.sessionStorage?.setItem(STORAGE_KEY, id);
     } catch {
         // 메모리에 저장된 번호는 현재 화면에서 계속 사용할 수 있습니다.
     }
+    return id;
 }
 
 async function readOrCreateId() {
     try {
         const existing = await SafeStorage.getItem(STORAGE_KEY);
         if (existing && VALID_ID.test(existing)) {
-            inMemoryId = existing;
-            return existing;
+            return rememberId(existing);
         }
     } catch {
         // 기본 저장소를 읽지 못해도 아래에서 탭 또는 메모리의 번호를 사용합니다.
@@ -50,14 +51,12 @@ async function readOrCreateId() {
         await SafeStorage.setItem(STORAGE_KEY, inMemoryId);
         const saved = await SafeStorage.getItem(STORAGE_KEY);
         if (saved && VALID_ID.test(saved)) {
-            inMemoryId = saved;
-            return saved;
+            return rememberId(saved);
         }
     } catch {
         // 쓰기나 확인이 실패한 경우에도 새 번호를 만들지 않습니다.
     }
-    rememberInTab(inMemoryId);
-    return inMemoryId;
+    return rememberId(inMemoryId);
 }
 
 export function getGuestSearchId() {

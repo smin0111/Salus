@@ -4,6 +4,7 @@ import com.salus.healthytable.domain.ChatMessage;
 import com.salus.healthytable.domain.ChatSession;
 import com.salus.healthytable.dto.ChatDto;
 import com.salus.healthytable.dto.ChatHistoryMessageDTO;
+import com.salus.healthytable.exception.GlobalExceptionHandler;
 import com.salus.healthytable.repository.ChatMessageRepository;
 import com.salus.healthytable.repository.ChatSessionRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
@@ -17,13 +18,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -34,6 +38,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * {@link ChatController} 테스트입니다. 입력 검증과 채팅방 소유권 확인을 중심으로 확인합니다.
@@ -59,6 +70,52 @@ class ChatControllerTest {
             chatRateLimitService,
             interruptedRequestMerger,
             chatRecipeCardService);
+
+    @Test
+    void streamWritesPreviewBeforeFinalReplyAndKeepsTheSameRequestPath() throws Exception {
+        var result = Sinks.<ChatDto.Response>one();
+        when(chatService.processChat(eq(Optional.empty()), any(ChatDto.Request.class), any()))
+                .thenAnswer(call -> Mono.defer(() -> {
+                    Consumer<String> onDelta = call.getArgument(2);
+                    onDelta.accept("First sentence.");
+                    return result.asMono();
+                }));
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+        var pending = mvc.perform(post("/api/chat/message")
+                        .header("X-Salus-Chat-Stream", "1")
+                        .contentType("application/json")
+                        .accept("text/event-stream", "application/json")
+                        .content("{\"message\":\"안녕\"}"))
+                .andExpect(request().asyncStarted())
+                .andExpect(header().string("X-Accel-Buffering", "no"))
+                .andExpect(content().contentTypeCompatibleWith("text/event-stream"))
+                .andReturn();
+
+        try {
+            assertThat(pending.getResponse().getContentAsString()).contains("event:delta", "First sentence.")
+                    .doesNotContain("event:done");
+        } finally {
+            result.tryEmitValue(new ChatDto.Response("Final reply"));
+        }
+        mvc.perform(asyncDispatch(pending)).andExpect(status().isOk());
+        assertThat(pending.getResponse().getContentAsString())
+                .containsSubsequence("event:delta", "First sentence.", "event:done", "Final reply");
+    }
+
+    @Test
+    void preflightChatValidationStillReturnsTheJsonErrorContract() throws Exception {
+        MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler()).build()
+                .perform(post("/api/chat/message")
+                        .header("X-Salus-Chat-Stream", "1")
+                        .contentType("application/json")
+                        .accept("text/event-stream", "application/json")
+                        .content("{\"message\":\" \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(jsonPath("$.error").value("BAD_REQUEST"));
+        verifyNoInteractions(chatService);
+    }
 
     // 멈춘 질문이 있으면 새 메시지와 합친 요청으로 처리하고, 없으면 합치기를 건너뜁니다.
     @Test
@@ -400,7 +457,7 @@ class ChatControllerTest {
         controller.deleteSession(7L);
 
         verify(chatSessionRepository).findByIdAndUserId(7L, 1L);
-        verify(recipeWorkSessionService).clear(1L, 7L);
+        verify(recipeWorkSessionService).clearAfterCommit(1L, 7L);
         verify(chatMessageRepository).deleteBySession(session);
         verify(chatSessionRepository).delete(session);
     }

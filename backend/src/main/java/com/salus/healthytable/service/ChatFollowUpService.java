@@ -12,11 +12,13 @@ import com.salus.healthytable.service.recipeagent.RecipeServingsScaler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * 레시피를 추천한 "뒤에" 이어지는 후속 요청을 처리하는 서비스입니다.
@@ -26,7 +28,7 @@ import java.util.Optional;
  * - 직전 레시피를 더 자세히 설명
  * - 재료 대체("두부 대신 닭가슴살") / 재료 제외("양파 빼고")
  * - 식단 캘린더에 저장
- * 모든 후속 요청은 Redis 작업 세션(RecipeWorkSessionService)에 저장된 직전 레시피를 기준으로 동작합니다.
+ * 작업 세션에서 직전 레시피를 읽고, 재료 수정과 조리 질문은 최근 저장 카드에서도 복구할 수 있습니다.
  */
 @Service
 @RequiredArgsConstructor
@@ -43,6 +45,7 @@ public class ChatFollowUpService {
     private final RecipeReplyParser recipeReplyParser;
     private final ChatSafetyContextService chatSafetyContextService;
     private final ApprovedRecipeService approvedRecipeService;
+    private final ChatRecipeCardService chatRecipeCardService;
     private final Clock clock;
 
     /**
@@ -64,22 +67,22 @@ public class ChatFollowUpService {
             return Optional.empty();
         }
         Optional<RecipeWorkSessionDTO> workSession = recipeWorkSessionService.find(userId, chatSession.getId());
-        if (workSession.isEmpty() || workSession.get().getRecipeId() == null) {
+        var previous = workSession.isPresent()
+                ? workSession.filter(work -> work.getRecipeId() != null).map(work -> new ChatRecipeCardService.ApprovedRecipeReference(
+                        work.getRecipeId(), work.getRecipeVersion(), Optional.ofNullable(work.getServings()).orElse(2),
+                        parseStoredSpiceLevel(work.getSpiceLevel())))
+                : chatRecipeCardService.recentApprovedRecipe(userId, chatSession.getId());
+        if (previous.isEmpty()) {
             return Optional.empty();
         }
 
-        RecipeWorkSessionDTO current = workSession.get();
-        int servings = adjustment.get().servings() == null
-                ? Optional.ofNullable(current.getServings()).orElse(2)
-                : adjustment.get().servings();
-        ApprovedRecipeService.SpiceLevel currentSpice = parseStoredSpiceLevel(current.getSpiceLevel());
-        ApprovedRecipeService.SpiceLevel spice = adjustment.get().spiceLevel() == null
-                ? currentSpice
-                : adjustment.get().spiceLevel();
+        var current = previous.get();
+        int servings = Optional.ofNullable(adjustment.get().servings()).orElse(current.servings());
+        var spice = Optional.ofNullable(adjustment.get().spiceLevel()).orElse(current.spice());
         try {
             ApprovedRecipeService.RenderedRecipe rendered = approvedRecipeService.renderApprovedRecipe(
-                    current.getRecipeId(),
-                    current.getRecipeVersion(),
+                    current.recipeId(),
+                    current.version(),
                     servings,
                     spice);
             var medication = chatSafetyContextService.assessRecipeMedication(safetyContext, rendered.recipe());
@@ -347,7 +350,7 @@ public class ChatFollowUpService {
     /**
      * "양파 빼줘", "깻잎 말고 상추 넣어줘", "치즈 넣어줘"를 직전 레시피에 그대로 적용합니다.
      * LLM으로 새로 쓰지 않으므로 바뀌는 것은 요청한 재료뿐이고, 알레르기 판정은 바뀐 결과로 다시 합니다.
-     * 직전 레시피는 로그인 사용자면 작업 세션에서, 게스트면 앱이 보낸 대화 기록의 마지막 레시피 답변에서 찾습니다
+     * 직전 레시피는 로그인 사용자면 작업 세션이나 최근 저장 카드에서, 게스트면 대화 기록에서 찾습니다
      * (2026-11-12 베타: 게스트의 "돼지고기 빼고 2인분으로 바꿔줘"가 일반 대화로 가서 안내 문구만 받음).
      * 직전 레시피가 없거나 읽을 수 없으면 빈 Optional을 반환해 다음 처리 단계로 넘깁니다.
      */
@@ -364,10 +367,10 @@ public class ChatFollowUpService {
         Optional<RecipeWorkSessionDTO> workSession = member
                 ? recipeWorkSessionService.find(userId, chatSession.getId())
                 : Optional.empty();
-        if (member && workSession.isEmpty()) {
-            return Optional.empty();
-        }
-        Recipe base = member ? previousRecipe(workSession.get()) : recipeFromHistory(request.getHistory());
+        Recipe base = member ? workSession.map(this::previousRecipe).orElse(null) : recipeFromHistory(request.getHistory());
+        ChatDto.RecipeCard recoveredCard = member && workSession.isEmpty()
+                ? chatRecipeCardService.recentFollowUpCard(userId, chatSession.getId()).orElse(null) : null;
+        if (recoveredCard != null) base = recipeFromCard(recoveredCard);
         if (base == null || base.getIngredients() == null || base.getIngredients().isEmpty()) {
             return Optional.empty();
         }
@@ -378,7 +381,7 @@ public class ChatFollowUpService {
         // 승인 레시피는 원본에서 그 인분으로 다시 계산하고, 그 밖에는 원래 인분을 알 때만 분량을 비율대로 바꿉니다.
         Optional<Integer> requestedServings = RecipeServingsScaler.requestedServings(request.getMessage());
         if (requestedServings.isPresent() && !requestedServings.get().equals(base.getBaseServings())) {
-            Recipe approvedAt = member ? approvedAtServings(workSession.get(), requestedServings.get()) : null;
+            Recipe approvedAt = workSession.map(work -> approvedAtServings(work, requestedServings.get())).orElse(null);
             if (approvedAt != null) {
                 base = approvedAt;
             } else if (base.getBaseServings() != null && base.getBaseServings() > 0) {
@@ -457,7 +460,8 @@ public class ChatFollowUpService {
         }
         String reply = recipeResponseSanitizer.buildGeneratedRecipeReply(variant);
         // 게스트는 작업 세션이 없어 출처를 다시 읽을 수 없으므로 출처 없이 보여 줍니다(내용은 대화 기록의 레시피 그대로).
-        List<ChatDto.SourceLink> sources = workSession.map(this::previousSources).orElse(List.of());
+        List<ChatDto.SourceLink> sources = recoveredCard == null ? workSession.map(this::previousSources).orElse(List.of())
+                : Optional.ofNullable(recoveredCard.getSources()).orElse(List.of());
         if (member) {
             recipeWorkSessionService.saveRecommendation(userId, chatSession.getId(), reply);
         }
@@ -538,7 +542,7 @@ public class ChatFollowUpService {
         }
         Recipe previous = null;
         if (userId != null && chatSession != null) {
-            previous = recipeWorkSessionService.find(userId, chatSession.getId()).map(this::previousRecipe).orElse(null);
+            previous = previousMemberRecipe(userId, chatSession.getId());
         }
         if (previous == null) {
             previous = recipeFromHistory(request.getHistory());
@@ -552,6 +556,46 @@ public class ChatFollowUpService {
                 ? describeStepValues(previous.getSteps(), heat, time)
                 : describeMethodSteps(previous.getSteps(), methodRoot);
         return Optional.of(new ChatDto.Response(chatSession == null ? null : chatSession.getId(), answer, chatSession != null, false));
+    }
+
+    // 현재 카드의 재료 하나를 묻는 단일 질문만 답합니다. 감사 인사 외 별도 문장이 있으면 기존 대화 흐름으로 넘깁니다.
+    private static final Pattern INGREDIENT_AMOUNT_QUESTION = Pattern.compile(
+            "^(?:(?:네|응|고마워(?:요)?|감사해요|감사합니다)[.!。！]\\s*)?"
+                    + "([\\p{L}][\\p{L} -]{0,39}?)(?:은|는|이|가|을|를)?\\s+"
+                    + "얼마(?:나)?\\s*(?:넣(?:어(?:요)?|나요|죠|으면 돼(?:요)?)|"
+                    + "쓰(?:면 돼(?:요)?|나요|죠)|필요(?:해(?:요)?|한가요))[?？.!。]?$");
+
+    Optional<ChatDto.Response> buildStoredIngredientAmountAnswer(
+            Long userId, ChatSession session, String text, SafetyContext safetyContext) {
+        if (userId == null || session == null || text == null) return Optional.empty();
+        var question = INGREDIENT_AMOUNT_QUESTION.matcher(text.strip());
+        if (!question.matches()) return Optional.empty();
+
+        var card = chatRecipeCardService.recentFollowUpCard(userId, session.getId()).orElse(null);
+        if (card == null) return Optional.empty();
+        var quantityLine = Pattern.compile(Pattern.quote(question.group(1).strip())
+                + "[ \\t]+(?:[0-9¼½¾]|(?:반|한|두|세|네|다섯)[ \\t]+).+");
+        var matches = card.getIngredients().stream()
+                .filter(line -> line != null && quantityLine.matcher(line.strip()).matches())
+                .toList();
+        if (matches.size() != 1) return Optional.empty();
+
+        var sourceTexts = new java.util.ArrayList<>(card.getIngredients());
+        sourceTexts.addAll(card.getSteps());
+        var blocked = chatSafetyContextService.blockFollowUpIfAllergyConflict(safetyContext, card.getTitle(), sourceTexts);
+        if (blocked.isPresent()) {
+            return Optional.of(new ChatDto.Response(session.getId(), blocked.get(), false, false));
+        }
+        var medication = chatSafetyContextService.assessRecipeMedication(safetyContext, recipeFromCard(card));
+        if (medication.avoid()) {
+            return Optional.of(new ChatDto.Response(session.getId(), medication.blockedRecipeReply(), false, false));
+        }
+        String prefix = card.getServings() != null && card.getServings() > 0 ? card.getServings() + "인분 기준 " : "이 레시피에는 ";
+        String reply = prefix + matches.get(0).strip() + " 넣어요.";
+        if (!medication.notes().isEmpty()) {
+            reply += "\n\n" + String.join("\n", medication.notes());
+        }
+        return Optional.of(new ChatDto.Response(session.getId(), reply, true, false));
     }
 
     // "반 컵은 종이컵 기준이야?", "1큰술은 몇 ml야?"처럼 분량 단위의 기준을 묻는 질문입니다.
@@ -713,6 +757,7 @@ public class ChatFollowUpService {
                     texts.add(workSession.get().getLastRecommendation());
                 }
             }
+            if (workSession.isEmpty()) previous = recentCardRecipe(userId, chatSession.getId());
         }
         if (previous == null && request != null) {
             previous = recipeFromHistory(request.getHistory());
@@ -779,6 +824,29 @@ public class ChatFollowUpService {
         }
     }
 
+    private Recipe previousMemberRecipe(Long userId, Long sessionId) {
+        Optional<RecipeWorkSessionDTO> work = recipeWorkSessionService.find(userId, sessionId);
+        return work.isPresent() ? previousRecipe(work.get()) : recentCardRecipe(userId, sessionId);
+    }
+
+    private Recipe recentCardRecipe(Long userId, Long sessionId) {
+        return chatRecipeCardService.recentFollowUpCard(userId, sessionId).map(this::recipeFromCard).orElse(null);
+    }
+
+    private Recipe recipeFromCard(ChatDto.RecipeCard card) {
+        Recipe recipe = new Recipe();
+        recipe.setTitle(card.getTitle());
+        recipe.setIngredients(card.getIngredients());
+        recipe.setSteps(card.getSteps());
+        recipe.setBaseServings(card.getServings());
+        recipe.setCalories(card.getCalories());
+        recipe.setCaloriesPerServing(card.getCaloriesPerServing());
+        recipe.setDifficulty(card.getDifficulty());
+        recipe.setCookingTime(card.getCookingTime());
+        recipe.setImageUrl(card.getImageUrl());
+        return recipe;
+    }
+
     // 직전 레시피가 승인 레시피면 원본에서 요청한 인분으로 다시 계산합니다. 승인 레시피가 아니거나 계산할 수 없으면 null입니다.
     private Recipe approvedAtServings(RecipeWorkSessionDTO workSession, int servings) {
         if (workSession.getRecipeId() == null || agentRecipe(workSession.getAgentSession()) != null) {
@@ -833,7 +901,7 @@ public class ChatFollowUpService {
         }
         Recipe base;
         if (userId != null && chatSessionId != null) {
-            base = recipeWorkSessionService.find(userId, chatSessionId).map(this::previousRecipe).orElse(null);
+            base = previousMemberRecipe(userId, chatSessionId);
         } else {
             base = recipeFromHistory(request.getHistory());
         }
@@ -904,14 +972,18 @@ public class ChatFollowUpService {
     /**
      * 직전 추천 레시피를 식단 캘린더에 저장합니다.
      * 메시지에 "아침"/"저녁"이 있으면 그 끼니, 없으면 점심으로 저장하고, "내일"이 있으면 내일 날짜로 저장합니다.
-     * 저장 후에는 작업 세션을 비웁니다.
+     * 임시 추천을 사용했다면 저장 커밋 후 작업 세션을 비웁니다.
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Optional<ChatDto.Response> saveCurrentRecommendation(Long userId, ChatSession chatSession, String saveRequest) {
-        Optional<RecipeWorkSessionDTO> workSession = recipeWorkSessionService.find(userId, chatSession.getId());
-        if (workSession.isEmpty() || workSession.get().getLastRecommendation() == null) {
+        Long sessionId = chatSession.getId();
+        String recommendation = recipeWorkSessionService.find(userId, sessionId)
+                .map(RecipeWorkSessionDTO::getLastRecommendation).filter(text -> !text.isBlank()).orElse(null);
+        ChatDto.RecipeCard stored = recommendation == null
+                ? chatRecipeCardService.recentFollowUpCard(userId, sessionId).orElse(null) : null;
+        if (recommendation == null && stored == null) {
             return Optional.of(new ChatDto.Response(
-                    chatSession.getId(),
+                    sessionId,
                     "저장할 추천 결과를 찾지 못했습니다. 레시피를 추천받은 후 저장해 주세요.",
                     false,
                     false));
@@ -919,39 +991,39 @@ public class ChatFollowUpService {
 
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다."));
-        String recommendation = workSession.get().getLastRecommendation();
-        MealSlot slot = resolveMealSlot(saveRequest + "\n" + recommendation);
-        String title = recipeReplyParser.extractRecipeTitle(recommendation);
+        MealSlot slot = resolveMealSlot(saveRequest);
+        String title = stored == null ? recipeReplyParser.extractRecipeTitle(recommendation) : stored.getTitle();
+        Integer calories = stored == null ? recipeReplyParser.extractCalories(recommendation) : stored.getCaloriesPerServing();
+        String fullText = stored == null ? recommendation
+                : recipeResponseSanitizer.buildStoredRecipeReply(recipeFromCard(stored), stored.getSafetyNotes());
 
         MealLogDTO dto = new MealLogDTO();
-        dto.setRecordDate(resolveTargetDate(saveRequest + "\n" + recommendation));
+        dto.setRecordDate(resolveTargetDate(saveRequest));
         if ("breakfast".equals(slot.fieldName())) {
             dto.setBreakfast(title);
-            dto.setBreakfastCalories(recipeReplyParser.extractCalories(recommendation));
+            dto.setBreakfastCalories(calories);
             dto.setIsAiBreakfast(true);
-            // 레시피 전문을 JSON 문자열로 안전하게 이스케이프(quoteJson)해 상세 정보에 넣습니다.
-            dto.setMealDetails("{\"breakfast\":{\"fullText\":" + recipeReplyParser.quoteJson(recommendation) + "}}");
         } else if ("dinner".equals(slot.fieldName())) {
             dto.setDinner(title);
-            dto.setDinnerCalories(recipeReplyParser.extractCalories(recommendation));
+            dto.setDinnerCalories(calories);
             dto.setIsAiDinner(true);
-            dto.setMealDetails("{\"dinner\":{\"fullText\":" + recipeReplyParser.quoteJson(recommendation) + "}}");
         } else {
             dto.setLunch(title);
-            dto.setLunchCalories(recipeReplyParser.extractCalories(recommendation));
+            dto.setLunchCalories(calories);
             dto.setIsAiLunch(true);
-            dto.setMealDetails("{\"lunch\":{\"fullText\":" + recipeReplyParser.quoteJson(recommendation) + "}}");
         }
+        dto.setMealDetails("{\"" + slot.fieldName() + "\":{\"fullText\":" + recipeReplyParser.quoteJson(fullText) + "}}");
 
         mealLogService.saveOrUpdateMealLog(user, dto);
-        recipeWorkSessionService.clear(userId, chatSession.getId());
+        if (recommendation != null) recipeWorkSessionService.clearAfterCommit(userId, sessionId);
 
         String reply = String.format("%s %s 식단에 '%s'를 저장했습니다.",
                 dto.getRecordDate(),
                 slot.koreanName(),
                 title);
-        return Optional.of(new ChatDto.Response(chatSession.getId(), reply, false, true));
+        return Optional.of(new ChatDto.Response(sessionId, reply, false, true));
     }
+
 
     // "내일"이 포함되어 있으면 내일, 아니면 오늘 날짜를 반환합니다.
     LocalDate resolveTargetDate(String text) {

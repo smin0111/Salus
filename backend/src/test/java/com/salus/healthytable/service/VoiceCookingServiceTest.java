@@ -53,6 +53,9 @@ class VoiceCookingServiceTest {
         assertThatThrownBy(() -> service.open(41L, "card"))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> service.prepare(41L))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
         verifyNoInteractions(cards, voice, llm);
     }
 
@@ -103,7 +106,7 @@ class VoiceCookingServiceTest {
         var recipe = new VoiceCookingService.CookingRecipe("채소 볶음", List.of("양파를 썰어요.", "양파를 볶아요."),
                 List.of("양파 반 개"), List.of());
         assertThat(service.respond(41L, UUID.randomUUID(), recipe, 1, audio).block())
-                .isEqualTo(new VoiceCookingService.Turn("양파 반 개", 1, null, false));
+                .isEqualTo(new VoiceCookingService.Turn("양파 반 개", 1, null, false, "잠깐, 양파 양이 얼마야?"));
         assertThat(service.apply(recipe, 0, "다음으로", "{\"action\":\"NEXT\",\"value\":null}").step()).isEqualTo(1);
         assertThat(service.apply(recipe, 0, "다음으로", "{\"action\":0,\"value\":null}").step()).isZero();
     }
@@ -114,7 +117,10 @@ class VoiceCookingServiceTest {
         String incorrectModelEstimate = "{\"action\":\"TIMER\",\"value\":120}";
         assertThat(service.apply(recipe, 0, "3분 타 이먹혀줘", incorrectModelEstimate).timerSeconds()).isEqualTo(180);
         assertThat(service.apply(recipe, 0, "두 분 30초 타이머", incorrectModelEstimate).timerSeconds()).isEqualTo(150);
-        for (String ambiguous : List.of("타이머 켜 줘", "2~3분", "2분~3분", "2분 또는 3분", "1분 반", "1.5분", "3시간")) {
+        assertThat(service.apply(recipe, 0, "2분30초만 맞춰 줘", incorrectModelEstimate).timerSeconds()).isEqualTo(150);
+        assertThat(service.apply(recipe, 0, "타이머 2분.", incorrectModelEstimate).timerSeconds()).isEqualTo(120);
+        for (String ambiguous : List.of("타이머 켜 줘", "2~3분", "2분~3분", "2분 또는 3분", "1분 반", "1.5분", "3시간",
+                "한 분 판 타이머 맞춰줘", "1분 뭔가 30초 타이머", "2분 타이머 아니 3분", "2분 뒤에 타이머 켜 줘")) {
             assertThat(service.apply(recipe, 0, ambiguous, incorrectModelEstimate).timerSeconds()).as(ambiguous).isNull();
         }
     }
@@ -132,6 +138,53 @@ class VoiceCookingServiceTest {
         service.cancel(41L, id);
         assertThat(cancelled).isTrue();
         assertThat(turn.isDisposed()).isTrue();
+    }
+
+    @Test
+    void interruptCancelsCookingModelAfterTranscriptionHasReturned() {
+        UUID id = UUID.randomUUID();
+        var cancelled = new AtomicBoolean();
+        when(llm.getChatResponse(eq(LlmService.Task.VOICE_COOKING), anyString(), eq(List.of())))
+                .thenReturn(Mono.<String>never().doOnCancel(() -> cancelled.set(true)));
+        var recipe = new VoiceCookingService.CookingRecipe("채소 볶음", List.of("양파를 볶아요."), List.of(), List.of());
+        var turn = service.respondToTranscript(41L, id, recipe, 0, "다음 단계로 가 줘").subscribe();
+
+        service.cancel(42L, id);
+        assertThat(cancelled).isFalse();
+        service.cancel(41L, id);
+        assertThat(cancelled).isTrue();
+        assertThat(turn.isDisposed()).isTrue();
+        verifyNoInteractions(voice);
+    }
+
+    @Test
+    void busyCookingModelDoesNotBlockTranscriptionAndCancellationFreesItsSlot() {
+        byte[] audio = {7};
+        UUID firstId = UUID.randomUUID();
+        when(voice.transcribe(audio)).thenReturn(Mono.just("양파는 얼마나 넣어요?"));
+        when(llm.getChatResponse(eq(LlmService.Task.VOICE_COOKING), anyString(), eq(List.of())))
+                .thenReturn(Mono.never());
+        var recipe = new VoiceCookingService.CookingRecipe("채소 볶음", List.of("양파를 볶아요."), List.of(), List.of());
+        var first = service.respondToTranscript(41L, firstId, recipe, 0, "다시 설명해 줘").subscribe();
+        var second = service.respondToTranscript(42L, UUID.randomUUID(), recipe, 0, "다시 설명해 줘").subscribe();
+        try {
+            assertThat(service.transcribe(43L, UUID.randomUUID(), audio).block()).isEqualTo("양파는 얼마나 넣어요?");
+            assertThatThrownBy(() -> service.respondToTranscript(43L, UUID.randomUUID(), recipe, 0, "다시 설명해 줘").block())
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+
+            service.cancel(41L, firstId);
+            var replacement = service.respondToTranscript(43L, UUID.randomUUID(), recipe, 0, "다시 설명해 줘").subscribe();
+            try {
+                assertThat(first.isDisposed()).isTrue();
+                assertThat(replacement.isDisposed()).isFalse();
+            } finally {
+                replacement.dispose();
+            }
+        } finally {
+            first.dispose();
+            second.dispose();
+        }
     }
 
     @Test

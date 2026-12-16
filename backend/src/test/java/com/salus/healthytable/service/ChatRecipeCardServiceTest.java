@@ -19,9 +19,11 @@ import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,6 +51,24 @@ class ChatRecipeCardServiceTest {
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final ChatRecipeCardService service = new ChatRecipeCardService(
             chatReplyWriter, chatSessionService, chatRecipeCardRepository, objectMapper, meterRegistry, clock);
+
+    @Test
+    void followUpRecoveryRequiresTheLatestReadableCardForThisMemberAndConversation() throws Exception {
+        var card = new ChatRecipeCard();
+        card.setCreatedAt(LocalDateTime.now(clock).minusHours(1));
+        card.setCardJson(objectMapper.writeValueAsString(responseWithCard().getRecipe()));
+        when(chatRecipeCardRepository.findFirstByChatSessionIdAndUserIdOrderByIdDesc(10L, 1L)).thenReturn(Optional.of(card));
+
+        assertThat(service.recentFollowUpCard(1L, 10L)).isPresent();
+        assertThat(service.recentFollowUpCard(2L, 10L)).isEmpty();
+        assertThat(service.recentFollowUpCard(1L, 11L)).isEmpty();
+
+        card.setCardJson("{\"title\":\"김치찌개\",\"ingredients\":[\"김치\"],\"steps\":[]}");
+        assertThat(service.recentFollowUpCard(1L, 10L)).isEmpty();
+        card.setCardJson(objectMapper.writeValueAsString(responseWithCard().getRecipe()));
+        card.setCreatedAt(LocalDateTime.now(clock).minus(RecipeWorkSessionService.TTL));
+        assertThat(service.recentFollowUpCard(1L, 10L)).isEmpty();
+    }
 
     // 카드가 있으면 ChatReplyWriter로 저장하고, 응답 카드에 발급된 cardId를 넣습니다. 메시지를 따로 한 번 더 저장하지 않습니다.
     @Test

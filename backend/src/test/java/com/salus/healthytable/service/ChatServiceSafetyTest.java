@@ -45,6 +45,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -135,6 +136,20 @@ class ChatServiceSafetyTest {
             recipeResponseSanitizer,
             generatedRecipeLifecycleService,
             chatRequestParser);
+    private final com.fasterxml.jackson.databind.ObjectMapper cardMapper =
+            new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+    // 카드 저장은 ChatReplyWriter(DB)를 흉내 내고, 직렬화·폴백 로직은 실제 ChatRecipeCardService로 돌립니다.
+    private final ChatReplyWriter chatReplyWriter = mock(ChatReplyWriter.class);
+    private final com.salus.healthytable.repository.ChatRecipeCardRepository storedCards =
+            mock(com.salus.healthytable.repository.ChatRecipeCardRepository.class);
+    private final ChatRecipeCardService chatRecipeCardService = new ChatRecipeCardService(
+            chatReplyWriter,
+            chatSessionService,
+            storedCards,
+            cardMapper,
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+            clock);
+
     private final ChatFollowUpService chatFollowUpService = new ChatFollowUpService(
             llmService,
             recipeWorkSessionService,
@@ -147,18 +162,7 @@ class ChatServiceSafetyTest {
             recipeReplyParser,
             chatSafetyContextService,
             approvedRecipeService,
-            clock);
-
-    private final com.fasterxml.jackson.databind.ObjectMapper cardMapper =
-            new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
-    // 카드 저장은 ChatReplyWriter(DB)를 흉내 내고, 직렬화·폴백 로직은 실제 ChatRecipeCardService로 돌립니다.
-    private final ChatReplyWriter chatReplyWriter = mock(ChatReplyWriter.class);
-    private final ChatRecipeCardService chatRecipeCardService = new ChatRecipeCardService(
-            chatReplyWriter,
-            chatSessionService,
-            mock(com.salus.healthytable.repository.ChatRecipeCardRepository.class),
-            cardMapper,
-            new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+            chatRecipeCardService,
             clock);
 
     private final RecipeContinuityService recipeContinuityService = mock(RecipeContinuityService.class, invocation -> Mono.empty());
@@ -316,6 +320,120 @@ class ChatServiceSafetyTest {
         assertCardPersisted(response, RecipeCardProvenance.VARIANT);
     }
 
+    @Test
+    void missingWorkSessionUsesTheStoredCardForIngredientAndServingChanges() {
+        var request = editFollowUp("양파 빼고 3인분으로 바꿔줘", List.of());
+        storedRecipeAfterRestart();
+
+        ChatDto.Response response = chatService.processChat(Optional.of(1L), request).block();
+
+        assertThat(response.getRecipe()).isNotNull();
+        assertThat(response.getRecipe().getTitle()).isEqualTo("김치찌개");
+        assertThat(response.getRecipe().getServings()).isEqualTo(3);
+        assertThat(response.getRecipe().getIngredients()).contains("김치 450g").noneMatch(line -> line.contains("양파"));
+        assertThat(response.getRecipe().getSources()).extracting(ChatDto.SourceLink::getTitle).containsExactly("원문");
+        verify(recipeGenerationClient, never()).generate(any());
+        verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
+    }
+
+    @Test
+    void afterRestartCookingQuestionsStillCheckTheStoredCardAgainstRegisteredAllergies() {
+        var request = editFollowUp("불세기는 어떻게해?", List.of());
+        storedRecipeAfterRestart();
+        var profile = new HealthProfile();
+        profile.setUserId(1L);
+        profile.setAllergies(List.of("돼지고기"));
+        when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.of(profile));
+
+        ChatDto.Response response = chatService.processChat(Optional.of(1L), request).block();
+
+        assertThat(response.getRecipe()).isNull();
+        assertThat(response.getReply()).contains("돼지고기", "추천할 수 없습니다").doesNotContain("중약불");
+        verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
+    }
+
+    @Test
+    void storedIngredientAmountAnswersInTheSameChatWithoutCallingTheModel() {
+        var request = editFollowUp("고마워요. 양파는 얼마나 넣어요?", List.of());
+        storedRecipeAfterRestart();
+
+        var response = chatService.processChat(Optional.of(1L), request).block();
+
+        assertThat(response.getReply()).isEqualTo("2인분 기준 양파 1개 넣어요.");
+        assertThat(response.getSessionId()).isEqualTo(10L);
+        assertThat(response.getRecipe()).isNull();
+        verify(chatMessageRepository, times(2)).save(any());
+        verifyNoInteractions(recipeContinuityService, llmService, searchEngine);
+    }
+
+    @Test
+    void storedIngredientAmountStillChecksTheEntireCardForAllergies() {
+        var request = editFollowUp("양파는 얼마나 넣어?", List.of());
+        storedRecipeAfterRestart();
+        var profile = new HealthProfile();
+        profile.setUserId(1L);
+        profile.setAllergies(List.of("돼지고기"));
+        when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.of(profile));
+
+        var response = chatService.processChat(Optional.of(1L), request).block();
+
+        assertThat(response.getReply()).contains("돼지고기", "추천할 수 없습니다").doesNotContain("양파 1개");
+        verifyNoInteractions(recipeContinuityService, llmService);
+    }
+
+    @Test
+    void storedIngredientAmountDoesNotTreatUnavailableHealthContextAsSafe() {
+        var request = editFollowUp("양파는 얼마나 넣어요?", List.of());
+        storedRecipeAfterRestart();
+        when(healthProfileRepository.findByUserId(1L)).thenThrow(new IllegalStateException("database unavailable"));
+
+        var response = chatService.processChat(Optional.of(1L), request).block();
+
+        assertThat(response.getReply()).contains("건강 정보를 안전하게 확인하지 못해").doesNotContain("양파 1개");
+        verifyNoInteractions(storedCards, recipeContinuityService, llmService);
+    }
+
+    @Test
+    void storedIngredientAmountRetainsMedicationWarnings() {
+        var request = editFollowUp("양파는 얼마나 넣어요?", List.of());
+        request.getHealthProfile().setMedications(List.of("시험약"));
+        storedRecipeAfterRestart();
+        when(medicationSafetyService.assess(any(), any())).thenReturn(new MedicationSafetyService.Assessment(
+                true, List.of("이 레시피의 특정 재료와 함께 먹지 말라는 안내가 있어요.")));
+
+        var response = chatService.processChat(Optional.of(1L), request).block();
+
+        assertThat(response.getReply()).contains("복용약의 공식 정보").doesNotContain("양파 1개");
+        verifyNoInteractions(recipeContinuityService, llmService);
+    }
+
+    @Test
+    void compoundQuestionsAndUnclearQuantitiesStayWithChatRouting() {
+        var stored = storedRecipeAfterRestart();
+        var session = new ChatSession();
+        session.setId(10L);
+        assertThat(chatFollowUpService.buildStoredIngredientAmountAnswer(
+                1L, session, "양파 한 개 더 넣어 먹었어. 양파는 얼마나 넣어요?", null)).isEmpty();
+        assertThat(chatFollowUpService.buildStoredIngredientAmountAnswer(
+                1L, session, "파는 얼마나 넣어요?", null)).isEmpty();
+        stored.setCardJson(stored.getCardJson().replace("\"양파 1개\"", "\"양파 1개\",\"양파 2개\""));
+        assertThat(chatFollowUpService.buildStoredIngredientAmountAnswer(
+                1L, session, "양파는 얼마나 넣어요?", null)).isEmpty();
+    }
+
+    private com.salus.healthytable.domain.ChatRecipeCard storedRecipeAfterRestart() {
+        when(recipeWorkSessionService.find(1L, 10L)).thenReturn(Optional.empty());
+        var stored = new com.salus.healthytable.domain.ChatRecipeCard();
+        stored.setCreatedAt(LocalDateTime.now(clock).minusMinutes(10));
+        stored.setCardJson("""
+                {"id":92,"title":"김치찌개","servings":2,"ingredients":["김치 300g","돼지고기 200g","양파 1개"],
+                 "steps":["돼지고기와 김치를 중약불에서 볶아요.","양파를 썰어 넣어요.","물을 붓고 10분 끓여요."],
+                 "sources":[{"title":"원문","url":"https://example.com/recipe"}]}
+                """);
+        when(storedCards.findFirstByChatSessionIdAndUserIdOrderByIdDesc(10L, 1L)).thenReturn(Optional.of(stored));
+        return stored;
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"양파 빼줘", "돼지고기 말고 참치 넣어줘", "양파 없는 다른 볶음밥 레시피로 바꿔줘"})
     void followUpPersistenceFailureDoesNotStartAnotherGeneration(String message) {
@@ -394,9 +512,45 @@ class ChatServiceSafetyTest {
         verify(chatMessageRepository, times(1)).save(saved.capture());
         assertThat(saved.getValue().getRole()).isEqualTo("user");
         verify(chatReplyWriter, never()).saveWithCard(any(), any(), any());
-        verify(recipeWorkSessionService, never()).clear(any(), any());
+        verify(recipeWorkSessionService, never()).clearAfterCommit(any(), any());
         verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
         verify(recipeGenerationClient, never()).generate(any());
+    }
+
+    @Test
+    void missingWorkSessionCanSaveTheStoredCardToTheRequestedMeal() throws Exception {
+        ChatDto.Request request = editFollowUp("이 레시피를 내일 점심으로 저장해줘", List.of());
+        var stored = storedRecipeAfterRestart();
+        var card = cardMapper.readValue(stored.getCardJson(), ChatDto.RecipeCard.class);
+        card.setSteps(List.of("아침에 준비한 김치를 냄비에 넣고 10분 끓여요."));
+        card.setSafetyNotes(List.of("김치의 원재료 표시를 확인해 주세요."));
+        card.setCaloriesPerServing(340);
+        stored.setCardJson(cardMapper.writeValueAsString(card));
+        var user = new User();
+        user.setId(1L);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        ChatDto.Response response = chatService.processChat(Optional.of(1L), request).block();
+
+        var meal = ArgumentCaptor.forClass(MealLogDTO.class);
+        verify(mealLogService).saveOrUpdateMealLog(eq(user), meal.capture());
+        assertThat(meal.getValue().getRecordDate()).isEqualTo(LocalDate.of(2026, 7, 7));
+        assertThat(meal.getValue().getLunch()).isEqualTo("김치찌개");
+        assertThat(meal.getValue().getLunchCalories()).isEqualTo(340);
+        assertThat(meal.getValue().getBreakfast()).isNull();
+        assertThat(cardMapper.readTree(meal.getValue().getMealDetails()).at("/lunch/fullText").asText())
+                .contains("김치 300g", "아침에 준비한 김치", "10분 끓여요", "김치의 원재료 표시를 확인해 주세요.");
+        assertThat(response.isMealSaved()).isTrue();
+        verifyNoInteractions(recipeContinuityService);
+        verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
+    }
+
+    @Test
+    void aRequestNotToSaveIsNotTreatedAsAMealSave() {
+        assertThat(chatRequestParser.isSaveToCalendarRequest("내일 점심 식단에 저장하지 마")).isFalse();
+        assertThat(chatRequestParser.isSaveToCalendarRequest("내 레시피에 저장해줘")).isFalse();
+        assertThat(chatRequestParser.isSaveToCalendarRequest("조리 기록으로 저장해줘")).isFalse();
+        assertThat(chatRequestParser.isSaveToCalendarRequest("이 식단 저장할 수 있어?")).isFalse();
     }
 
     // "돼지고기 말고 참치 넣어줘"는 같은 자리에 같은 분량으로 바꿉니다.
@@ -1113,12 +1267,41 @@ class ChatServiceSafetyTest {
 
         assertThat(ChatService.menuPickRequest("1번 양파 빼고", history)).isEqualTo("계란말이 레시피 알려줘, 양파 빼고");
         assertThat(ChatService.menuPickRequest("2번으로 해줘", history)).isEqualTo("오트밀 빵 레시피 알려줘");
+        assertThat(ChatService.menuPickRequest("2번 레시피 3인분, 양파 빼고", history))
+                .isEqualTo("오트밀 빵 3인분 레시피 알려줘, 양파 빼고");
+        assertThat(ChatService.menuPickRequest("2번 말고 1번 레시피", history)).isEqualTo("계란말이 레시피 알려줘");
         assertThat(ChatService.menuPickRequest("고마워", history)).isNull();
         // 두 후보를 함께 말하면 마지막에 말한 후보입니다.
         assertThat(ChatService.menuPickFromHistory("2번 말고 1번", history)).isEqualTo("계란말이");
         assertThat(ChatService.menuPickFromHistory("계란말이 말고 오트밀 빵으로", history)).isEqualTo("오트밀 빵");
         assertThat(ChatService.menuPickFromHistory("세 번째 말고 첫 번째", history)).isEqualTo("계란말이");
         assertThat(ChatService.menuPickRequest("계란말이 말고 오트밀 빵으로", history)).isEqualTo("오트밀 빵 레시피 알려줘");
+    }
+
+    @Test
+    void unnamedRecipeRequestUsesOnlyTheLatestUniqueCandidateOrAsksWhichOne() {
+        ReflectionTestUtils.setField(chatService, "recipeAgentEnabled", true);
+        ReflectionTestUtils.setField(chatService, "recipeAgentInitialRoutingEnabled", true);
+        RecipeNormalizer normalizer = new RecipeNormalizer();
+        when(recipeNormalizer.normalize(anyString())).thenAnswer(call -> normalizer.normalize(call.getArgument(0)));
+        when(chatIntentClassifier.classify(anyString())).thenAnswer(call ->
+                new ChatIntentClassifier().classify(call.getArgument(0)));
+        when(recipeAgentOrchestrator.handle(any(), any(), any(), any()))
+                .thenReturn(Mono.just(new ChatDto.Response("verified recipe")));
+
+        ChatDto.Request multiple = new ChatDto.Request();
+        multiple.setMessage("그래, 레시피 알려줘 봐");
+        multiple.setHistory(menuCandidates());
+        var clarification = chatService.processChat(Optional.empty(), multiple).block();
+        assertThat(clarification.getReply()).startsWith("어떤 요리").contains("1. 계란말이", "2. 오트밀 빵");
+        verify(recipeAgentOrchestrator, never()).handle(any(), any(), eq(multiple), any());
+
+        ChatDto.Request single = new ChatDto.Request();
+        single.setMessage("응, 레시피 보여줘");
+        single.setHistory(List.of(new ChatDto.Message("model", "추천 메뉴예요.\n1. **해산물구이** – 간단해요.")));
+        assertThat(chatService.processChat(Optional.empty(), single).block().getReply()).isEqualTo("verified recipe");
+        assertThat(single.getMessage()).isEqualTo("해산물구이 레시피 알려줘");
+        assertThat(single.getSentUserTexts()).containsExactly("응, 레시피 보여줘");
     }
 
     // 후보를 고르며 말한 알레르기는 message가 "계란말이 레시피 알려줘"로 바뀌어도 Agent에 전달되어야 합니다
@@ -2085,7 +2268,7 @@ class ChatServiceSafetyTest {
                 .userId(1L)
                 .chatSessionId(10L)
                 .lastRecommendation("""
-                        토마토 샐러드 레시피입니다.
+                        토마토 샐러드 레시피입니다. 내일 아침 식사에 잘 어울려요.
 
                         조리 시간: 10분 / 열량: 120kcal / 난이도: 1
                         """)
@@ -2100,6 +2283,8 @@ class ChatServiceSafetyTest {
         ArgumentCaptor<MealLogDTO> captor = ArgumentCaptor.forClass(MealLogDTO.class);
         verify(mealLogService).saveOrUpdateMealLog(any(User.class), captor.capture());
         assertThat(captor.getValue().getRecordDate()).isEqualTo(LocalDate.of(2026, 7, 7));
+        assertThat(captor.getValue().getBreakfast()).isNull();
+        assertThat(captor.getValue().getLunch()).isNotBlank();
         assertThat(response).isPresent();
         assertThat(response.get().getReply()).contains("2026-07-07", "점심 식단");
     }
@@ -2315,6 +2500,48 @@ class ChatServiceSafetyTest {
         verify(recipeGenerationClient, never()).generate(any());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void approvedAdjustmentAfterRestartUsesSavedVersionAndSpiceAndStillChecksAllergies(boolean hasConflict) throws Exception {
+        ChatDto.Request request = editFollowUp("3인분으로 바꿔줘", List.of());
+        var stored = storedRecipeAfterRestart();
+        stored.setProvenance(RecipeCardProvenance.APPROVED_CATALOG);
+        stored.setApprovedVersion(7);
+        stored.setApprovedSpice("MILD");
+        if (hasConflict) {
+            HealthProfile profile = new HealthProfile();
+            profile.setUserId(1L);
+            profile.setAllergies(List.of("돼지고기"));
+            when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.of(profile));
+        }
+        Recipe recipe = new Recipe();
+        recipe.setId(92L);
+        recipe.setTitle("김치찌개");
+        recipe.setIngredients(List.of("김치 450g", "돼지고기 300g"));
+        recipe.setSteps(List.of("김치와 돼지고기를 볶고 끓인다."));
+        recipe.setBaseServings(3);
+        var mild = ApprovedRecipeService.SpiceLevel.MILD;
+        when(approvedRecipeService.parseAdjustment(request.getMessage())).thenReturn(Optional.of(
+                new ApprovedRecipeService.AdjustmentRequest(3, null)));
+        when(approvedRecipeService.renderApprovedRecipe(92L, 7, 3, mild)).thenReturn(
+                new ApprovedRecipeService.RenderedRecipe(recipe, "순한 김치찌개 3인분", 3, mild, 7, List.of()));
+
+        ChatDto.Response response = chatService.processChat(Optional.of(1L), request).block();
+
+        verify(approvedRecipeService).renderApprovedRecipe(92L, 7, 3, mild);
+        verify(recipeGenerationClient, never()).generate(any());
+        if (hasConflict) {
+            assertThat(response.getRecipe()).isNull();
+            assertThat(response.getReply()).contains("돼지고기", "알레르기");
+            verify(chatReplyWriter, never()).saveWithCard(any(), any(), any());
+            return;
+        }
+        ChatReplyWriter.PreparedCard prepared = assertCardPersisted(response, RecipeCardProvenance.APPROVED_CATALOG);
+        assertThat(response.getRecipe().getServings()).isEqualTo(3);
+        assertThat(prepared.approvedVersion()).isEqualTo(7);
+        assertThat(prepared.approvedSpice()).isEqualTo("MILD");
+    }
+
     @Test
     void agentCardPersistsPrimaryAndComparedSources() throws Exception {
         ChatDto.Request request = editFollowUp("양파 빼줘", List.of());
@@ -2351,6 +2578,40 @@ class ChatServiceSafetyTest {
         assertThat(response.getReply()).isEqualTo("일반 대화 응답");
         verify(llmService, times(1)).getChatResponse(any(LlmService.Task.class), anyString(), any());
         verify(chatReplyWriter, never()).saveWithCard(any(), any(), any());
+    }
+
+    @Test
+    void greetingStreamsEligibleSentencesAndReturnsTheCanonicalReply() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("안녕하세요!");
+        when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.GENERAL_CHAT);
+        when(llmService.streamConversation(anyString(), any(), any())).thenAnswer(call -> Mono.fromSupplier(() -> {
+            Consumer<String> onText = call.getArgument(2);
+            onText.accept("안녕하세요. 반가");
+            return "안녕하세요. 반가워요.";
+        }));
+        List<String> deltas = new java.util.ArrayList<>();
+
+        ChatDto.Response response = chatService.processChat(Optional.empty(), request, deltas::add).block();
+
+        assertThat(deltas).containsExactly("안녕하세요.");
+        assertThat(response.getReply()).isEqualTo("안녕하세요. 반가워요.");
+    }
+
+    @Test
+    void ambiguousCookingQuestionCannotStreamANonRecipeIntentAnswerBeforeChecks() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("남은 소스로 뭘 하지?");
+        when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.GENERAL_CHAT);
+        when(llmService.getChatResponse(eq(LlmService.Task.CONVERSATION), anyString(), any()))
+                .thenReturn(Mono.just("[재료]\n간장 2큰술\n[조리 순서]\n1. 간장을 끓여요."));
+        List<String> deltas = new java.util.ArrayList<>();
+
+        ChatDto.Response response = chatService.processChat(Optional.empty(), request, deltas::add).block();
+
+        assertThat(deltas).isEmpty();
+        assertThat(response.getReply()).doesNotContain("간장을 끓여요.");
+        verify(llmService, never()).streamConversation(anyString(), any(), any());
     }
 
     // 카드가 없는 일반 대화는 지금처럼 메시지만 저장하고 카드 저장을 쓰지 않습니다.

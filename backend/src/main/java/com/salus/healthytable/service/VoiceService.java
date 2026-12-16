@@ -19,6 +19,9 @@ import java.time.Duration;
 @RequiredArgsConstructor
 public class VoiceService {
     public static final int MAX_WAV_BYTES = 44 + 16000 * 2 * 10;
+    private static final String KOREAN_COOKING_PROMPT =
+            "한국어로 식사와 요리에 대해 자연스럽게 이야기합니다. 재료와 양, 조리 방법, 온도, 시간에 대해 질문합니다. "
+                    + "두부, 양파, 대파, 고춧가루, 간장, 육수, 밀리리터, 인분, 큰술, 작은술.";
 
     private final WebClient webClient;
 
@@ -31,6 +34,7 @@ public class VoiceService {
         form.part("file", new ByteArrayResource(audio)).filename("utterance.wav")
                 .contentType(MediaType.parseMediaType("audio/wav"));
         form.part("language", "ko");
+        form.part("prompt", KOREAN_COOKING_PROMPT);
         form.part("response_format", "json");
         return webClient.post().uri(whisperUrl)
                 .contentType(MediaType.MULTIPART_FORM_DATA)

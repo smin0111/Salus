@@ -3,6 +3,7 @@ package com.salus.healthytable.service;
 import com.salus.healthytable.dto.ChatDto;
 import reactor.core.publisher.Mono;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * LLM(대규모 언어 모델) 채팅 호출을 추상화한 인터페이스입니다.
@@ -27,6 +28,7 @@ public interface LlmService {
         MEAL_LOG_SUMMARY,
         RECIPE_CONTINUITY,
         RECIPE_MEMORY_INTENT,
+        RECIPE_MEMORY_CHANGE,
         RECIPE_COOKING_REPORT,
         RECIPE_QUANTITY_OPERATION,
         VOICE_COOKING
@@ -41,6 +43,14 @@ public interface LlmService {
      * @return 답변 스트림
      */
     Mono<String> getChatResponse(Task task, String prompt, List<ChatDto.Message> history);
+
+    default Mono<String> streamConversation(String prompt, List<ChatDto.Message> history, Consumer<String> onText) {
+        return getChatResponse(Task.CONVERSATION, prompt, history);
+    }
+
+    default Mono<Void> prepareVoiceModel() {
+        return Mono.empty();
+    }
 
     /** 모든 LLM 인스턴스가 응답하지 않을 때 답 대신 돌려주는 안내 문구입니다. */
     String UNAVAILABLE_REPLY = "현재 로컬 AI 엔진이 응답하지 않습니다. 잠시 후 다시 시도해 주세요.";

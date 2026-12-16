@@ -161,6 +161,35 @@ class ChatRecipeCardMySqlIT {
         assertThat(objectMapper.writeValueAsString(stored)).isEqualTo(objectMapper.writeValueAsString(response.getRecipe()));
     }
 
+    @Test
+    void followUpRecoveryPicksTheLatestCardInTheOwnedConversation() {
+        ChatSession session = newSession(userId);
+        ChatSession otherSession = newSession(userId);
+        chatRecipeCardService.saveModelReply(session, responseWithCard("김치찌개"), ChatRecipeCardService.CardContext.variant());
+        chatRecipeCardService.saveModelReply(session, responseWithCard("된장찌개"), ChatRecipeCardService.CardContext.variant());
+        chatRecipeCardService.saveModelReply(otherSession, responseWithCard("두부조림"), ChatRecipeCardService.CardContext.variant());
+
+        assertThat(chatRecipeCardService.recentFollowUpCard(userId, session.getId()))
+                .map(ChatDto.RecipeCard::getTitle).contains("된장찌개");
+        assertThat(chatRecipeCardService.recentFollowUpCard(otherUserId, session.getId())).isEmpty();
+    }
+
+    @Test
+    void recoverableApprovedRecipeUsesPersistedVersionAndSpiceOnlyForTheLatestCard() {
+        ChatSession session = newSession(userId);
+        ChatDto.Response response = responseWithCard("순한 김치찌개");
+        response.getRecipe().setId(92L);
+        chatRecipeCardService.saveModelReply(session, response, new ChatRecipeCardService.CardContext(
+                RecipeCardProvenance.APPROVED_CATALOG, List.of(), null, 7, "MILD"));
+
+        assertThat(chatRecipeCardService.recentApprovedRecipe(userId, session.getId())).contains(
+                new ChatRecipeCardService.ApprovedRecipeReference(92L, 7, 2, ApprovedRecipeService.SpiceLevel.MILD));
+        assertThat(chatRecipeCardService.recentApprovedRecipe(otherUserId, session.getId())).isEmpty();
+
+        chatRecipeCardService.saveModelReply(session, responseWithCard("양파 뺀 김치찌개"), ChatRecipeCardService.CardContext.variant());
+        assertThat(chatRecipeCardService.recentApprovedRecipe(userId, session.getId())).isEmpty();
+    }
+
     // 카드 INSERT 실패: 같은 트랜잭션의 메시지도 실제로 롤백되고, 폴백은 새 트랜잭션에서 메시지를 한 번만 저장합니다.
     @Test
     void cardInsertFailureRollsBackMessageAndFallbackSavesItOnce() throws Exception {

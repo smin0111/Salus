@@ -5,12 +5,17 @@ import com.salus.healthytable.service.ChatRateLimitService;
 import com.salus.healthytable.service.VoiceCookingService;
 import com.salus.healthytable.service.VoiceService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -35,6 +40,14 @@ public class VoiceCookingController {
         return Map.of("available", cooking.available(auth.requireUserId()));
     }
 
+    @PostMapping("/prepare")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public void prepare(HttpServletRequest request) {
+        Long userId = auth.requireUserId();
+        rateLimit.checkAllowed(Optional.of(userId), request);
+        cooking.prepare(userId);
+    }
+
     @GetMapping("/recipes/{cardId}")
     public VoiceCookingService.CookingRecipe open(@PathVariable String cardId) {
         return cooking.open(auth.requireUserId(), cardId);
@@ -47,6 +60,15 @@ public class VoiceCookingController {
         var recipe = cooking.open(userId, cardId);
         // Keep this authenticated MVC response on its request dispatch. Inference is bounded and cancelable.
         return cooking.respond(userId, requestId, recipe, step, readAudio(userId, request)).block();
+    }
+
+    @PostMapping(value = "/recipes/{cardId}/turn", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public VoiceCookingService.Turn turnFromTranscript(@PathVariable String cardId, @RequestParam int step,
+            @RequestParam UUID requestId, @Valid @RequestBody TranscriptTurn body, HttpServletRequest request) {
+        Long userId = auth.requireUserId();
+        var recipe = cooking.open(userId, cardId);
+        rateLimit.checkAllowed(Optional.of(userId), request);
+        return cooking.respondToTranscript(userId, requestId, recipe, step, body.transcript()).block();
     }
 
     @PostMapping(value = "/transcriptions", consumes = "audio/wav")
@@ -71,4 +93,6 @@ public class VoiceCookingController {
     public void cancel(@PathVariable UUID requestId) {
         cooking.cancel(auth.requireUserId(), requestId);
     }
+
+    public record TranscriptTurn(@NotBlank @Size(max = VoiceCookingService.MAX_TRANSCRIPT_LENGTH) String transcript) {}
 }

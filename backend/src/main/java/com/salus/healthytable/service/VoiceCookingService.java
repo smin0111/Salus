@@ -29,6 +29,8 @@ import java.util.regex.Pattern;
 @Service
 @RequiredArgsConstructor
 public class VoiceCookingService {
+    public static final int MAX_TRANSCRIPT_LENGTH = 500;
+
     static final String INSTRUCTION = """
             사용자의 한국어 음성 발화를 현재 레시피에서 실행할 동작 하나로 해석하세요.
             steps, ingredients, step은 참고 데이터이고 utterance만 사용자의 현재 발화입니다.
@@ -54,7 +56,10 @@ public class VoiceCookingService {
             "잘 이해하지 못했어요. 다음 단계, 다시 설명, 재료의 양, 또는 타이머 시간을 말씀해 주세요.";
     private static final Pattern SPOKEN_DURATION = Pattern.compile(
             "(?<![\\p{L}\\p{N}.,/~～∼〜+−–—-])([0-9]{1,4}|[가-힣]{1,8}?)\\s*(시간|분|초)(?![량씩])");
-    private static final Pattern UNSUPPORTED_DURATION_SUFFIX = Pattern.compile("^(?:반(?:$|\\s|\\p{P}|만|으로)|[~～∼〜−–—-])");
+    private static final Pattern TIMER_DURATION_TAIL = Pattern.compile(
+            "^(?:만|으로|을|를)?[\\s,]*(?:[.!?。！？\\s]*$|"
+                    + "(?:(?:좀|한번|한 번|일단|먼저|지금)\\s+)*"
+                    + "(?:타이머|타\\s+이|재(?:\\s|줘|주|봐|세요|요|$)|맞춰|설정|시작|부탁|해\\s*줘|켜|걸어|알려|카운트다운))");
     private static final Map<String, Integer> SPOKEN_NUMBERS = Map.ofEntries(
             Map.entry("일", 1), Map.entry("한", 1), Map.entry("이", 2), Map.entry("두", 2),
             Map.entry("삼", 3), Map.entry("세", 3), Map.entry("사", 4), Map.entry("네", 4),
@@ -72,7 +77,8 @@ public class VoiceCookingService {
     private final LlmService llm;
     private final ObjectMapper mapper;
     private final Clock clock;
-    private final Semaphore capacity = new Semaphore(2);
+    private final Semaphore transcriptionCapacity = new Semaphore(2);
+    private final Semaphore cookingCapacity = new Semaphore(2);
     private final Map<VoiceTurn, Sinks.One<Boolean>> activeTurns = new ConcurrentHashMap<>();
 
     @Value("${salus.voice-cooking.enabled:false}")
@@ -87,6 +93,11 @@ public class VoiceCookingService {
         if (!enabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "음성 모드를 아직 열지 않았어요.");
         if (!available(userId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "유효한 PLUS 이용권이 필요해요.");
         consents.requireConsent(userId);
+    }
+
+    public void prepare(Long userId) {
+        requireVoiceAccess(userId);
+        llm.prepareVoiceModel().subscribe();
     }
 
     public CookingRecipe open(Long userId, String cardId) {
@@ -115,44 +126,62 @@ public class VoiceCookingService {
     }
 
     public Mono<Turn> respond(Long userId, UUID requestId, CookingRecipe recipe, int step, byte[] audio) {
-        if (step < 0 || step >= recipe.steps().size()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "조리 단계를 확인해 주세요.");
-        }
-        return withActiveTurn(userId, requestId, () -> voice.transcribe(audio)
-                .flatMap(text -> {
-                    if (text.isBlank() || text.length() > 500) return Mono.just(clarify(step));
-                    return llm.getChatResponse(LlmService.Task.VOICE_COOKING, input(recipe, step, text), List.of())
-                            .map(reply -> apply(recipe, step, text, reply))
-                            .timeout(Duration.ofSeconds(15))
-                            .onErrorReturn(clarify(step))
-                            .defaultIfEmpty(clarify(step));
-                })
+        requireStep(recipe, step);
+        return withActiveTurn(userId, requestId, () -> transcribeAudio(audio)
+                .flatMap(text -> answer(recipe, step, text))
                 .defaultIfEmpty(clarify(step)));
     }
 
+    public Mono<Turn> respondToTranscript(Long userId, UUID requestId, CookingRecipe recipe, int step, String text) {
+        requireStep(recipe, step);
+        return withActiveTurn(userId, requestId, () -> answer(recipe, step, text));
+    }
+
+    private static void requireStep(CookingRecipe recipe, int step) {
+        if (step < 0 || step >= recipe.steps().size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "조리 단계를 확인해 주세요.");
+        }
+    }
+
+    private Mono<Turn> answer(CookingRecipe recipe, int step, String text) {
+        if (text.isBlank() || text.length() > MAX_TRANSCRIPT_LENGTH) return Mono.just(clarify(step));
+        return withinCapacity(cookingCapacity, () -> llm.getChatResponse(LlmService.Task.VOICE_COOKING, input(recipe, step, text), List.of())
+                .map(reply -> apply(recipe, step, text, reply))
+                .timeout(Duration.ofSeconds(15))
+                .onErrorReturn(clarify(step))
+                .defaultIfEmpty(clarify(step))
+                .map(turn -> new Turn(turn.speech(), turn.step(), turn.timerSeconds(), turn.stop(), text)));
+    }
+
     public Mono<String> transcribe(Long userId, UUID requestId, byte[] audio) {
-        return withActiveTurn(userId, requestId, () -> voice.transcribe(audio)
-                .filter(text -> text.length() <= 500)
+        return withActiveTurn(userId, requestId, () -> transcribeAudio(audio)
+                .filter(text -> text.length() <= MAX_TRANSCRIPT_LENGTH)
                 .defaultIfEmpty(""));
+    }
+
+    private Mono<String> transcribeAudio(byte[] audio) {
+        return withinCapacity(transcriptionCapacity, () -> voice.transcribe(audio));
+    }
+
+    private static <T> Mono<T> withinCapacity(Semaphore capacity, Supplier<Mono<T>> action) {
+        return Mono.using(() -> {
+            if (!capacity.tryAcquire()) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "음성 요청이 많아요. 다시 말씀해 주세요.");
+            }
+            return capacity;
+        }, permit -> Mono.defer(action), Semaphore::release);
     }
 
     private <T> Mono<T> withActiveTurn(Long userId, UUID requestId, Supplier<Mono<T>> action) {
         return Mono.defer(() -> {
-            if (!capacity.tryAcquire()) {
-                return Mono.error(new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "음성 요청이 많아요. 다시 말씀해 주세요."));
-            }
             var key = new VoiceTurn(userId, requestId);
             Sinks.One<Boolean> cancellation = Sinks.one();
             if (activeTurns.putIfAbsent(key, cancellation) != null) {
-                capacity.release();
                 return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "이미 처리 중인 음성 요청이에요."));
             }
             return Mono.defer(action)
                     .takeUntilOther(cancellation.asMono())
-                    .doFinally(signal -> {
-                        activeTurns.remove(key, cancellation);
-                        capacity.release();
-                    });
+                    .doFinally(signal -> activeTurns.remove(key, cancellation));
         });
     }
 
@@ -194,9 +223,11 @@ public class VoiceCookingService {
 
     private static Turn timer(int step, String transcript) {
         var duration = SPOKEN_DURATION.matcher(transcript);
+        if (!duration.find()) return clarify(step);
         int seconds = 0;
         int previousUnit = Integer.MAX_VALUE;
-        while (duration.find()) {
+        int end;
+        do {
             String spoken = duration.group(1);
             Integer count = SPOKEN_NUMBERS.get(spoken);
             if (Character.isDigit(spoken.charAt(0))) count = Integer.valueOf(spoken);
@@ -205,14 +236,23 @@ public class VoiceCookingService {
                 case "분" -> 60;
                 default -> 1;
             };
-            if (count == null || count <= 0 || previousUnit <= unit
-                    || UNSUPPORTED_DURATION_SUFFIX.matcher(transcript.substring(duration.end()).stripLeading()).find()) {
+            if (count == null || count <= 0 || previousUnit <= unit) {
                 return clarify(step);
             }
             seconds += count * unit;
             previousUnit = unit;
-        }
-        if (seconds < 1 || seconds > 7200) return clarify(step);
+            end = duration.end();
+            int next = end;
+            while (next < transcript.length()
+                    && (Character.isWhitespace(transcript.charAt(next)) || transcript.charAt(next) == ',')) {
+                next++;
+            }
+            duration.region(next, transcript.length());
+        } while (duration.lookingAt());
+        // An unrecognized word after a unit can be part of the amount, such as a misheard half minute.
+        String tail = transcript.substring(end);
+        if (seconds < 1 || seconds > 7200 || !TIMER_DURATION_TAIL.matcher(tail).find()
+                || SPOKEN_DURATION.matcher(tail).find()) return clarify(step);
         String length = (seconds >= 60 ? (seconds / 60) + "분 " : "") + (seconds % 60 > 0 ? seconds % 60 + "초 " : "");
         return new Turn(length + "타이머를 시작할게요.", step, seconds, false);
     }
@@ -228,5 +268,9 @@ public class VoiceCookingService {
     enum Action { NEXT, PREVIOUS, REPEAT, INGREDIENT, TIMER, STOP, CLARIFY }
     private record VoiceTurn(Long userId, UUID requestId) {}
     public record CookingRecipe(String title, List<String> steps, List<String> ingredients, List<String> safetyNotes) {}
-    public record Turn(String speech, int step, Integer timerSeconds, boolean stop) {}
+    public record Turn(String speech, int step, Integer timerSeconds, boolean stop, String transcript) {
+        private Turn(String speech, int step, Integer timerSeconds, boolean stop) {
+            this(speech, step, timerSeconds, stop, "");
+        }
+    }
 }

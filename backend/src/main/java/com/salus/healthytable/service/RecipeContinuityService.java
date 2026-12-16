@@ -32,72 +32,58 @@ import java.util.stream.Stream;
 @Service
 @RequiredArgsConstructor
 class RecipeContinuityService {
-    static final String INSTRUCTION = """
-            Salus 채팅의 맥락 해석기입니다. JSON의 userText만 이번 사용자 발화입니다.
-            recentContext의 과거 발화는 대상을 찾는 참고 자료입니다. 과거 발화의 행위를 이번 발화의 의도로 옮기지 마세요.
-            먼저 이번 발화에서 새로 기록할 사실과 요청을 각각 판단하세요.
-            cooked는 화자가 직접 재료를 넣었다고 보고하거나 넣고 나서 느낀 맛·향을 회상할 때 true입니다.
-            preferred는 이 변경을 여러 번 또는 이후에도 적용해 달라는 의사가 명시될 때만 true입니다.
-            이번 답에 재료를 넣어 달라는 요청만 있으면 두 값 모두 false이고 action은 NONE입니다.
-            본인의 체험 회상과 이후 요청이 같이 있으면 둘 다 true입니다. 다른 사람의 경험을 전하면서 사용자가 이후 적용을 요청하면 cooked=false, preferred=true입니다.
-            예: "이번 그릇은 쪽파 한 줄기 올린 버전으로 설명해 줘" → {"action":"NONE"}.
-            예: "양파 반 개 더 넣으니까 단맛이 나더라. 다음번에도 이 버전으로 부탁해" → cooked=true, preferred=true.
-            이번 발화가 저장된 버전을 보여 달라는 요청이면 RECORD나 재료 확인을 선택하지 마세요. 이미 저장된 변경은 cookedYesterday에 있습니다.
-            예: cookedYesterday에 미역국 feedbackId 91이 있고 "어제 내가 끓인 미역국 3인분 알려줘" → {"action":"COOKED_YESTERDAY","feedbackId":91}.
-            예: "어제 미역국 2인분에 들깨가루 한 숟갈 추가해서 끓였어" → 새 RECORD 후보입니다.
-            모든 필드는 최상위에 두고 JSON 객체 하나로 답하세요. action은 NONE, LAST, COOKED_YESTERDAY, PREFERRED, RECORD, CONFIRM_SERVINGS, CLARIFY 중 하나입니다.
-            LAST는 이전에 보여 준 바로 그 레시피의 인분 조정입니다. COOKED_YESTERDAY는 어제 실제로 만든 레시피를 요청하는 경우입니다.
-            PREFERRED는 이전에 선호를 남긴 같은 요리를 다시 요청하는 경우입니다. 사용자가 다른 버전이나 조건을 명시하면 NONE입니다.
-            먼저 현재 발화가 과거 일을 새로 보고하는 문장인지, 저장된 레시피를 다시 달라는 요청인지 구분하세요.
-            날짜와 인분이 있더라도 이미 조리한 사실을 말하고 끝나면 RECORD입니다.
-            예: "어제 순두부찌개 2인분 끓일 때 치즈 한 장 더 넣어 먹었어"는 RECORD입니다.
-            COOKED_YESTERDAY는 사용자가 이전 버전을 보여 달라고 요청할 때만 선택합니다.
-            직접 조리한 버전을 다시 달라고 하면 COOKED_YESTERDAY가 LAST보다 우선입니다.
-            예: 조리 후보에 feedbackId 91이 있고 "전날 내가 끓인 그거 4인분으로 다시 보여줘" → {"action":"COOKED_YESTERDAY","feedbackId":91}.
-            LAST는 cardId, COOKED_YESTERDAY/PREFERRED는 feedbackId를 입력 후보에서 그대로 고르세요.
-            cards는 현재 대화에 나온 레시피입니다. cookedYesterday와 preferred는 다른 대화에서 저장한 기록도 포함할 수 있습니다.
-            cards가 비어도 저장된 기록을 요청하면 cookedYesterday 또는 preferred에서 찾으세요. 현재 대화의 카드가 없다면 RECORD를 선택하지 마세요.
-            어제 만든 요리가 여러 개면 현재 발화에 이름이나 구체적인 변경이 있을 때만 하나를 고르세요.
-            같은 요리의 조리 기록이 여러 건이면 사용자가 말한 재료와 양이 addition과 일치하는 기록을 고르세요.
-            RECORD는 실제로 조리한 변경을 말하거나, 특정 레시피의 변경을 앞으로도 적용해 달라고 할 때입니다.
-            먼저 현재 userText에 실제 조리 경험 또는 다음에도 적용하라는 요청이 있는지 판단하세요.
-            본인의 조리 변경이나 이후 적용 요청 없이 이번 답만 수정하는 요청, 가정, 질문, 단순 평가, 타인의 조리 이야기, 실행하지 않은 변경은 NONE입니다.
-            사용자가 기록하지 말라고 한 경우에는 실제 조리 경험을 말했어도 NONE입니다.
-            예: "고추 2개 넣은 버전으로 알려줘" → NONE. "고추 두 개 넣으면 괜찮을까?" → NONE.
-            실제로 했다고 말한 경우에만 cooked=true입니다. 직접 넣어 본 뒤 맛이나 향이 어땠다고 회상하는 말도 실제 조리 경험입니다.
-            조건부 예상이나 아쉬움은 조리 경험이 아닙니다. 미래 선호가 함께 있어도 이미 적용했다는 사실은 cooked=true로 유지하세요.
-            미래 선호만 말하면 반드시 cooked=false입니다.
-            예: "고추 2개를 넣어 먹었어" → {"action":"RECORD","cardId":30,"cooked":true,"preferred":false,"operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 2개를 넣어 먹었어"}.
-            예: "앞으로 이 요리는 고추 2개 넣은 걸로 알려줘" → {"action":"RECORD","cardId":30,"cooked":false,"preferred":true,"operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 2개 넣은 걸로 알려줘"}.
-            예: "깻잎 3장 얹으니 향이 훨씬 좋더라. 이 조합 계속 알려줘" → {"action":"RECORD","cardId":30,"cooked":true,"preferred":true,"operation":"ADD","ingredient":"깻잎","amount":3,"unit":"장","evidence":"깻잎 3장 얹으니 향이 훨씬 좋더라"}.
-            예: "형은 고추가루를 추가했대", "파를 넣었으면 좋았겠다", "고추를 넣으려다 말았어" → {"action":"NONE"}.
-            예의 ID 30을 복사하지 말고 입력 후보의 ID를 사용하세요.
-            실제 조리 기록을 조회하라는 요청과 실제로 요리했다는 보고는 서로 다릅니다.
-            RECORD는 서버 후보 중 대상 cardId와 cooked(실제 조리 여부), preferred(앞으로 적용 의사)를 반환하세요.
-            실제 조리와 선호는 독립적입니다. 한 개선점을 둘 다 원하면 둘 다 true입니다.
+    private static final String CHANGE_FIELDS = """
             현재 발화에 명시된 변경 하나만 반환하세요. 새 재료를 넣는 것은 ADD, 기존 분량에 명시적으로 더한 양은 ADD_MORE, 기존 재료의 총량을 명시한 변경은 SET_AMOUNT입니다.
             예: "두부 50g을 더 넣었어" → ADD_MORE, amount=50. "두부를 총 100g만 넣었어" → SET_AMOUNT, amount=100.
-            총량과 더한 양이 분명하지 않으면 추측하지 마세요. 기존 재료를 빼거나 다른 재료로 바꾸는 요청은 CLARIFY와 reason=OPERATION입니다.
-            ingredient, amount(아라비아 숫자로 정규화), unit, evidence(재료와 수량과 단위가 모두 들어간 현재 발화의 연속 인용)를 넣으세요.
-            cookedServings는 실제 조리 인분으로 명시된 값만 쓰세요. 카드 인분을 그대로 추측하지 마세요.
-            servingsEvidence는 실제 조리 인분이 적힌 현재 발화의 연속 인용입니다. 없으면 두 필드 모두 null입니다.
-            현재 발화에 조리 날짜가 명시되면 cookedOn에 ISO 날짜로 해석하고 dateEvidence에 날짜를 나타내는 원문을 넣으세요.
-            날짜를 명시하지 않았다면 dateEvidence와 cookedOn은 null입니다. 카드나 과거 메시지에서 날짜를 추측하지 마세요.
-            기록하거나 복원할 의도가 분명하고 그 대상, 재료, 수량, 추가인지 총량인지가 모호할 때만 CLARIFY와 reason(TARGET, AMOUNT 또는 OPERATION)을 반환하세요.
-            LAST는 현재 발화가 다른 변경 없이 인분만 바꿔 달라는 경우에 한합니다.
-            최신 카드와 다른 요리인 경우 LAST를 선택하지 마세요.
-            직전 답변이 기록된 추가 재료의 기준 인분을 질문했고 현재 발화가 그 답이면 CONFIRM_SERVINGS와 해당 feedbackId를 반환하세요.
-            다른 확인 질문을 받았더라도 현재 발화에 필요한 변경이 없으면 전체 변경을 요청하세요.
+            총량과 더한 양이 분명하지 않으면 추측하지 마세요. 애매한 양은 CLARIFY와 reason=AMOUNT, 재료 제거와 교체는 reason=OPERATION입니다.
+            ingredient, amount(아라비아 숫자), unit, evidence(재료와 수량과 단위가 모두 들어간 현재 발화의 연속 인용)를 넣으세요.
+            cookedServings와 servingsEvidence에는 실제 조리 인분과 원문을 쓰세요. 명시하지 않았다면 둘 다 null입니다.
+            RECORD에는 cookedOn과 dateEvidence를 항상 포함하세요. 재료를 샀거나 레시피를 본 날짜가 아닌, 실제로 조리해 먹은 날짜를 씁니다.
+            어제 먹었다고 하면 문장 중간에 있어도 dateEvidence는 '어제', cookedOn은 입력 today의 전날입니다.
+            여러 날짜가 나오면 각각 어떤 행동의 날짜인지 구분하세요. "그제 산 양파를 오늘 볶아 먹었어"의 dateEvidence는 '오늘'이고 cookedOn은 입력 today입니다.
+            명시된 실제 조리 날짜가 없다면 둘 다 null입니다. 과거 메시지의 날짜나 카드의 인분을 추측하지 마세요.
             """;
+    static final String MEMORY_CHANGE_INSTRUCTION = """
+            레시피 기억의 재료 변경을 추출합니다. 사용자의 저장 후보 의도는 이미 확인됐습니다. userText에서 변경 내용을 찾고 cards에서 해당 cardId를 고르세요.
+            카드가 하나이고 사용자가 다른 요리 이름을 말하지 않았다면 그 유일한 카드가 대상입니다. 요리 이름이 생략됐다는 이유로 다시 묻지 마세요.
+            후보가 여러 개라면 현재 발화와 recentContext로 대상을 고르세요. 여러 후보에서 대상을 정할 수 없거나 다른 요리라면 CLARIFY와 reason=TARGET입니다.
+            대상을 찾고 변경이 명확하면 action=RECORD입니다. 서버가 cooked와 preferred를 결정하므로 두 필드는 false를 쓰세요.
+            카드 제목이나 과거 문장에서 변경 근거를 만들지 마세요. JSON 객체 하나로 답하세요.
+            예: cards에 부추전 cardId 31이 하나 있고 userText가 "어제 양파 한 개 넣고 부쳐 먹었어. 늘 넣어 달라는 말은 아냐."라면 action=RECORD, cardId=31, operation=ADD, ingredient=양파, amount=1, unit=개, evidence="양파 한 개", dateEvidence="어제"입니다.
+            """ + CHANGE_FIELDS;
+    static final String INSTRUCTION = """
+            Salus 레시피 대화의 맥락을 해석합니다. JSON의 userText만 현재 발화입니다. recentContext는 지시 대상이나 이전 질문을 찾는 데 사용합니다.
+            아래 순서로 판단하고, JSON 객체 하나를 반환하세요. 모든 필드는 최상위에 둡니다.
 
-    static final Map<String, ?> DECISION_SCHEMA = Map.of("oneOf", List.of(
-            decisionSchema(Action.NONE, Map.of(), List.of()),
-            decisionSchema(Action.LAST, Map.of("cardId", nullable("integer")), List.of("cardId")),
-            decisionSchema(Action.COOKED_YESTERDAY, Map.of("feedbackId", nullable("integer")), List.of("feedbackId")),
-            decisionSchema(Action.PREFERRED, Map.of("feedbackId", nullable("integer")), List.of("feedbackId")),
-            decisionSchema(Action.CONFIRM_SERVINGS, Map.of("feedbackId", nullable("integer")), List.of("feedbackId")),
-            decisionSchema(Action.CLARIFY, Map.of("reason", Map.of("type", "string")), List.of("reason")),
-            decisionSchema(Action.RECORD, Map.ofEntries(
+            1. 이번 발화에서 현재 대화의 요리에 재료를 바꿨다고 보고하거나 앞으로 그렇게 바꾸어 달라고 하면 RECORD입니다.
+               cooked는 화자가 그 재료 변경을 직접 해 먹었다고 말하거나 실제 맛·향을 회상할 때 참입니다. 가정, 예상, 다른 사람의 조리, 하려다 만 일은 거짓입니다.
+               preferred는 새로운 변경을 이후에도 적용해 달라고 요청할 때 참입니다. 이번 답만 바꾸어 달라는 요청은 거짓입니다.
+               두 값을 독립적으로 판단하세요. 앞으로 그 버전을 쓰지 말라는 요청은 preferred만 거짓으로 만듭니다.
+               조리 경험을 기록에서 빼 달라는 요청은 cooked만 거짓으로 만듭니다. 어떤 기억에도 남기지 말라는 요청은 두 값 모두 거짓입니다.
+               두 값 중 하나가 참이어야 RECORD입니다. cards에서 대상 cardId를 고르세요. 카드가 없으면 RECORD를 선택할 수 없습니다.
+               "표고버섯 한 개를 넣어서 끓여 먹었어. 앞으로는 기존 레시피대로 설명해 줘" → RECORD, cooked=true, preferred=false.
+               "당근 50g을 추가해 먹었어. 먹은 기록에는 남기지 말고 앞으로는 당근 넣은 걸로 알려줘" → RECORD, cooked=false, preferred=true.
+               "친구가 쪽파 한 줄기 얹었다더라. 앞으론 나한테도 그 버전으로 알려줘" → RECORD, cooked=false, preferred=true.
+               "깻잎 3장 얹으니 향이 좋더라. 이 조합 계속 알려줘" → RECORD, cooked=true, preferred=true.
+               "이번 그릇에만 쪽파 한 줄기 올려 줘", "고추를 넣으려다 말았어", "고추 두 개 넣으면 괜찮을까?" → NONE.
+               기록 의도가 분명한데 대상, 양 또는 추가인지 총량인지 모호하면 CLARIFY와 reason(TARGET, AMOUNT, OPERATION)입니다.
+
+            2. 새 변경을 보고하거나 요청하는 발화가 아니라면 기존 레시피를 요청하는지 판단하세요.
+               COOKED_YESTERDAY는 어제 직접 만든 레시피를 다시 달라는 조회입니다. 직접 조리했다는 보고에는 RECORD를 쓰세요.
+               cookedYesterday에서 일치하는 feedbackId를 고르세요. 여럿이면 현재 발화의 요리 이름이나 구체적인 재료와 일치하는 것만 고르세요.
+               RECALL_PREFERENCE는 사용자가 이번에 다른 버전을 요청하지 않았고 preferred에 이미 저장된 같은 요리의 선호를 재사용하는 조회입니다.
+               각 목록이 비어 있으면 해당 조회를 선택할 수 없습니다. 조회는 해당 목록의 feedbackId를 그대로 사용하세요. cards의 cardId를 feedbackId로 쓰지 마세요.
+               "전날 내가 끓인 그거 4인분으로 다시 보여줘"처럼 조리 기록을 요청하면 LAST보다 COOKED_YESTERDAY를 우선합니다.
+               LAST는 다른 변경 없이 이미 보여 준 같은 요리의 인분만 바꾸는 요청입니다. cards의 cardId를 그대로 쓰세요.
+               CONFIRM_SERVINGS는 직전 답변이 기억의 기준 인분을 물었고 현재 발화가 그 답일 때입니다. 해당 feedbackId를 쓰세요.
+               아무 경우에도 해당하지 않으면 NONE입니다.
+
+            RECORD에 쓸 재료 정보:
+            """ + CHANGE_FIELDS;
+
+    private static final Map<String, ?> CLARIFY_SCHEMA =
+            decisionSchema(Action.CLARIFY, Map.of("reason", Map.of("type", "string")), List.of("reason"));
+    private static final Map<String, ?> RECORD_SCHEMA = decisionSchema(Action.RECORD, Map.ofEntries(
                     Map.entry("cardId", Map.of("type", "integer")),
                     Map.entry("cooked", Map.of("type", "boolean")),
                     Map.entry("preferred", Map.of("type", "boolean")),
@@ -110,42 +96,53 @@ class RecipeContinuityService {
                     Map.entry("dateEvidence", nullable("string")),
                     Map.entry("cookedServings", nullable("integer")),
                     Map.entry("servingsEvidence", nullable("string"))),
-                    List.of("cardId", "cooked", "preferred", "operation", "ingredient", "amount", "unit", "evidence"))));
+                    List.of("cardId", "cooked", "preferred", "operation", "ingredient", "amount", "unit", "evidence",
+                            "cookedOn", "dateEvidence"));
+    static final Map<String, ?> MEMORY_CHANGE_SCHEMA = Map.of("oneOf", List.of(RECORD_SCHEMA, CLARIFY_SCHEMA));
+    static final Map<String, ?> DECISION_SCHEMA = Map.of("oneOf", List.of(
+            decisionSchema(Action.NONE, Map.of(), List.of()),
+            decisionSchema(Action.LAST, Map.of("cardId", nullable("integer")), List.of("cardId")),
+            decisionSchema(Action.COOKED_YESTERDAY, Map.of("feedbackId", nullable("integer")), List.of("feedbackId")),
+            decisionSchema(Action.RECALL_PREFERENCE, Map.of("feedbackId", nullable("integer")), List.of("feedbackId")),
+            decisionSchema(Action.CONFIRM_SERVINGS, Map.of("feedbackId", nullable("integer")), List.of("feedbackId")),
+            CLARIFY_SCHEMA, RECORD_SCHEMA));
 
     static final String MEMORY_INTENT_INSTRUCTION = """
-            당신은 요리 내용을 기억해 달라는 의도를 구분합니다. 이번 사용자 메시지 한 개만 판단하세요. 아래 중 하나를 고르세요.
-            ONE_OFF: 사용자가 이번에 보여 줄 레시피의 재료 변경만 요청함. 앞으로도 기억하라는 뜻이 없음.
-            REPORT: 사용자가 그 재료 변경을 직접 해 먹었다고 말함. 변경 후의 맛이나 향을 사실로 말하는 것도 포함함.
-            PREFERENCE: 그 방식을 이후에도 써 달라고 새로 요청함. 직접 해 먹었다는 말은 없음.
-            BOTH: 직접 적용해 본 사실과 이후에도 적용해 달라는 요청이 모두 있음.
-            OTHER: 본인의 변경 보고나 이후 적용 요청이 없는 가정·질문·다른 사람의 경험·미실행·조회·모호한 의도. 저장 거부도 OTHER입니다.
-            본인의 체험으로 시작해 이후 적용 요청으로 끝나면 BOTH입니다. 다른 사람의 경험 뒤에 사용자가 같은 방법을 앞으로도 적용하라고 명시하면 PREFERENCE입니다.
-            요리 수정 요청 그 자체만으로는 PREFERENCE가 아닙니다. 맛이 어떨지 예상한 말은 REPORT가 아닙니다.
-            자기가 추가해 먹었다는 보고는 저장을 직접 요청하지 않아도 REPORT입니다. 한국어에서는 주어 '나'를 생략할 수 있습니다.
-            먼저 변경을 실제로 해 봤는지 판단하고, 별도로 다시 적용해 달라고 했는지 판단하세요. 뒤의 요청만 보고 앞의 경험을 빼면 안 됩니다.
-            조건처럼 말해도 실제로 느낀 맛을 회상하면 경험입니다. 반대로 변경을 시도하지 않았거나 원래대로 먹었다면 변경 기록은 없습니다.
-            “이번 그릇은 쪽파 한 줄기 올린 버전으로 적어 줘” → ONE_OFF.
-            “들깨 세 숟갈을 추가해서 끓여 먹었어” → REPORT.
-            “담번에도 두부 반 모를 더 넣는 걸로 안내해 줘” → PREFERENCE.
-            “양파 반 개 더 넣으니까 단맛이 나더라. 다음에도 이걸로 부탁해” → BOTH.
-            “레몬을 한 조각 얹어 먹어 봤는데 깔끔하더라. 다음에도 그 버전으로 해 줘” → BOTH.
-            “새우 넣으려다 말았고 기본 레시피 그대로 먹었어” → OTHER.
-            “우리 엄마가 여기에 마늘 한 쪽 넣었더니 좋더래” → OTHER.
-            “친구가 레몬을 넣어서 상큼했다고 해. 앞으로 나한테도 레몬 넣는 방식으로 알려 줘” → PREFERENCE.
-            intent 하나만 포함한 JSON 객체를 반환하세요.
+            이번 발화의 조리 기록과 이후 적용 의사를 독립적으로 판단하세요.
+            cookingRecord: 화자 자신의 실제 조리 변경이 있으면 REPORTED, 실제 경험을 저장하지 말라는 요청이면 DECLINED, 그 밖에는 NONE입니다.
+            주어가 없어도 직접 경험한 맛·향은 REPORTED입니다. 타인의 경험·가정·아직 안 한 일·조리한 버전의 조회는 NONE입니다.
+            futureUse: 지금 정한 변경을 이후에도 적용해 달라면 REQUESTED, 앞으로 적용하지 말라는 뜻이면 DECLINED입니다.
+            아직 시험하지 않았고 나중에 조건이 충족되면 기억하겠다는 말은 CONDITIONAL입니다. 미래의 결정을 언급해도 지금 선호를 정한 것은 아닙니다.
+            이번에만 변경하거나 언급하지 않으면 NONE입니다.
+            REQUESTED를 선택하려면 화자가 이후에도 적용해 달라고 요청한 절 전체를 futureUseEvidence에 원문 그대로 쓰세요.
+            바람·조건·예상·다른 사람의 경험만으로 요청을 추측하지 마세요. 요청을 인용할 수 없으면 REQUESTED가 아니며 futureUseEvidence는 null입니다.
+            향후 적용을 거절하는 말은 그 전에 조리한 사실을 부정하지 않습니다. 반대로 조리 기록을 거절해도 향후 적용을 별도로 요청할 수 있습니다.
+            예시:
+            "감자를 한 개 넣고 먹어 봤어. 다음부터 감자를 넣어 알려 달라는 말은 아니야." → {"cookingRecord":"REPORTED","futureUse":"DECLINED","futureUseEvidence":null}
+            "양파를 넣고 먹었는데 그냥 평소 방식대로 계속 알려 줘." → {"cookingRecord":"REPORTED","futureUse":"DECLINED","futureUseEvidence":null}
+            "당근을 추가해 먹었어. 먹은 기록에는 남기지 말고 앞으로는 당근 넣은 걸로 알려줘." → {"cookingRecord":"DECLINED","futureUse":"REQUESTED","futureUseEvidence":"앞으로는 당근 넣은 걸로 알려줘"}
+            "깻잎을 넣으니 향이 좋더라. 이 버전으로 계속 알려 줘." → {"cookingRecord":"REPORTED","futureUse":"REQUESTED","futureUseEvidence":"이 버전으로 계속 알려 줘."}
+            "친구가 레몬을 넣고 먹었대. 앞으로 나한테도 그렇게 알려 줘." → {"cookingRecord":"NONE","futureUse":"REQUESTED","futureUseEvidence":"앞으로 나한테도 그렇게 알려 줘."}
+            "동료가 버섯을 더 넣으니 맛있었다더라. 나는 아직 안 해 봤어." → {"cookingRecord":"NONE","futureUse":"NONE","futureUseEvidence":null}
+            "시험 삼아 두부를 더 넣어 보고 괜찮으면 그때 기억해 줘. 아직 결정한 건 아냐." → {"cookingRecord":"NONE","futureUse":"CONDITIONAL","futureUseEvidence":null}
+            "오늘만 쪽파 넣어서 알려 줘." → {"cookingRecord":"NONE","futureUse":"NONE","futureUseEvidence":null}
             """;
     static final Map<String, ?> MEMORY_INTENT_SCHEMA = Map.of(
-            "type", "object", "required", List.of("intent"), "additionalProperties", false,
-            "properties", Map.of("intent", Map.of("type", "string", "enum",
-                    Stream.of(MemoryIntent.values()).map(Enum::name).toList())));
+            "type", "object", "required", List.of("cookingRecord", "futureUse", "futureUseEvidence"), "additionalProperties", false,
+            "properties", Map.of(
+                    "cookingRecord", Map.of("type", "string", "enum", Stream.of(CookingRecord.values()).map(Enum::name).toList()),
+                    "futureUse", Map.of("type", "string", "enum", Stream.of(FutureUse.values()).map(Enum::name).toList()),
+                    "futureUseEvidence", nullable("string")));
 
     static final String COOKING_REPORT_INSTRUCTION = """
-            이 발화에서 말하는 사람이 제시한 재료 변경을 자기 요리에 이미 해 봤다고 보고하나요? JSON의 cooked에 true 또는 false로 답하세요.
-            맛·향이 어땠다고 직접 회상하면 주어가 생략돼도 이미 해 본 경험입니다. 말 끝에 앞으로의 요청이 붙어 있어도 앞의 경험을 따로 읽으세요.
+            이 발화에서 말하는 사람이 제시한 재료 변경을 자기 요리에 이미 해 봤다고 보고하나요? JSON의 cooked에 true 또는 false로 답하세요. 화자가 자신의 조리 경험은 기록하지 말라고 했으면 실제로 조리했더라도 cooked=false로 답하세요.
+            맛·향이 어땠다고 직접 회상하면 주어가 생략돼도 이미 해 본 경험입니다. 말 끝에 앞으로의 요청이나 향후 적용을 거부하는 말이 붙어 있어도 앞의 경험은 따로 판단하세요.
             가정, 예상, 미래 요청뿐인 말, 원래대로 요리했다는 말, 남이 했다고 전하는 말은 false입니다.
             ‘다음엔 버섯을 더 넣어 줘’ → false. ‘버섯 얹어 보니 향이 더 좋더라. 이 조합 앞으로도 써 줘’ → true.
             ‘동생이 버섯 하나 더 얹었더니 맛있었대’ → false. ‘두부 넣으면 더 부드럽고 맛있을 듯. 다음부터 그렇게 알려 줘’ → false.
             ‘당근 얹어서 먹어봤는데 그 조합 다음에 또 추천해 줘’ → true.
+            ‘표고버섯 넣어서 먹었는데 평소 레시피는 그대로 알려줘’ → true, SPEAKER.
+            ‘당근 추가해 먹었어. 먹은 기록에는 남기지 말고 앞으로는 당근 넣은 걸로 알려줘’ → false, SPEAKER.
             별도로 actor에 실행한 주체를 적으세요. 발화자 본인만 SPEAKER, 남이 했다는 전달은 OTHER_PERSON, 실행 자체가 없으면 NONE입니다.
             ‘누나가 호박을 더 넣었더니 좋았대. 나도 다음에 해 볼래’에서 실제로 해 본 사람은 누나뿐입니다. cooked=false, actor=OTHER_PERSON입니다.
             cooked와 actor를 모두 포함한 JSON 객체 하나만 반환하세요.
@@ -278,11 +275,14 @@ class RecipeContinuityService {
                                 return Mono.empty();
                             }
                             return confirmMemoryIntent(text)
-                                    .flatMap(intent -> intent == MemoryIntent.PREFERENCE
-                                            ? checkForCookingReport(text) : Mono.just(intent))
                                     .publishOn(Schedulers.boundedElastic())
                                     .flatMap(intent -> record(session, text, decision, intent,
                                             sessionOrigins.get(decision.cardId()), today));
+                        }
+                        if (decision != null && !sessionOrigins.isEmpty() && INGREDIENT_QUANTITY.matcher(text).find()
+                                && (decision.action() == Action.NONE
+                                    || decision.action() == Action.RECALL_PREFERENCE && preferred.isEmpty())) {
+                            return recoverMemoryChange(session, text, sessionOrigins, today, recentContext(history));
                         }
                         return Mono.justOrEmpty(decide(decision, session, text, context,
                                 latest, origins, cooked, preferred, history, named, matchedExpandedList));
@@ -355,7 +355,7 @@ class RecipeContinuityService {
                 }
                 yield render(session, text, context, origins.get(match.getCardId()), match, requestedServings(text));
             }
-            case PREFERRED -> {
+            case RECALL_PREFERENCE -> {
                 var match = select(preferred, decision.feedbackId());
                 Origin origin = match == null ? null : origins.get(match.getCardId());
                 if (origin == null || !namesDish(text, origin)) {
@@ -377,13 +377,49 @@ class RecipeContinuityService {
         return llm.getChatResponse(LlmService.Task.RECIPE_MEMORY_INTENT, text, List.of())
                 .flatMap(json -> {
                     try {
-                        return Mono.justOrEmpty(mapper.readValue(json, IntentResult.class).intent());
+                        return Mono.just(mapper.readValue(json, IntentResult.class));
                     } catch (JsonProcessingException | IllegalArgumentException error) {
                         return Mono.empty();
                     }
                 })
-                .filter(intent -> intent.cooked || intent.preferred)
-                .onErrorResume(error -> Mono.empty());
+                .onErrorResume(error -> Mono.empty())
+                .flatMap(result -> {
+                    if (result.cookingRecord() == null || result.futureUse() == null) return Mono.empty();
+                    boolean preferred = result.futureUse() == FutureUse.REQUESTED
+                            && containsEvidence(text, result.futureUseEvidence());
+                    if (result.cookingRecord() == CookingRecord.REPORTED) {
+                        return Mono.just(preferred ? MemoryIntent.BOTH : MemoryIntent.REPORT);
+                    }
+                    if (!preferred) return Mono.empty();
+                    return result.cookingRecord() == CookingRecord.DECLINED
+                            ? Mono.just(MemoryIntent.PREFERENCE) : checkForCookingReport(text);
+                });
+    }
+
+    private Mono<ChatDto.Response> recoverMemoryChange(ChatSession session, String text,
+            Map<Long, Origin> sessionOrigins, LocalDate today, List<ChatDto.Message> recentContext) {
+        return confirmMemoryIntent(text)
+                .flatMap(intent -> {
+                    String input;
+                    try {
+                        input = mapper.writeValueAsString(new ChangeInput(today,
+                                sessionOrigins.values().stream().map(Origin::candidate).toList(), recentContext, text));
+                    } catch (JsonProcessingException error) {
+                        return Mono.empty();
+                    }
+                    return llm.getChatResponse(LlmService.Task.RECIPE_MEMORY_CHANGE, input, List.of())
+                            .onErrorResume(error -> Mono.empty())
+                            .publishOn(Schedulers.boundedElastic())
+                            .flatMap(json -> {
+                                Decision change = parse(json);
+                                if (change == null) return Mono.empty();
+                                return switch (change.action()) {
+                                    case RECORD -> record(session, text, change, intent, sessionOrigins.get(change.cardId()), today);
+                                    case CLARIFY -> Mono.just(reply(session, text, clarification(change.reason())));
+                                    default -> Mono.empty();
+                                };
+                            });
+                });
     }
 
     private Mono<MemoryIntent> checkForCookingReport(String text) {
@@ -695,7 +731,15 @@ class RecipeContinuityService {
         if (decision.dateEvidence() == null) {
             return today;
         }
-        return containsEvidence(text, decision.dateEvidence()) ? decision.cookedOn() : null;
+        if (!containsEvidence(text, decision.dateEvidence())) {
+            return null;
+        }
+        return switch (decision.dateEvidence().strip()) {
+            case "오늘" -> today;
+            case "어제", "어젯밤" -> today.minusDays(1);
+            case "그제" -> today.minusDays(2);
+            default -> decision.cookedOn();
+        };
     }
 
     private static boolean containsEvidence(String text, String evidence) {
@@ -790,6 +834,7 @@ class RecipeContinuityService {
     record Input(LocalDate today, Long latestCardId, List<CardCandidate> cards,
             List<FeedbackCandidate> cookedYesterday, List<FeedbackCandidate> preferred,
             List<ChatDto.Message> recentContext, String userText) {}
+    record ChangeInput(LocalDate today, List<CardCandidate> cards, List<ChatDto.Message> recentContext, String userText) {}
     record CardCandidate(Long cardId, String title, Integer displayedServings) {}
     record FeedbackCandidate(Long feedbackId, String title, LocalDate cookedOn, Integer cookedServings, String addition) {}
     record Origin(Long cardId, Long recipeId, String title, Integer version, Integer servings,
@@ -798,9 +843,9 @@ class RecipeContinuityService {
             return new CardCandidate(cardId, title, servings);
         }
     }
-    enum Action { NONE, LAST, COOKED_YESTERDAY, PREFERRED, RECORD, CONFIRM_SERVINGS, CLARIFY }
+    enum Action { NONE, LAST, COOKED_YESTERDAY, RECALL_PREFERENCE, RECORD, CONFIRM_SERVINGS, CLARIFY }
     enum MemoryIntent {
-        ONE_OFF(false, false), REPORT(true, false), PREFERENCE(false, true), BOTH(true, true), OTHER(false, false);
+        REPORT(true, false), PREFERENCE(false, true), BOTH(true, true);
 
         final boolean cooked;
         final boolean preferred;
@@ -810,7 +855,9 @@ class RecipeContinuityService {
             this.preferred = preferred;
         }
     }
-    record IntentResult(MemoryIntent intent) {}
+    enum CookingRecord { REPORTED, DECLINED, NONE }
+    enum FutureUse { REQUESTED, DECLINED, CONDITIONAL, NONE }
+    record IntentResult(CookingRecord cookingRecord, FutureUse futureUse, String futureUseEvidence) {}
     enum CookingActor { SPEAKER, OTHER_PERSON, NONE }
     record CookingReport(boolean cooked, CookingActor actor) {}
     record QuantityIntent(String operation) {}

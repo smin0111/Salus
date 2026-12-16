@@ -1,26 +1,96 @@
 package com.salus.healthytable.service;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.reactive.MockClientHttpRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.ExchangeFunction;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * {@link OllamaLlmService} 테스트입니다. 가짜 ExchangeFunction으로 HTTP 호출 주소와 대체 경로를 확인합니다.
  */
 class OllamaLlmServiceTest {
+
+    @Test
+    void readsNdjsonContentBeforeCompletionWithoutExposingThinking() {
+        Sinks.Many<DataBuffer> body = Sinks.many().unicast().onBackpressureBuffer();
+        var service = serviceWithExchange(request -> {
+            assertThat(request.headers().getAccept()).contains(MediaType.APPLICATION_NDJSON);
+            var outbound = new MockClientHttpRequest(request.method(), request.url());
+            return request.writeTo(outbound, ExchangeStrategies.withDefaults())
+                    .then(Mono.defer(outbound::getBodyAsString))
+                    .map(json -> {
+                        assertThat(json).contains("\"stream\":true");
+                        return ClientResponse.create(HttpStatus.OK)
+                                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_NDJSON_VALUE)
+                                .body(body.asFlux())
+                                .build();
+                    });
+        });
+        List<String> previews = new ArrayList<>();
+        var reply = service.streamConversation("안녕", List.of(), previews::add).toFuture();
+
+        assertThat(body.tryEmitNext(DefaultDataBufferFactory.sharedInstance.wrap(
+                "{\"message\":{\"thinking\":\"private\",\"content\":\"안녕하세요.\"},\"done\":false}\n"
+                        .getBytes(StandardCharsets.UTF_8)))).isEqualTo(Sinks.EmitResult.OK);
+        assertThat(previews).containsExactly("안녕하세요.");
+        assertThat(reply).isNotDone();
+
+        assertThat(body.tryEmitNext(DefaultDataBufferFactory.sharedInstance.wrap(
+                "{\"message\":{\"content\":\" 반가워요.\"},\"done\":true}\n".getBytes(StandardCharsets.UTF_8))))
+                .isEqualTo(Sinks.EmitResult.OK);
+        assertThat(reply.join()).isEqualTo("안녕하세요. 반가워요.");
+        assertThat(previews).containsExactly("안녕하세요.", "안녕하세요. 반가워요.");
+    }
+
+    @Test
+    void concurrentVoicePreparationSharesARequestWithNoConversationData() {
+        List<MockClientHttpRequest> requests = new ArrayList<>();
+        Sinks.One<ClientResponse> pending = Sinks.one();
+        var service = serviceWithExchange(request -> {
+            var outbound = new MockClientHttpRequest(request.method(), request.url());
+            requests.add(outbound);
+            return request.writeTo(outbound, ExchangeStrategies.withDefaults()).then(pending.asMono());
+        });
+
+        service.prepareVoiceModel().subscribe();
+        service.prepareVoiceModel().subscribe();
+        assertThat(requests).hasSize(1);
+        assertThat(requests.get(0).getBodyAsString().block()).contains("\"model\":\"test-model\"")
+                .doesNotContain("messages", "prompt");
+        pending.tryEmitValue(ClientResponse.create(HttpStatus.OK).build());
+        service.prepareVoiceModel().block();
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void aFailedVoicePreparationDoesNotPreventTheNextChatRequest() {
+        AtomicInteger calls = new AtomicInteger();
+        var service = serviceWithExchange(request -> calls.incrementAndGet() == 1
+                ? Mono.error(new IllegalStateException("preparation unavailable"))
+                : Mono.just(okResponse("대화 응답")));
+
+        assertThatCode(() -> service.prepareVoiceModel().block()).doesNotThrowAnyException();
+        assertThat(service.getChatResponse("안녕", null).block()).isEqualTo("대화 응답");
+    }
 
     // 설정된 1차 Ollama 주소로 요청해야 합니다.
     @Test

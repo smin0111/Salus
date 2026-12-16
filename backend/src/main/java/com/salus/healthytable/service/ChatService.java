@@ -134,6 +134,11 @@ public class ChatService {
      * @return 비동기 응답. LLM 호출이 필요 없는 경우는 Mono.just(...)로 즉시 값을 감싸 반환합니다.
      */
     public Mono<ChatDto.Response> processChat(Optional<Long> authenticatedUserId, ChatDto.Request request) {
+        return processChat(authenticatedUserId, request, null);
+    }
+
+    public Mono<ChatDto.Response> processChat(Optional<Long> authenticatedUserId, ChatDto.Request request,
+            java.util.function.Consumer<String> onDelta) {
         StringBuilder systemContext = new StringBuilder();
         // 아래 재작성(요리 바꾸기·메뉴 고르기)이 message를 바꾸기 전에 사용자가 보낸 원문을 남겨 안전 조건을 원문에서 읽게 합니다.
         rememberSentUserTexts(request);
@@ -156,13 +161,23 @@ public class ChatService {
         rewriteCoreRemovalRequest(authenticatedUserId, request);
         rewriteDishSwitchRequest(request);
         rewriteEquipmentSwitchRequest(request);
-        rewriteServingsRequest(request);
         rewriteMenuPickRequest(request);
+        rewriteServingsRequest(request);
 
         // 1. 의도(Intent) 식별
         ChatIntentClassifier.ChatIntent intent = chatIntentClassifier.classify(request.getMessage());
         boolean isDetailFollowUp = isRecipeDetailFollowUp(request.getMessage());
         boolean classifiedRecipeRequest = intent == ChatIntentClassifier.ChatIntent.RECIPE_REQUEST;
+        String titleBeforeReference = classifiedRecipeRequest && !isDetailFollowUp
+                ? recipeNormalizer.normalize(request.getMessage()) : null;
+        boolean unnamedRecipe = isUnnamedRecipeRequest(titleBeforeReference);
+        String referencedRequest = unnamedRecipe ? resolveRecipeReference(request) : null;
+        if (referencedRequest != null) {
+            request.setMessage(referencedRequest);
+        }
+        String classifiedRecipeTitle = referencedRequest == null
+                ? titleBeforeReference : recipeNormalizer.normalize(referencedRequest);
+        boolean needsRecipeTarget = unnamedRecipe && referencedRequest == null;
         Optional<Recipe> approvedCandidate = approvedRecipeService.findApprovedMatch(request.getMessage());
         // "크룽지!"처럼 요청 표현 없이 요리 이름만 보낸 메시지입니다. 승인 레시피나 저장된 웹 근거가 있는
         // 요리 이름일 때만 레시피 요청으로 봅니다(2026-10-09 실전 평가에서 일반 대화로 답하던 문제).
@@ -206,18 +221,45 @@ public class ChatService {
                     false));
         }
 
+        if (chatSession != null && isSaveToCalendarRequest(userText(request))) {
+            saveChatMessage(chatSession, "user", userText(request));
+            ChatDto.Response saved = saveCurrentRecommendation(authenticatedUserIdValue, chatSession, userText(request)).orElseThrow();
+            saveChatMessage(chatSession, "model", saved.getReply());
+            return Mono.just(saved);
+        }
+
+        var storedIngredientAmount = chatFollowUpService.buildStoredIngredientAmountAnswer(
+                authenticatedUserIdValue, chatSession, userText(request), safetyContext);
+        if (storedIngredientAmount.isPresent()) {
+            var answer = storedIngredientAmount.get();
+            saveChatMessage(chatSession, "user", userText(request));
+            saveChatMessage(chatSession, "model", answer.getReply());
+            return Mono.just(answer);
+        }
+
         return recipeContinuityService.handle(chatSession, request, userText(request), safetyContext)
-                .switchIfEmpty(Mono.defer(() -> continueChat(authenticatedUserId, request, systemContext,
-                        chatSession, safetyContext, intent, isDetailFollowUp, classifiedRecipeRequest,
-                        approvedCandidate, approvedDirectRequest, isRecipeRequestIntent, structuredAgentFollowUp,
-                        recipeAgentInitialRequest)));
+                .switchIfEmpty(Mono.defer(() -> {
+                    if (needsRecipeTarget && !structuredAgentFollowUp) {
+                        String reply = askForRecipeTarget(menuCandidates(request.getHistory()));
+                        if (chatSession != null) {
+                            saveChatMessage(chatSession, "user", userText(request));
+                            saveChatMessage(chatSession, "model", reply);
+                        }
+                        return Mono.just(new ChatDto.Response(sessionId, reply, false, false));
+                    }
+                    return continueChat(authenticatedUserId, request, systemContext,
+                            chatSession, safetyContext, intent, isDetailFollowUp, classifiedRecipeRequest,
+                            approvedCandidate, approvedDirectRequest, isRecipeRequestIntent, structuredAgentFollowUp,
+                            recipeAgentInitialRequest, classifiedRecipeTitle, onDelta);
+                }));
     }
 
     private Mono<ChatDto.Response> continueChat(Optional<Long> authenticatedUserId, ChatDto.Request request,
             StringBuilder systemContext, ChatSession chatSession, SafetyContext safetyContext,
             ChatIntentClassifier.ChatIntent intent, boolean isDetailFollowUp, boolean classifiedRecipeRequest,
             Optional<Recipe> approvedCandidate, boolean approvedDirectRequest, boolean isRecipeRequestIntent,
-            boolean structuredAgentFollowUp, boolean recipeAgentInitialRequest) {
+            boolean structuredAgentFollowUp, boolean recipeAgentInitialRequest, String classifiedRecipeTitle,
+            java.util.function.Consumer<String> onDelta) {
         Long authenticatedUserIdValue = authenticatedUserId.orElse(null);
         Long sessionId = chatSession == null ? null : chatSession.getId();
         // 이번 요청에서 실제로 사용할 승인 레시피 (레시피 요청이 아니면 사용하지 않음)
@@ -302,7 +344,8 @@ public class ChatService {
         }
 
         // 2. 입력 정규화 (자연어 질문에서 핵심 요리명만 추출)
-        String normalizedTitle = isRecipeRequestIntent ? recipeNormalizer.normalize(request.getMessage()) : "";
+        String normalizedTitle = !isRecipeRequestIntent ? ""
+                : classifiedRecipeRequest ? classifiedRecipeTitle : recipeNormalizer.normalize(request.getMessage());
 
         // 3. DB 조회 (정규화된 제목 기반)
         List<Recipe> trustedRecipes = (isRecipeRequestIntent && !normalizedTitle.isBlank())
@@ -387,18 +430,10 @@ public class ChatService {
 
         appendSafetyContext(systemContext, safetyContext);
 
-        // 저장 오류는 개인화/생성 실패의 폴백과 분리합니다. 사용자 메시지도 이 경계 밖에서 한 번만 저장합니다.
+        // 사용자 메시지는 개인화 실패 처리보다 먼저 한 번만 저장합니다.
         if (authenticatedUserId.isPresent()) {
             Long userIdLong = authenticatedUserId.get();
             saveChatMessage(chatSession, "user", userText(request));
-            if (isSaveToCalendarRequest(request.getMessage())) {
-                Optional<ChatDto.Response> savedResponse = saveCurrentRecommendation(userIdLong, chatSession, request.getMessage());
-                if (savedResponse.isPresent()) {
-                    saveChatMessage(chatSession, "model", savedResponse.get().getReply());
-                    return Mono.just(savedResponse.get());
-                }
-            }
-
             Optional<ChatDto.Response> personalizedReply = Optional.empty();
             try {
                 personalizedReply = preparePersonalizedReply(userIdLong, chatSession, request, safetyContext,
@@ -482,7 +517,13 @@ public class ChatService {
             // 일반 대화: LLM 답변을 그대로 쓰되, 레시피 요청이 아닌데 레시피 형태로 답했다면 검증되지 않은 레시피이므로 안내 문구로 바꿉니다.
             // 레시피 요청인데 요리 이름을 못 뽑은 경우만 검색 근거 레시피 지시문을 쓰고, 나머지는 일반 대화 지시문을 씁니다.
             LlmService.Task task = isRecipeRequestIntent ? LlmService.Task.RECIPE_FROM_SEARCH : LlmService.Task.CONVERSATION;
-            return llmService.getChatResponse(task, finalMessage, history)
+            boolean stream = onDelta != null && task == LlmService.Task.CONVERSATION
+                    && intent == ChatIntentClassifier.ChatIntent.GENERAL_CHAT && !isDetailFollowUp
+                    && !safetyContext.hasAny() && ChatTextPreview.isEligible(userText(request), history);
+            Mono<String> answer = stream
+                    ? llmService.streamConversation(finalMessage, history, new ChatTextPreview(this::looksLikeRecipeResponse, onDelta)::accept)
+                    : llmService.getChatResponse(task, finalMessage, history);
+            return answer
                     .map(reply -> {
                         String responseReply = reply;
                         if (!isLlmUnavailableReply(reply) && looksLikeRecipeResponse(reply)) {
@@ -754,7 +795,7 @@ public class ChatService {
     /**
      * 직전 레시피의 핵심 재료를 빼 달라는 후속 요청을 "돼지고기 빼고 김치찌개 2인분 레시피 알려줘"로 바꿔 레시피 요청 경로로 보냅니다.
      * 규칙으로 지우면 그 재료를 위한 단계가 남기 때문입니다(판단은 {@link ChatFollowUpService#coreRemovalRecipeRequest}).
-     * 직전 레시피는 로그인 사용자면 그 사용자의 작업 세션에서만, 게스트면 앱이 보낸 대화 기록에서 읽습니다.
+     * 로그인 사용자는 본인의 작업 세션이나 최근 저장 카드에서, 게스트는 대화 기록에서 읽습니다.
      */
     private void rewriteCoreRemovalRequest(Optional<Long> authenticatedUserId, ChatDto.Request request) {
         if (request == null) {
@@ -856,14 +897,23 @@ public class ChatService {
             "(?m)^\\s*([1-9])[.)]\\s*\\**\\s*([가-힣a-zA-Z0-9][가-힣a-zA-Z0-9 +&]{1,19}?)\\s*\\**\\s*(?:[–—:-]|\\(|$)");
     private static final Pattern MENU_PICK_ORDINAL = Pattern.compile("([1-9])\\s*번|(첫|두|세|네|다섯)\\s*번\\s*째");
     private static final List<String> ORDINAL_WORDS = List.of("첫", "두", "세", "네", "다섯");
+    private static final String ASK_RECIPE_TARGET = "어떤 요리의 레시피를 알려드릴까요?";
+    private static final Pattern RECIPE_REFERENCE_WORDS = Pattern.compile(
+            "(?:그래|응|네|예|좋아|좋아요|그럼|그러면|그(?:거|것|음식|요리)(?:으로|의)?|그걸|좀|다시)(?=$|[\\s,])");
+
+    private static boolean isUnnamedRecipeRequest(String normalized) {
+        if (normalized == null) return false;
+        String words = SERVINGS_CHANGE.matcher(normalized).replaceAll(" ");
+        return RECIPE_REFERENCE_WORDS.matcher(words).replaceAll("").replaceAll("[\\s,]+", "").isEmpty();
+    }
 
     /**
      * 메뉴 추천 바로 뒤에 후보 하나를 고른 말("계란말이로 할게", "2번 알려줘")을 "계란말이 레시피 알려줘"로 바꿔 출처에서 찾게 합니다.
      * 일반 대화로 가면 "음식명과 함께 '레시피'라고 말해 주세요" 안내만 받았습니다(2026-10-15).
-     * 바로 앞 답이 후보 목록(2개 이상)일 때만, 짧은 메시지에만 적용합니다.
+     * 짧은 후속 메시지에서 바로 앞 답의 후보를 찾습니다.
      */
     static String menuPickFromHistory(String message, List<ChatDto.Message> history) {
-        if (message == null || message.isBlank() || message.contains("레시피") || message.length() > 30) {
+        if (message == null || message.isBlank() || message.length() > 45) {
             return null;
         }
         java.util.Map<Integer, String> candidates = menuCandidates(history);
@@ -875,7 +925,9 @@ public class ChatService {
         String compact = message.replaceAll("\\s+", "");
         String picked = null;
         int pickedAt = -1;
-        for (String candidate : candidates.values()) {
+        // 요리명을 적은 레시피 요청은 원래 문장을 유지합니다.
+        int recipeWord = message.indexOf("레시피");
+        for (String candidate : recipeWord >= 0 ? List.<String>of() : candidates.values()) {
             int at = compact.lastIndexOf(candidate.replaceAll("\\s+", ""));
             if (at > pickedAt) {
                 picked = candidate;
@@ -883,6 +935,14 @@ public class ChatService {
             }
         }
         Matcher ordinal = MENU_PICK_ORDINAL.matcher(message);
+        if (recipeWord >= 0) {
+            String prefix = message.substring(0, recipeWord).trim();
+            if (!MENU_PICK_ORDINAL.matcher(prefix).lookingAt()) return null;
+            String remainder = MENU_PICK_ORDINAL.matcher(prefix).replaceAll("");
+            remainder = SERVINGS_CHANGE.matcher(remainder).replaceAll("");
+            if (!remainder.replaceAll("(?:으로|에서|의|거|것|말고|대신|[\\s,])", "").isEmpty()) return null;
+            ordinal.region(0, recipeWord);
+        }
         while (ordinal.find()) {
             int index = ordinal.group(1) != null
                     ? Integer.parseInt(ordinal.group(1))
@@ -896,19 +956,9 @@ public class ChatService {
         return picked;
     }
 
-    // 바로 앞 답이 메뉴 후보 목록(2개 이상)이면 번호 → 후보 이름입니다. 아니면 비어 있습니다.
+    // 바로 앞 답의 메뉴 후보 번호와 이름입니다.
     private static java.util.Map<Integer, String> menuCandidates(List<ChatDto.Message> history) {
-        if (history == null) {
-            return java.util.Map.of();
-        }
-        String lastModelReply = null;
-        for (int i = history.size() - 1; i >= 0; i--) {
-            ChatDto.Message item = history.get(i);
-            if (item != null && "model".equals(item.getRole()) && item.getContent() != null) {
-                lastModelReply = item.getContent();
-                break;
-            }
-        }
+        String lastModelReply = lastModelReply(history);
         if (lastModelReply == null || lastModelReply.contains("요리명:")) {
             return java.util.Map.of();
         }
@@ -917,7 +967,20 @@ public class ChatService {
         while (line.find()) {
             candidates.putIfAbsent(Integer.parseInt(line.group(1)), line.group(2).trim());
         }
-        return candidates.size() < 2 ? java.util.Map.of() : candidates;
+        return candidates;
+    }
+
+    private static String lastModelReply(List<ChatDto.Message> history) {
+        if (history == null) {
+            return null;
+        }
+        for (int i = history.size() - 1; i >= 0; i--) {
+            ChatDto.Message item = history.get(i);
+            if (item != null && "model".equals(item.getRole()) && item.getContent() != null) {
+                return item.getContent();
+            }
+        }
+        return null;
     }
 
     private void rewriteMenuPickRequest(ChatDto.Request request) {
@@ -930,6 +993,22 @@ public class ChatService {
         }
     }
 
+    private static String resolveRecipeReference(ChatDto.Request request) {
+        String previous = lastModelReply(request.getHistory());
+        if (previous == null) return null;
+        Matcher dish = PREVIOUS_DISH_LINE.matcher(previous);
+        if (dish.find()) {
+            return namedRecipeRequest(dish.group(1).trim(), request.getMessage()).toString();
+        }
+        if (previous.contains("추천")) {
+            var candidates = menuCandidates(request.getHistory());
+            if (candidates.size() == 1) {
+                return namedRecipeRequest(candidates.values().iterator().next(), request.getMessage()).toString();
+            }
+        }
+        return null;
+    }
+
     /**
      * 후보를 고른 말을 레시피 요청 문장으로 바꿉니다. 같은 말에 있던 빼기 조건("양파 빼고 1번")은 요청 문장에 그대로 남깁니다.
      * 알레르기 언급은 SafetyContext가 원문(sentUserTexts)에서 읽습니다. 후보를 고른 말이 아니면 null입니다.
@@ -939,7 +1018,7 @@ public class ChatService {
         if (pick == null || pick.isBlank()) {
             return null;
         }
-        StringBuilder rewritten = new StringBuilder(pick).append(" 레시피 알려줘");
+        StringBuilder rewritten = namedRecipeRequest(pick, message);
         String compactPick = pick.replaceAll("\\s+", "");
         // "계란말이 말고 오트밀 빵으로"의 "계란말이"는 뺄 재료가 아니라 고르지 않은 후보입니다.
         java.util.Set<String> candidateNames = menuCandidates(history).values().stream()
@@ -951,6 +1030,20 @@ public class ChatService {
             }
         }
         return rewritten.toString();
+    }
+
+    private static StringBuilder namedRecipeRequest(String dish, String original) {
+        var rewritten = new StringBuilder(dish);
+        com.salus.healthytable.service.recipeagent.RecipeServingsScaler.requestedServings(original)
+                .ifPresent(servings -> rewritten.append(' ').append(servings).append("인분"));
+        return rewritten.append(" 레시피 알려줘");
+    }
+
+    private static String askForRecipeTarget(java.util.Map<Integer, String> candidates) {
+        if (candidates.isEmpty()) return ASK_RECIPE_TARGET;
+        return ASK_RECIPE_TARGET + "\n" + candidates.entrySet().stream()
+                .map(entry -> entry.getKey() + ". " + entry.getValue())
+                .collect(java.util.stream.Collectors.joining("\n"));
     }
 
     // 이번 요청에서 사용자가 보낸 원문(멈춘 질문 + 새 메시지)을 재작성 전에 한 번만 남깁니다.

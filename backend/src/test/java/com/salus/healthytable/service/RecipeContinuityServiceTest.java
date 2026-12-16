@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageRequest;
@@ -88,7 +89,7 @@ class RecipeContinuityServiceTest {
 
     @Test
     void proposesIngredientAndPreferenceWithoutSavingOrGuessingCookedServings() {
-        interpretMemoryIntent("BOTH");
+        interpretMemoryIntent("BOTH", "담번에도 그 버전!");
         interpret("""
                 {"action":"RECORD","cardId":30,"cooked":true,"preferred":true,"cookedOn":"2026-11-27",
                  "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 두 개"}
@@ -125,6 +126,102 @@ class RecipeContinuityServiceTest {
     }
 
     @Test
+    void recoversCookingReportWhenTheFirstClassifierMissesIt() {
+        interpret("{\"action\":\"NONE\"}");
+        interpretMemoryIntent("REPORT");
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_CHANGE), anyString(), anyList())).thenReturn(Mono.just("""
+                {"action":"RECORD","cardId":30,"cooked":true,"preferred":true,
+                 "cookedOn":"2026-11-28","dateEvidence":"어제",
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 두 개"}
+                """));
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+
+        var response = handle("어제 고추 두 개 넣고 끓여 먹었어. 평소 레시피에는 이 변경을 넣지 말아 줘.");
+
+        var entry = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+        verify(writer).save(eq(session), anyString(), anyString(), entry.capture());
+        assertEquals(60L, response.getCookingFeedbackProposalId());
+        assertEquals(LocalDate.of(2026, 11, 27), entry.getValue().getCookedOn());
+        assertFalse(entry.getValue().isPreferred());
+        assertFalse(entry.getValue().isConfirmed());
+    }
+
+    @Test
+    void skipsChangeExtractionWhenTheConfirmedIntentIsOneOff() {
+        interpret("{\"action\":\"NONE\"}");
+        interpretMemoryIntent("ONE_OFF");
+        assertNull(handle("오늘만 고추 두 개 넣는 방식으로 보여줘."));
+        verify(llm, never()).getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_CHANGE), anyString(), anyList());
+        verifyNoInteractions(writer);
+    }
+
+    @Test
+    void doesNotProposePreferenceForAConditionTheMemberHasNotTried() {
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":false,"preferred":true,
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 두 개"}
+                """);
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_INTENT), anyString(), anyList()))
+                .thenReturn(Mono.just("{\"cookingRecord\":\"NONE\",\"futureUse\":\"CONDITIONAL\"}"));
+
+        assertNull(handle("고추 두 개 넣어 보고 맛있으면 그때부터 그 버전으로 안내해 줘."));
+        verifyNoInteractions(writer);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"앞으로도 고추 두 개 넣어 줘"})
+    void doesNotProposeThirdPartyPreferenceWithoutAnActualRequestQuote(String evidence) {
+        interpret("{\"action\":\"NONE\"}");
+        interpretMemoryIntent("PREFERENCE", evidence);
+
+        assertNull(handle("누나가 고추 두 개 넣고 먹었더니 좋았대. 나는 아직 안 해 봤어."));
+        verify(llm, never()).getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_CHANGE), anyString(), anyList());
+        verifyNoInteractions(writer);
+    }
+
+    @Test
+    void keepsTheCookingReportWhenThePreferenceQuoteIsInvented() {
+        interpretMemoryIntent("BOTH", "다음에도 고추 넣어 줘");
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":true,"preferred":true,"cookedOn":"2026-11-27","dateEvidence":"어제",
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 두 개"}
+                """);
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+
+        var response = handle("어제 고추 두 개 넣어서 먹었어.");
+
+        var entry = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+        verify(writer).save(eq(session), anyString(), anyString(), entry.capture());
+        assertEquals(60L, response.getCookingFeedbackProposalId());
+        assertEquals(LocalDate.of(2026, 11, 27), entry.getValue().getCookedOn());
+        assertFalse(entry.getValue().isPreferred());
+    }
+
+    @Test
+    void keepsOnlyPreferenceWhenTheMemberDeclinesRecordingTheirCooking() {
+        interpret("""
+                {"action":"RECORD","cardId":30,"cooked":true,"preferred":true,
+                 "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 두 개"}
+                """);
+        when(llm.getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_INTENT), anyString(), anyList()))
+                .thenReturn(Mono.just("""
+                        {"cookingRecord":"DECLINED","futureUse":"REQUESTED","futureUseEvidence":"다음에도 적용해 줘."}
+                        """));
+        when(writer.save(eq(session), anyString(), anyString(), any())).thenReturn(60L);
+
+        var response = handle("고추 두 개 넣어 먹었는데 조리 이력에는 남기지 말고 다음에도 적용해 줘.");
+
+        var entry = ArgumentCaptor.forClass(RecipeCookingFeedback.class);
+        verify(writer).save(eq(session), anyString(), anyString(), entry.capture());
+        verify(llm, never()).getChatResponse(eq(LlmService.Task.RECIPE_COOKING_REPORT), anyString(), anyList());
+        assertEquals(60L, response.getCookingFeedbackProposalId());
+        assertNull(entry.getValue().getCookedOn());
+        assertTrue(entry.getValue().isPreferred());
+        assertFalse(entry.getValue().isConfirmed());
+    }
+
+    @Test
     void ignoresLastClassificationWhenUserDidNotRequestServings() {
         interpret("{\"action\":\"LAST\",\"cardId\":30}");
         assertNull(handle("이번엔 고추 2개 넣은 버전으로 알려줘"));
@@ -133,7 +230,7 @@ class RecipeContinuityServiceTest {
 
     @Test
     void rejectsInventedAmountAndForeignCandidate() {
-        interpretMemoryIntent("PREFERENCE");
+        interpretMemoryIntent("PREFERENCE", "추가하는 걸로 기억해");
         interpret("""
                 {"action":"RECORD","cardId":30,"preferred":true,
                  "operation":"ADD","ingredient":"고추","amount":2,"unit":"개","evidence":"고추 12개"}
@@ -170,7 +267,7 @@ class RecipeContinuityServiceTest {
     })
     void checksForAnEarlierPersonalCookingReportWithoutLosingTheVerifiedPreference(
             boolean cooked, String actor, String expectedDate) {
-        interpretMemoryIntent("PREFERENCE");
+        interpretMemoryIntent("PREFERENCE", "다음번도 그렇게 부탁해");
         when(llm.getChatResponse(eq(LlmService.Task.RECIPE_COOKING_REPORT), anyString(), anyList()))
                 .thenReturn(Mono.just("{\"cooked\":" + cooked + ",\"actor\":\"" + actor + "\"}"));
         interpret("""
@@ -276,14 +373,14 @@ class RecipeContinuityServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"COOKED_YESTERDAY", "PREFERRED", "EXPANDED_COOKED"})
+    @ValueSource(strings = {"COOKED_YESTERDAY", "RECALL_PREFERENCE", "EXPANDED_COOKED"})
     void namedMemoryLoadsBeforeRecentLimitsAndSurvivesTheServingsQuestion(String mode) {
         session.setId(11L);
         var change = new RecipeCookingFeedback();
         change.setMessageId(46L);
         change.setCardId(originCard.getId());
         var yesterday = LocalDate.of(2026, 11, 27);
-        var preferred = "PREFERRED".equals(mode);
+        var preferred = "RECALL_PREFERENCE".equals(mode);
         var expanded = "EXPANDED_COOKED".equals(mode);
         change.setCookedOn(preferred ? null : yesterday);
         change.setPreferred(preferred);
@@ -307,7 +404,7 @@ class RecipeContinuityServiceTest {
         when(safety.assessRecipeMedication(eq(context), any())).thenReturn(
                 new com.salus.healthytable.service.recipeagent.MedicationSafetyService.Assessment(false, List.of()));
         when(sanitizer.buildRecipeCard(any(), anyList())).thenReturn(new ChatDto.RecipeCard());
-        interpret("{\"action\":\"%s\",\"feedbackId\":46}".formatted(preferred ? "PREFERRED" : "COOKED_YESTERDAY"));
+        interpret("{\"action\":\"%s\",\"feedbackId\":46}".formatted(preferred ? "RECALL_PREFERENCE" : "COOKED_YESTERDAY"));
 
         String replay = preferred ? "내 방식대로 김치 찌개 3인분 알려줘"
                 : expanded ? "어제 김치 찌개에 고추를 두 개 넣은 버전 3인분 알려줘" : "어제 끓인 김치 찌개 3인분 알려줘";
@@ -515,8 +612,16 @@ class RecipeContinuityServiceTest {
     }
 
     private void interpretMemoryIntent(String intent) {
+        interpretMemoryIntent(intent, null);
+    }
+
+    private void interpretMemoryIntent(String intent, String evidence) {
+        String cookingRecord = List.of("REPORT", "BOTH").contains(intent) ? "REPORTED" : "NONE";
+        String futureUse = List.of("PREFERENCE", "BOTH").contains(intent) ? "REQUESTED" : "NONE";
         when(llm.getChatResponse(eq(LlmService.Task.RECIPE_MEMORY_INTENT), anyString(), anyList()))
-                .thenReturn(Mono.just("{\"intent\":\"" + intent + "\"}"));
+                .thenReturn(Mono.just("""
+                        {"cookingRecord":"%s","futureUse":"%s","futureUseEvidence":%s}
+                        """.formatted(cookingRecord, futureUse, evidence == null ? "null" : "\"" + evidence + "\"")));
         if ("PREFERENCE".equals(intent)) {
             when(llm.getChatResponse(eq(LlmService.Task.RECIPE_COOKING_REPORT), anyString(), anyList()))
                     .thenReturn(Mono.empty());

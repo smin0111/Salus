@@ -4,6 +4,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 사용자 채팅 메시지를 키워드/정규식 규칙으로 해석하는 도우미입니다.
@@ -23,6 +24,10 @@ public class ChatRequestParser {
     // 요리 종류를 나타내는 키워드
     private static final List<String> RECIPE_CATEGORY_KEYWORDS = List.of(
             "찌개", "국", "탕", "볶음", "구이", "덮밥", "비빔밥", "찜", "조림", "무침", "샐러드", "파스타");
+    private static final Pattern MEAL_DESTINATION_SAVE = Pattern.compile(
+            "(?:(?:캘린더|식단|식사\\s*기록)\\s*(?:으로|에)?|(?:아침|점심|저녁)\\s*(?:으로|에))"
+                    + "\\s*저장(?:\\s*(?:해\\s*(?:줘(?:요)?|주세요|줄래(?:요)?)|부탁해(?:요)?)\\s*[.!?]*|[.!]*)$");
+    private static final Pattern NEGATED_SAVE = Pattern.compile("(?:저장\\s*(?:하지\\s*않|하지\\s*마|하지\\s*말|취소)|저장\\s*안\\s*해)");
 
     // "바꿔", "수정", "줄여" 같은 표현이 있으면 기존 레시피 수정 요청으로 봅니다.
     boolean isRevisionRequest(String message) {
@@ -136,13 +141,12 @@ public class ChatRequestParser {
                 || normalized.contains("쉬워");
     }
 
-    // "저장"과 함께 캘린더/식단/기록이 언급되면 식단 캘린더 저장 요청으로 봅니다.
+    // 식단 저장 표현이나 끼니를 직접 지정한 저장 요청을 인식합니다.
     boolean isSaveToCalendarRequest(String message) {
-        if (message == null) {
+        if (message == null || NEGATED_SAVE.matcher(message).find()) {
             return false;
         }
-        return message.contains("저장")
-                && (message.contains("캘린더") || message.contains("식단") || message.contains("기록"));
+        return MEAL_DESTINATION_SAVE.matcher(message.strip()).find();
     }
 
     // 요리/레시피/음식 종류 관련 단어가 하나라도 있으면 레시피 관련 요청으로 넓게 판단합니다.

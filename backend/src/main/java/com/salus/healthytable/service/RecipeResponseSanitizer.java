@@ -270,6 +270,17 @@ public class RecipeResponseSanitizer {
 
     // 생성/변형 레시피로 답변 텍스트를 만듭니다(건강 주의 섹션과 출처 문구 없음).
     String buildGeneratedRecipeReply(Recipe recipe) {
+        return formatRecipeReply(recipe, beginnerFriendlySteps(recipe));
+    }
+
+    // 이미 사용자에게 제공한 조리 단계와 주의 문구를 식사 기록에서도 유지합니다.
+    String buildStoredRecipeReply(Recipe recipe, List<String> safetyNotes) {
+        String reply = formatRecipeReply(recipe, recipe.getSteps());
+        List<String> notes = cleanRecipeValues(safetyNotes);
+        return notes.isEmpty() ? reply : reply + "\n\n[주의 사항]\n- " + String.join("\n- ", notes);
+    }
+
+    private String formatRecipeReply(Recipe recipe, List<String> steps) {
         StringBuilder reply = new StringBuilder();
         reply.append(nullToBlank(recipe.getTitle())).append(" 레시피입니다.\n\n");
 
@@ -304,7 +315,6 @@ public class RecipeResponseSanitizer {
             reply.append("\n");
         }
 
-        List<String> steps = beginnerFriendlySteps(recipe);
         if (!steps.isEmpty()) {
             reply.append("[조리 순서]\n");
             for (int i = 0; i < steps.size(); i++) {

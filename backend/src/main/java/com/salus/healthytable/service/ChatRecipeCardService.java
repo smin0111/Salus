@@ -1,5 +1,6 @@
 package com.salus.healthytable.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.salus.healthytable.domain.ChatRecipeCard;
 import com.salus.healthytable.domain.ChatSession;
@@ -18,6 +19,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -168,6 +170,55 @@ public class ChatRecipeCardService {
             }
         }
         return cards;
+    }
+
+    Optional<ChatDto.RecipeCard> recentFollowUpCard(Long userId, Long sessionId) {
+        return recentFollowUp(userId, sessionId).map(StoredFollowUp::card);
+    }
+
+    Optional<ApprovedRecipeReference> recentApprovedRecipe(Long userId, Long sessionId) {
+        return recentFollowUp(userId, sessionId).flatMap(saved -> {
+            ChatRecipeCard stored = saved.stored();
+            ChatDto.RecipeCard card = saved.card();
+            if (stored.getProvenance() != RecipeCardProvenance.APPROVED_CATALOG
+                    || stored.getApprovedVersion() == null || stored.getApprovedVersion() < 1
+                    || stored.getApprovedSpice() == null || card.getId() == null || card.getId() < 1
+                    || card.getServings() == null || card.getServings() < 1) {
+                return Optional.empty();
+            }
+            try {
+                return Optional.of(new ApprovedRecipeReference(card.getId(), stored.getApprovedVersion(), card.getServings(),
+                        ApprovedRecipeService.SpiceLevel.valueOf(stored.getApprovedSpice())));
+            } catch (IllegalArgumentException ignored) {
+                return Optional.empty();
+            }
+        });
+    }
+
+    private Optional<StoredFollowUp> recentFollowUp(Long userId, Long sessionId) {
+        if (userId == null || sessionId == null) return Optional.empty();
+        LocalDateTime cutoff = LocalDateTime.now(clock).minus(RecipeWorkSessionService.TTL);
+        return chatRecipeCardRepository.findFirstByChatSessionIdAndUserIdOrderByIdDesc(sessionId, userId)
+                .filter(stored -> stored.getCreatedAt() != null && stored.getCreatedAt().isAfter(cutoff))
+                .flatMap(stored -> {
+                    try {
+                        return Optional.ofNullable(objectMapper.readValue(stored.getCardJson(), ChatDto.RecipeCard.class))
+                                .filter(card -> card.getTitle() != null && !card.getTitle().isBlank()
+                                        && hasRecipeLines(card.getIngredients()) && hasRecipeLines(card.getSteps()))
+                                .map(card -> new StoredFollowUp(stored, card));
+                    } catch (JsonProcessingException | IllegalArgumentException error) {
+                        log.warn("[RecipeCardRestore] follow-up card unreadable. cardId={}", stored.getId());
+                        return Optional.empty();
+                    }
+                });
+    }
+
+    private record StoredFollowUp(ChatRecipeCard stored, ChatDto.RecipeCard card) {}
+
+    record ApprovedRecipeReference(Long recipeId, Integer version, int servings, ApprovedRecipeService.SpiceLevel spice) {}
+
+    private boolean hasRecipeLines(List<String> lines) {
+        return lines != null && !lines.isEmpty() && lines.stream().allMatch(line -> line != null && !line.isBlank());
     }
 
     // 정리할 수 없는 주소는 링크 없이 이름만 남깁니다(카드는 이미 url이 없는 출처를 이름만으로 보여 줌).

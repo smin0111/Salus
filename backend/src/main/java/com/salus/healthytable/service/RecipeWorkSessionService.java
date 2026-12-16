@@ -3,13 +3,18 @@ package com.salus.healthytable.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.salus.healthytable.dto.RecipeWorkSessionDTO;
+import com.salus.healthytable.repository.ChatSessionRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -24,36 +29,35 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 채팅 레시피 "작업 세션"을 Redis에 저장·조회하는 서비스입니다.
+ * 채팅 레시피 작업 세션을 저장·조회하는 서비스입니다.
  *
  * 사용자가 레시피 추천 후 "덜 맵게", "2인분으로" 같은 후속 요청을 보낼 때 직전 레시피 상태를 알아야 하므로
  * (사용자 ID + 채팅방 ID) 단위로 상태를 6시간 동안 보관합니다.
  *
- * Redis 장애에 대비해 서버 메모리(fallbackStore)에도 같은 내용을 저장합니다.
- * Redis가 응답하지 않아도 같은 서버 안에서는 작업 세션을 계속 이어갈 수 있습니다.
+ * 서버 메모리에 저장하고, Redis 저장이 켜진 환경에서는 Redis 사본도 유지합니다.
  */
 @Slf4j
 @Service
 public class RecipeWorkSessionService {
 
     // TTL(Time To Live): 저장 후 6시간이 지나면 자동으로 만료됩니다.
-    private static final Duration TTL = Duration.ofHours(6);
+    static final Duration TTL = Duration.ofHours(6);
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final ChatSessionRepository chatSessions;
+    private final boolean redisEnabled;
     private final Map<String, StoredWorkSession> fallbackStore = new ConcurrentHashMap<>();
 
-    // 스프링이 사용하는 생성자입니다. 시간은 시스템 기본 Clock을 사용합니다.
     @Autowired
-    public RecipeWorkSessionService(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
-        this(redisTemplate, objectMapper, Clock.systemDefaultZone());
-    }
-
-    // 테스트에서 Clock을 직접 넣어 만료 시간을 검증할 수 있도록 열어 둔 생성자입니다.
-    public RecipeWorkSessionService(StringRedisTemplate redisTemplate, ObjectMapper objectMapper, Clock clock) {
+    public RecipeWorkSessionService(StringRedisTemplate redisTemplate, ObjectMapper objectMapper, Clock clock,
+            ChatSessionRepository chatSessions,
+            @Value("${app.recipe-work.redis-enabled:true}") boolean redisEnabled) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
-        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+        this.clock = clock;
+        this.chatSessions = chatSessions;
+        this.redisEnabled = redisEnabled;
     }
 
     /**
@@ -65,6 +69,7 @@ public class RecipeWorkSessionService {
         }
 
         String key = key(userId, chatSessionId);
+        if (!redisEnabled) return findFallback(key);
         try {
             String json = redisTemplate.opsForValue().get(key);
             if (json == null || json.isBlank()) {
@@ -80,7 +85,14 @@ public class RecipeWorkSessionService {
      * 새 레시피를 추천했을 때 호출합니다.
      * 이전 레시피의 ID/버전/인분/맵기 값은 새 추천과 맞지 않으므로 초기화합니다.
      */
+    @Transactional
     public RecipeWorkSessionDTO saveRecommendation(Long userId, Long chatSessionId, String recommendation) {
+        RecipeWorkSessionDTO state = newRecommendation(userId, chatSessionId, recommendation);
+        save(state);
+        return state;
+    }
+
+    private RecipeWorkSessionDTO newRecommendation(Long userId, Long chatSessionId, String recommendation) {
         RecipeWorkSessionDTO state = find(userId, chatSessionId)
                 .orElseGet(() -> RecipeWorkSessionDTO.builder()
                         .userId(userId)
@@ -98,13 +110,13 @@ public class RecipeWorkSessionService {
         state.setSpiceLevel(null);
         state.setStatus("RECOMMENDING");
         state.setUpdatedAt(LocalDateTime.now(clock));
-        save(state);
         return state;
     }
 
     /**
      * 승인 카탈로그 레시피를 추천했을 때 호출합니다. 레시피 ID, 버전, 인분 수, 맵기 정도를 함께 저장합니다.
      */
+    @Transactional
     public RecipeWorkSessionDTO saveApprovedRecommendation(
             Long userId,
             Long chatSessionId,
@@ -113,7 +125,7 @@ public class RecipeWorkSessionService {
             Integer recipeVersion,
             Integer servings,
             ApprovedRecipeService.SpiceLevel spiceLevel) {
-        RecipeWorkSessionDTO state = saveRecommendation(userId, chatSessionId, recommendation);
+        RecipeWorkSessionDTO state = newRecommendation(userId, chatSessionId, recommendation);
         state.setRecipeId(recipeId);
         state.setRecipeVersion(recipeVersion);
         state.setServings(servings);
@@ -127,12 +139,13 @@ public class RecipeWorkSessionService {
     /**
      * Recipe Agent 경로의 추천 결과를 저장합니다. agentSession 객체는 JSON으로 저장할 수 있게 Map으로 변환합니다.
      */
+    @Transactional
     public RecipeWorkSessionDTO saveAgentSession(
             Long userId,
             Long chatSessionId,
             String recommendation,
             Object agentSession) {
-        RecipeWorkSessionDTO state = saveRecommendation(userId, chatSessionId, recommendation);
+        RecipeWorkSessionDTO state = newRecommendation(userId, chatSessionId, recommendation);
         state.setStatus("RECIPE_AGENT");
         state.setAgentSession(objectMapper.convertValue(agentSession, Map.class));
         state.setUpdatedAt(LocalDateTime.now(clock));
@@ -143,6 +156,7 @@ public class RecipeWorkSessionService {
     /**
      * "덜 맵게" 같은 수정 요청을 누적하고 상태를 REVISING(수정 중)으로 바꿉니다.
      */
+    @Transactional
     public RecipeWorkSessionDTO addModifier(Long userId, Long chatSessionId, String modifier) {
         RecipeWorkSessionDTO state = find(userId, chatSessionId)
                 .orElseGet(() -> RecipeWorkSessionDTO.builder()
@@ -162,10 +176,24 @@ public class RecipeWorkSessionService {
     public void clear(Long userId, Long chatSessionId) {
         String key = key(userId, chatSessionId);
         fallbackStore.remove(key);
+        if (!redisEnabled) return;
         try {
             redisTemplate.delete(key);
         } catch (Exception ignored) {
         }
+    }
+
+    public void clearAfterCommit(Long userId, Long chatSessionId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            clear(userId, chatSessionId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                clear(userId, chatSessionId);
+            }
+        });
     }
 
     /**
@@ -180,6 +208,7 @@ public class RecipeWorkSessionService {
         }
         String prefix = userKeyPrefix(userId);
         fallbackStore.keySet().removeIf(key -> key.startsWith(prefix));
+        if (!redisEnabled) return;
 
         List<String> knownKeys = chatSessionIds == null ? List.of() : chatSessionIds.stream()
                 .filter(Objects::nonNull)
@@ -207,7 +236,7 @@ public class RecipeWorkSessionService {
 
     /**
      * 만료된 메모리 사본을 10분마다 지웁니다. 메모리 사본은 같은 키를 다시 조회할 때만 지워지므로,
-     * 다시 조회되지 않는 사본(탈퇴 직후 진행 중이던 요청이 다시 저장한 경우 등)이 TTL을 넘겨 남지 않게 합니다.
+     * 다시 조회되지 않는 사본도 TTL을 넘겨 남지 않게 합니다.
      */
     @Scheduled(fixedDelayString = "PT10M", initialDelayString = "PT10M")
     public void purgeExpiredFallbackSessions() {
@@ -219,8 +248,14 @@ public class RecipeWorkSessionService {
      * Redis 저장이 실패해도 요청 자체는 실패시키지 않습니다(메모리 사본으로 계속 동작).
      */
     private void save(RecipeWorkSessionDTO state) {
+        // 대화 삭제와 같은 행을 사용합니다. 삭제가 먼저 끝났으면 늦은 요청은 임시 사본을 만들 수 없습니다.
+        if (state.getUserId() == null || state.getChatSessionId() == null
+                || chatSessions.lockOwnedSession(state.getChatSessionId(), state.getUserId()).isEmpty()) {
+            return;
+        }
         String key = key(state.getUserId(), state.getChatSessionId());
         fallbackStore.put(key, new StoredWorkSession(copy(state), Instant.now(clock).plus(TTL)));
+        if (!redisEnabled) return;
         try {
             redisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(state), TTL);
         } catch (JsonProcessingException ignored) {
@@ -235,7 +270,7 @@ public class RecipeWorkSessionService {
             return Optional.empty();
         }
         if (stored.isExpired(clock)) {
-            fallbackStore.remove(key);
+            fallbackStore.remove(key, stored);
             return Optional.empty();
         }
         return Optional.of(copy(stored.state()));

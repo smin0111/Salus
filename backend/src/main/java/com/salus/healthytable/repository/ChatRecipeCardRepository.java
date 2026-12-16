@@ -18,6 +18,8 @@ public interface ChatRecipeCardRepository extends JpaRepository<ChatRecipeCard, 
 
     List<ChatRecipeCard> findTop5ByChatSessionIdAndUserIdOrderByIdDesc(Long sessionId, Long userId);
 
+    Optional<ChatRecipeCard> findFirstByChatSessionIdAndUserIdOrderByIdDesc(Long sessionId, Long userId);
+
     // 내 레시피 저장: 앱이 보낸 cardId가 요청한 사용자의 카드일 때만 찾습니다.
     Optional<ChatRecipeCard> findByPublicIdAndUserId(String publicId, Long userId);
 

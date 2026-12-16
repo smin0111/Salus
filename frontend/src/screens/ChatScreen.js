@@ -14,25 +14,17 @@ import { saveMyRecipeFromCard } from '../api/myRecipes';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
 import VoiceCookingDialog from '../components/VoiceCookingDialog';
 import { supportsCookingVoice } from '../utils/cookingVoiceCapture';
+import { formatSpokenReply } from '../utils/voiceCaptionPlayback';
+import { attachChatSession, createChatComposer, updateChatDraft } from '../utils/chatDrafts';
+import { createChatStream, parseChatHttpBody } from '../utils/chatStream';
+import ChatMarkdown from '../components/ChatMarkdown';
 import ChatHistorySidebar from '../components/ChatHistorySidebar';
 
 /*
  * 채팅 화면입니다.
  * 사용자가 메시지를 보내면 백엔드(POST /api/chat/message)가 건강 프로필을 반영해 답변하고,
- * 레시피가 포함되면 레시피 카드로 보여 줍니다. 로그인 사용자는 대화 세션 관리, 음성 읽기(TTS), 식단 저장을 쓸 수 있습니다.
+ * 레시피가 포함되면 답변 본문에 재료와 조리 순서를 보여 줍니다. 로그인 사용자는 대화 세션 관리, 음성 읽기(TTS), 식단 저장을 쓸 수 있습니다.
  */
-// 백엔드가 구조화된 recipe를 주지 못한 경우를 대비해 텍스트 레시피도 화면용으로 정리합니다.
-// AI 응답 원문을 그대로 보여주면 Markdown 기호가 말풍선에 섞여 가독성이 떨어질 수 있습니다.
-// 굵게(**), 제목(###), 목록(* ), 코드(`) 같은 Markdown 기호를 지우거나 "•"로 바꿉니다.
-const cleanAiResponse = (text) => {
-    return text
-        .replace(/\*\*/g, '')
-        .replace(/###/g, '')
-        .replace(/^\* /gm, '• ')
-        .replace(/`/g, '')
-        .trim();
-};
-
 // 재료 정보 답변 본문 끝의 "출처: 위키백과 「…」 일부 발췌 (…)"와 그 아래 주소 줄을 화면 표시에서만 뺍니다.
 // 뒤에 알레르기 주의 문구가 붙어 있어도 출처 묶음만 뺍니다. 주소 줄은 http(s)로 시작하는 줄만 봅니다
 // (공백 없는 아무 줄이나 지우면 바로 아래 주의 문구가 사라질 수 있음).
@@ -73,10 +65,11 @@ const IngredientSourceList = ({ items, sourceLabel }) => (
     </View>
 );
 
-const parseRecipeFromText = (text) => {
+const parseRecipeFromText = (reply) => {
     // 구조화된 RecipeCard가 없을 때만 fallback으로 텍스트를 파싱합니다.
     // 프론트 파서는 보조 수단이고, 안전 검증과 레시피 신뢰 판단은 백엔드에서 끝내는 것이 원칙입니다.
     // "[재료]" 또는 "[재료 - 2인분]" 헤더와 "[조리 순서]" 헤더가 모두 있어야 레시피 텍스트로 봅니다.
+    const text = reply?.replace(/\*\*|`/g, '').replace(/^#{1,6}[ \t]+/gm, '');
     const ingredientHeader = text?.match(/\[재료(?:\s*-\s*\d+인분)?\]/)?.[0];
     if (!text || !ingredientHeader || !text.includes('[조리 순서]')) {
         return null;
@@ -99,7 +92,7 @@ const parseRecipeFromText = (text) => {
     // 조리 순서 다음 구역("[검증 출처]" 등)이나 안내 문구가 나오면 거기서 끊습니다. 출처 줄이 단계로 보이던 문제를 막습니다.
     const stepsBlock = (text.split('[조리 순서]')[1]?.split('위 내용은')[0] || '').split(/\n\s*\[/)[0];
     const safetyBlock = text.includes('[건강 주의]')
-        ? text.split('[건강 주의]')[1]?.split('[재료]')[0] || ''
+        ? text.split('[건강 주의]')[1]?.split(ingredientHeader)[0] || ''
         : '';
 
     const ingredients = ingredientsBlock
@@ -160,30 +153,7 @@ const initialGreeting = {
     sender: 'ai'
 };
 
-// AI 답변을 20ms마다 한 글자씩 보여 주는 타자기 효과. 다 보여 주면 onComplete를 호출합니다.
-const Typewriter = ({ text, onComplete }) => {
-    const [displayedText, setDisplayedText] = useState('');
-    const [currentIndex, setCurrentIndex] = useState(0);
-
-    useEffect(() => {
-        if (currentIndex < text.length) {
-            const timeout = setTimeout(() => {
-                setDisplayedText(prev => prev + text[currentIndex]);
-                setCurrentIndex(prev => prev + 1);
-            }, 20);
-            return () => clearTimeout(timeout);
-        } else {
-            if (onComplete) onComplete();
-        }
-    }, [currentIndex, text]);
-
-    return <Text style={[styles.messageText, styles.aiText]} selectable={true}>{displayedText}</Text>;
-};
-
-// 레시피 답변을 카드 형태(제목, 요약 정보, 건강 주의, 재료, 조리 순서)로 보여 주는 컴포넌트
-const RecipeMessageCard = ({ recipe }) => {
-    if (!recipe) return null;
-
+const RecipeReply = ({ recipe }) => {
     // 열량은 "1인분 기준"이 확인된 값만 1인분 칼로리로 표시하고, 기준을 모르면 "기준 미확인"을 붙입니다.
     const servings = recipe.servings || recipe.baseServings || null;
     const caloriesPerServing = recipe.caloriesPerServing ?? null;
@@ -196,23 +166,11 @@ const RecipeMessageCard = ({ recipe }) => {
     ].filter(Boolean);
 
     return (
-        <View style={styles.recipeMessageCard}>
-            <View style={styles.recipeCardHeader}>
-                <View style={styles.recipeTitleGroup}>
-                    <Text style={styles.recipeCardTitle}>{recipe.title || '레시피'}</Text>
-                    {!!recipe.description && <Text style={styles.recipeCardDescription}>{recipe.description}</Text>}
-                </View>
-                <Ionicons name="restaurant-outline" size={22} color={colors.primary} />
-            </View>
-
+        <View style={styles.recipeReply}>
+            <Text accessibilityRole="header" selectable style={styles.recipeTitle}>{recipe.title || '레시피'}</Text>
+            {!!recipe.description && <Text selectable style={styles.recipeDescription}>{recipe.description}</Text>}
             {metaItems.length > 0 && (
-                <View style={styles.recipeMetaRow}>
-                    {metaItems.map(item => (
-                        <View key={item} style={styles.recipeMetaChip}>
-                            <Text style={styles.recipeMetaText}>{item}</Text>
-                        </View>
-                    ))}
-                </View>
+                <Text selectable style={styles.recipeMeta}>{metaItems.join(' · ')}</Text>
             )}
 
             {/* 건강 주의가 아닌 안내("다른 출처를 찾지 못해 이전 레시피를 다시 보여 드려요" 등) */}
@@ -223,7 +181,7 @@ const RecipeMessageCard = ({ recipe }) => {
                         <Text style={styles.recipeNoticeTitle}>안내</Text>
                     </View>
                     {recipe.notices.map((note, index) => (
-                        <Text key={`${note}-${index}`} style={styles.recipeSafetyText}>- {note}</Text>
+                        <Text key={`${note}-${index}`} selectable style={styles.recipeSafetyText}>- {note}</Text>
                     ))}
                 </View>
             )}
@@ -235,17 +193,20 @@ const RecipeMessageCard = ({ recipe }) => {
                         <Text style={styles.recipeSafetyTitle}>건강 주의</Text>
                     </View>
                     {recipe.safetyNotes.map((note, index) => (
-                        <Text key={`${note}-${index}`} style={styles.recipeSafetyText}>- {note}</Text>
+                        <Text key={`${note}-${index}`} selectable style={styles.recipeSafetyText}>- {note}</Text>
                     ))}
                 </View>
             )}
 
             {recipe.ingredients?.length > 0 && (
                 <View style={styles.recipeSection}>
-                    <Text style={styles.recipeSectionTitle}>재료</Text>
-                    <View style={styles.ingredientGrid}>
+                    <Text accessibilityRole="header" style={styles.recipeSectionTitle}>재료</Text>
+                    <View style={styles.ingredientList}>
                         {recipe.ingredients.map((ingredient, index) => (
-                            <Text key={`${ingredient}-${index}`} style={styles.ingredientPill}>{ingredient}</Text>
+                            <View key={index} style={styles.recipeStepRow}>
+                                <Text style={styles.recipeListMarker}>•</Text>
+                                <Text selectable style={styles.recipeStepText}>{ingredient}</Text>
+                            </View>
                         ))}
                     </View>
                 </View>
@@ -253,15 +214,15 @@ const RecipeMessageCard = ({ recipe }) => {
 
             {recipe.steps?.length > 0 && (
                 <View style={styles.recipeSection}>
-                    <Text style={styles.recipeSectionTitle}>조리 순서</Text>
+                    <Text accessibilityRole="header" style={styles.recipeSectionTitle}>조리 순서</Text>
                     {recipe.steps.map((step, index) => {
                         const { text, heat, time, doneness } = splitStepAnnotation(step);
                         const tip = recipe.stepTips?.[index];
                         return (
                             <View key={`${index}-${step}`} style={styles.recipeStepRow}>
-                                <Text style={styles.recipeStepNumber}>{index + 1}</Text>
+                                <Text style={styles.recipeListMarker}>{index + 1}.</Text>
                                 <View style={styles.recipeStepBody}>
-                                    <Text style={styles.recipeStepText}>{text}</Text>
+                                    <Text selectable style={styles.recipeStepText}>{text}</Text>
                                     {(heat || time) && (
                                         <Text style={styles.recipeStepMeta}>
                                             {[heat && `불: ${heat}`, time && `시간: ${time}`].filter(Boolean).join(' · ')}
@@ -279,7 +240,7 @@ const RecipeMessageCard = ({ recipe }) => {
             {/* 이 레시피를 만들 때 참고한 출처. 누르면 원문이 열립니다. */}
             {recipe.sources?.length > 0 && (
                 <View style={styles.recipeSection}>
-                    <Text style={styles.recipeSectionTitle}>참고한 출처</Text>
+                    <Text accessibilityRole="header" style={styles.recipeSectionTitle}>참고한 출처</Text>
                     {recipe.sources.map((source, index) => (
                         <TouchableOpacity
                             key={`${source.url || source.title}-${index}`}
@@ -323,18 +284,6 @@ const splitStepAnnotation = (step) => {
     return { text: match[1], heat: match[2], time: match[3], doneness: match[4] };
 };
 
-// 레시피 카드를 보여 주기 직전에 잠깐 표시하는 "정리 중" 안내
-const RecipePreparing = () => (
-    <View style={styles.recipePreparingBox}>
-        <ActivityIndicator size="small" color={colors.primary} />
-        <Text style={styles.recipePreparingText}>레시피를 보기 좋게 정리하고 있어요...</Text>
-    </View>
-);
-
-/**
- * 메시지 말풍선 하나입니다. 처음 나타날 때 서서히 보이며 살짝 커지는 애니메이션을 줍니다.
- * AI 답변이면 레시피 카드/타자기 효과/일반 텍스트 중 하나로 보여 주고, 복사·음성 읽기·식단 추가 버튼을 붙입니다.
- */
 // 마지막 AI 답 뒤에 있는 멈춘 사용자 질문들의 문장입니다(오래된 순). 방금 멈춘 질문(justInterruptedId)은
 // 상태 반영 전이라 따로 받습니다.
 const pendingInterruptedTexts = (messages, justInterruptedId) => {
@@ -351,7 +300,7 @@ const pendingInterruptedTexts = (messages, justInterruptedId) => {
 
 // 복사·공유용 레시피 글. 레시피 카드가 있으면 답변 글(한 줄 소개)이 아니라 화면에 보이는 카드 내용을 옮깁니다.
 // 알레르기 등 건강 주의는 빠지면 안 되므로 재료보다 먼저 넣습니다.
-const recipeToPlainText = (recipe) => {
+const recipeToPlainText = (recipe, includeReferences = true) => {
     const lines = [recipe.title || '레시피'];
     if (recipe.description) lines.push(recipe.description);
     const servings = recipe.servings || recipe.baseServings || null;
@@ -369,7 +318,7 @@ const recipeToPlainText = (recipe) => {
     if (recipe.ingredients?.length) lines.push('', '[재료]', ...recipe.ingredients.map(ingredient => `- ${ingredient}`));
     if (recipe.steps?.length) lines.push('', '[조리 순서]', ...recipe.steps.map((step, index) =>
         `${index + 1}. ${step}${recipe.stepTips?.[index] ? `\n   초보 팁: ${recipe.stepTips[index]}` : ''}`));
-    if (recipe.sources?.length) {
+    if (includeReferences && recipe.sources?.length) {
         const hasPrimary = recipe.sources.some(source => source.primary);
         lines.push('', '[출처]', ...recipe.sources.map(source => {
             const label = [source.primary ? '이 레시피의 출처' : (hasPrimary ? '비교한 출처' : null),
@@ -385,7 +334,7 @@ const recipeToPlainText = (recipe) => {
     return lines.join('\n');
 };
 
-const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, handleStreamingComplete, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking }) => {
+const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking }) => {
     const scaleAnim = useRef(new Animated.Value(0.95)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
     const isHovered = useRef(new Animated.Value(1)).current;
@@ -428,14 +377,14 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
     };
 
     // 서버가 준 구조화 레시피를 우선 사용하고, 없으면 텍스트에서 파싱을 시도합니다.
-    const recipe = item.sender === 'ai' && !item.isPreparingRecipe ? (item.recipe || parseRecipeFromText(item.text)) : null;
-    const isAiRecipeLayout = item.sender === 'ai' && (recipe || item.isPreparingRecipe);
+    const recipe = item.sender === 'ai' && !item.isStreaming
+        ? (item.recipe || parseRecipeFromText(item.text)) : null;
     // 재료 정보 답변은 본문 끝의 "출처:" 줄을 아래 출처 목록(누르면 원문이 열림)으로 보여 줍니다.
     // 저장·복사되는 본문(item.text)에는 출처와 라이선스 줄이 그대로 남습니다.
     const ingredientSources = item.sender === 'ai' ? item.ingredientInfo?.items || [] : [];
     const displayText = ingredientSources.length > 0 ? stripIngredientSourceLines(item.text) : item.text;
 
-    const renderActions = () => item.sender === 'ai' && !item.isTyping ? (
+    const renderActions = () => item.sender === 'ai' && !item.isStreaming ? (
 <View style={styles.messageActions}>
                         {/* 복사 버튼은 긴 레시피 답변을 다른 곳에 옮기기 쉽게 해줍니다. */}
                         <TouchableOpacity
@@ -478,7 +427,7 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                         {/* TTS 버튼은 화면을 계속 보지 않아도 조리 중 답변을 들을 수 있게 합니다. */}
                         <TouchableOpacity
                             style={styles.actionIconButton}
-                            onPress={() => speak(item.text, item.id)}
+                            onPress={() => speak(recipe ? recipeToPlainText(recipe, false) : item.text, item.id)}
                             accessibilityRole="button"
                             accessibilityLabel={speakingMessageId === item.id ? '답변 읽기 중지' : '답변 소리 내어 읽기'}
                         >
@@ -563,32 +512,11 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
             <View style={[
                 styles.messageContent,
                 item.sender === 'ai' && styles.aiMessageContent,
-                isAiRecipeLayout && styles.aiRecipeMessageContent,
             ]}>
-                {item.isPreparingRecipe ? (
-                    <RecipePreparing />
-                ) : recipe ? (
-                    // 레시피는 "레시피 보기"로 따로 열지 않고 대화 안에서 바로 펼쳐 보여 줍니다.
-                    <>
-                        <RecipeMessageCard recipe={recipe} />
-                        {renderActions()}
-                    </>
-                ) : item.sender === 'ai' && item.isTyping ? (
-                    <Typewriter
-                        text={displayText}
-                        onComplete={() => handleStreamingComplete(item.id)}
-                    />
-                ) : (
-                    <Text style={[
-                        styles.messageText,
-                        item.sender === 'user' ? styles.userText : styles.aiText
-                    ]}
-                        selectable={true}
-                    >
-                        {displayText}
-                    </Text>
-                )}
-                {ingredientSources.length > 0 && !item.isTyping && (
+                {recipe ? <RecipeReply recipe={recipe} /> : item.sender === 'ai' ? (
+                    <ChatMarkdown text={displayText} partial={item.isStreaming} />
+                ) : <Text selectable style={[styles.messageText, styles.userText]}>{displayText}</Text>}
+                {ingredientSources.length > 0 && (
                     <IngredientSourceList items={ingredientSources} sourceLabel={item.ingredientInfo.sourceLabel} />
                 )}
                 {item.sender === 'user' && item.interrupted && (
@@ -598,7 +526,7 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                     <Text accessibilityRole="alert" style={styles.interruptedLabel}>{item.sendFailure}</Text>
                 )}
 
-                {!recipe && renderActions()}
+                {renderActions()}
             </View>
         </Animated.View>
     );
@@ -617,23 +545,41 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const { isLoggedIn, user, token, loading: authLoading, requestGeneration } = useAuth();
     const [voiceCookingAvailable, setVoiceCookingAvailable] = useState(false);
     const [voiceMode, setVoiceMode] = useState(null);
-    useEffect(() => {
+    const [voiceDraft, setVoiceDraft] = useState('');
+    const [streamReply, setStreamReply] = useState(null);
+    const chatVoiceOpen = active && voiceCookingAvailable && voiceMode?.cardId === null;
+    const closeVoiceMode = () => {
         setVoiceMode(null);
+        setVoiceDraft('');
+    };
+    useEffect(() => {
+        closeVoiceMode();
+        setVoiceCookingAvailable(false);
     }, [active, requestGeneration]);
     useEffect(() => {
-        setVoiceCookingAvailable(false);
-        if (!active || !token || user?.grade !== 'PLUS' || Platform.OS !== 'web' || !supportsCookingVoice()) return;
+        if (!active || !token || user?.grade !== 'PLUS' || Platform.OS !== 'web' || !supportsCookingVoice()) {
+            setVoiceCookingAvailable(false);
+            closeVoiceMode();
+            return;
+        }
         const controller = new AbortController();
         axios.get(`${config.API_BASE_URL}/voice-cooking/status`, {
             signal: controller.signal, _salusAuthGeneration: requestGeneration, timeout: 10000,
         }).then(({ data }) => {
-            if (!controller.signal.aborted) setVoiceCookingAvailable(data.available === true);
+            if (controller.signal.aborted) return;
+            setVoiceCookingAvailable(data.available === true);
+            if (data.available !== true) closeVoiceMode();
         }).catch(() => {});
         return () => controller.abort();
     }, [active, token, user?.grade, requestGeneration]);
     const latestRequestGeneration = useRef(requestGeneration);
     latestRequestGeneration.current = requestGeneration;
-    const [inputText, setInputText] = useState('');
+    const [composer, setComposer] = useState(createChatComposer);
+    const { sessionId: chatSessionId } = composer;
+    const inputText = composer.drafts.get(chatSessionId) ?? '';
+    const writeDraft = (sessionId, change) => setComposer(current => updateChatDraft(current, sessionId, change));
+    const setInputText = change => writeDraft(chatSessionId, change);
+    const setChatSessionId = sessionId => setComposer(current => ({ ...current, sessionId }));
     const [composerFocused, setComposerFocused] = useState(false);
     const [inputHeight, setInputHeight] = useState(Platform.OS === 'web' ? 26 : 36);
 
@@ -648,11 +594,11 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const [progressStage, setProgressStage] = useState(null);
     const [elapsedSeconds, setElapsedSeconds] = useState(0);
     const progressTimerRef = useRef(null);
-    const [chatSessionId, setChatSessionId] = useState(null);
     const [chatSessions, setChatSessions] = useState([]);
     // 대화 목록 상태: 불러오지 못한 목록을 "저장된 대화 없음"으로 보여 주지 않기 위해 구분합니다.
     const [sessionsStatus, setSessionsStatus] = useState('loading'); // 'loading' | 'ready' | 'error'
     const [loadingSessionId, setLoadingSessionId] = useState(null);
+    const [sessionLoadFailureId, setSessionLoadFailureId] = useState(null);
     // 대화 불러오기 요청 번호. 메시지 전송 등으로 requestSeq가 바뀌어도 가장 최근 불러오기가 끝나면 로딩 표시를 지웁니다.
     const loadSessionSeqRef = useRef(0);
     const cookingFeedbackInFlight = useRef(new Set());
@@ -732,11 +678,12 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         const active = activeRequestRef.current;
         activeRequestRef.current = null;
         active?.abortController.abort();
+        setStreamReply(null);
         stopProgressPolling();
         resumeProgressIdRef.current = null;
         setLoading(false);
-        setInputText('');
-        setChatSessionId(null);
+        setComposer(createChatComposer());
+        setSessionLoadFailureId(null);
         setRenameModalVisible(false);
         setEditingSession(null);
         setEditingSessionTitle('');
@@ -761,7 +708,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             setSessionsStatus('loading');
             setMessages([initialGreeting]);
         }
-    }, [isLoggedIn, user?.id]);
+    }, [isLoggedIn, user?.id, requestGeneration]);
 
     // 컴포넌트 마운트 및 토큰 준비 시 세션 목록 복원
     useEffect(() => {
@@ -798,6 +745,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         if (!active) return;
         activeRequestRef.current = null;
         active.abortController.abort();
+        setStreamReply(null);
         axios.post(`${config.API_BASE_URL}/chat/cancel/${active.progressId}`, null, {
             timeout: 5000, _salusAuthGeneration: active.requestGeneration,
         })
@@ -811,18 +759,23 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     // 그래서 여는 순간 요청 번호를 올리고, 불러온 결과도 그사이 다른 대화를 고르지 않았을 때만 반영합니다.
     const loadChatSession = async (sessionId) => {
         if (!token) return;
+        closeVoiceMode();
         abandonActiveRequest();
         const loadSeq = requestSeqRef.current + 1;
         requestSeqRef.current = loadSeq;
         const loadEpoch = authEpochRef.current;
         const loadToken = loadSessionSeqRef.current + 1;
         loadSessionSeqRef.current = loadToken;
+        const isCurrentLoad = () => loadSeq === requestSeqRef.current && loadEpoch === authEpochRef.current
+            && requestGeneration === latestRequestGeneration.current;
+        setSessionLoadFailureId(null);
         setLoadingSessionId(sessionId);
         try {
             const response = await axios.get(`${config.API_BASE_URL}/chat/sessions/${sessionId}/messages`, {
-                headers: { Authorization: `Bearer ${token}` }
+                headers: { Authorization: `Bearer ${token}` },
+                _salusAuthGeneration: requestGeneration,
             });
-            if (loadSeq !== requestSeqRef.current || loadEpoch !== authEpochRef.current) {
+            if (!isCurrentLoad()) {
                 return;
             }
             // 서버가 저장한 레시피 카드(recipe)가 있으면 그대로 쓰고, 카드 없이 저장된 예전 메시지는 지금처럼 글자에서 카드를 읽습니다.
@@ -830,7 +783,6 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 id: `${sessionId}-${index}-${Date.now()}`,
                 text: msg.content,
                 sender: msg.role === 'user' ? 'user' : 'ai',
-                isTyping: false,
                 ...(msg.role !== 'user' && msg.recipe ? { recipe: msg.recipe } : {}),
                 cookingFeedbackProposalId: msg.cookingFeedbackProposalId || undefined,
                 cookingFeedbackCanSaveCooked: msg.cookingFeedbackCanSaveCooked,
@@ -840,9 +792,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             setMessages(loadedMessages);
         } catch (error) {
             if (isAuthError(error)) return;
-            if (loadSeq !== requestSeqRef.current) return;
+            if (!isCurrentLoad()) return;
             debugLog('Failed to load chat session:', error.message);
-            Alert.alert('오류', '대화를 불러오지 못했습니다.');
+            setSessionLoadFailureId(sessionId);
         } finally {
             if (loadToken === loadSessionSeqRef.current) setLoadingSessionId(null);
         }
@@ -850,12 +802,13 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
 
     // 새 대화 시작. 진행 중인 요청의 응답이 새 대화에 끼어들지 않도록 요청 번호를 올립니다.
     const startNewChat = () => {
+        closeVoiceMode();
         abandonActiveRequest();
         requestSeqRef.current += 1;
         setLoadingSessionId(null);
+        setSessionLoadFailureId(null);
         setChatSessionId(null);
         setMessages([initialGreeting]);
-        setInputText('');
         setLoading(false);
         // 새 대화 전환 시 이전 세션 목록을 최신 상태로 갱신
         if (isLoggedIn) {
@@ -923,13 +876,17 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
 
     // 대화를 삭제하고, 보고 있던 대화였다면 새 대화로 전환합니다.
     const deleteSession = async (session) => {
+        const viewAtDeletion = chatViewRef.current;
         try {
             await axios.delete(`${config.API_BASE_URL}/chat/sessions/${session.id}`, {
-                headers: token ? { Authorization: `Bearer ${token}` } : {}
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+                _salusAuthGeneration: requestGeneration,
             });
-            requestSeqRef.current += 1;
+            if (requestGeneration !== latestRequestGeneration.current) return;
+            writeDraft(session.id, '');
+            setSessionLoadFailureId(id => id === session.id ? null : id);
             setChatSessions(prev => prev.filter(item => item.id !== session.id));
-            if (chatSessionId === session.id) {
+            if (chatSessionId === session.id && viewAtDeletion === chatViewRef.current) {
                 startNewChat();
             }
             await fetchChatSessions();
@@ -945,7 +902,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
      * text를 넘기면 그 문장을, 아니면 입력창 내용을 보냅니다.
      * 요청 시점의 authEpoch/requestSeq를 저장해 두었다가, 응답 도착 시 값이 바뀌었으면 그 응답을 버립니다.
      */
-    const sendMessage = async (text = null, { voiceSignal } = {}) => {
+    const sendMessage = async (text = null, { voiceSignal, onVoiceDelta } = {}) => {
         const messageText = typeof text === 'string' ? text : inputText;
         if (authLoading || !messageText.trim() || voiceSignal?.aborted) return;
 
@@ -985,6 +942,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         // 같은 ID로 서버의 진행 단계를 1초마다 물어봅니다.
         const abortController = new AbortController();
         const active = { abortController, progressId, userMessageId: userMessage.id, requestGeneration };
+        const replyId = `${progressId}-reply`;
         activeRequestRef.current = active;
         const stopVoiceRequest = () => {
             if (activeRequestRef.current === active) stopGeneration();
@@ -1018,6 +976,14 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             const guestSearchId = token ? null : await getGuestSearchId();
             if (abortController.signal.aborted || !isCurrentSend()) return;
 
+            const stream = Platform.OS === 'web' ? createChatStream(delta => {
+                if (!isCurrentSend() || abortController.signal.aborted) return;
+                setStreamReply(current => ({
+                    id: replyId, sender: 'ai', isStreaming: true,
+                    text: (current?.id === replyId ? current.text : '') + delta,
+                }));
+                onVoiceDelta?.(delta);
+            }) : null;
             const response = await axios.post(
                 `${config.API_BASE_URL}/chat/message`,
                 {
@@ -1032,10 +998,21 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                     headers: {
                         ...(token ? { Authorization: `Bearer ${token}` } : {}),
                         'X-Request-Id': progressId,
+                        ...(stream ? { 'X-Salus-Chat-Stream': '1', Accept: 'text/event-stream, application/json' } : {}),
                         ...(guestSearchId ? { 'X-Salus-Guest-Id': guestSearchId } : {}),
                     },
                     signal: abortController.signal,
                     _salusAuthGeneration: requestGeneration,
+                    ...(stream ? {
+                        responseType: 'text',
+                        transformResponse: [parseChatHttpBody],
+                        onDownloadProgress: ({ event }) => {
+                            const xhr = event?.target;
+                            if (xhr?.status === 200 && xhr.getResponseHeader('Content-Type')?.includes('text/event-stream')) {
+                                stream.read(xhr.responseText);
+                            }
+                        },
+                    } : {}),
                 }
             );
 
@@ -1049,46 +1026,39 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             }
 
             // 서버 응답 예: { reply, sessionId, recipe(레시피일 때), mealSaved(대화 중 식단 저장이 처리됐을 때) }
-            const rawAiText = response.data.reply;
-            const cleanedText = cleanAiResponse(rawAiText);
+            const streamed = Boolean(stream && response.headers?.['content-type']?.includes('text/event-stream'));
+            if (streamed) response.data = stream.finish(response.data);
+            const replyText = response.data.reply.trim();
             if (response.data.sessionId) {
                 resumeProgressIdRef.current = null;
-                setChatSessionId(response.data.sessionId);
+                setComposer(current => attachChatSession(current, response.data.sessionId));
             }
 
             const aiMessage = {
-                id: Date.now() + 1,
-                text: cleanedText,
+                id: replyId,
+                text: replyText,
                 recipe: response.data.recipe,
                 ingredientInfo: response.data.ingredientInfo || undefined,
                 cookingFeedbackProposalId: response.data.cookingFeedbackProposalId || undefined,
                 cookingFeedbackCanSaveCooked: response.data.cookingFeedbackCanSaveCooked,
                 sender: 'ai',
-                isTyping: !response.data.recipe,
-                isPreparingRecipe: Boolean(response.data.recipe),
                 isMealSaved: Boolean(response.data.mealSaved),
             };
 
+            const spokenRecipe = voiceSignal ? aiMessage.recipe || parseRecipeFromText(replyText) : null;
             setMessages(prev => {
                 const nextMessages = response.data.mealSaved ? markLatestAiRecipeSaved(prev) : prev;
                 return [...nextMessages, aiMessage];
             });
+            setStreamReply(current => current?.id === replyId ? null : current);
             if (response.data.mealSaved) onMealSaved();
 
-            // 레시피 답변은 "정리 중" 표시를 650ms 보여 준 뒤 레시피 카드로 바꿉니다.
-            if (response.data.recipe) {
-                setTimeout(() => {
-                    setMessages(prev => prev.map(message =>
-                        message.id === aiMessage.id
-                            ? { ...message, isPreparingRecipe: false }
-                            : message
-                    ));
-                }, 650);
-            }
             if (isLoggedIn) {
                 fetchChatSessions();
             }
-            return cleanedText;
+            return voiceSignal
+                ? { text: spokenRecipe ? recipeToPlainText(spokenRecipe, false) : replyText }
+                : replyText;
 
         } catch (error) {
             // 사용자가 멈춘 요청은 오류가 아닙니다. 화면 정리는 stopGeneration이 이미 했습니다.
@@ -1097,12 +1067,16 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             }
             debugLog('Chat response failed:', error.response?.status || error.code);
             if (isCurrentSend()) {
-                const sendFailure = getErrorMessage(error, '답변을 받지 못했어요. 질문을 다시 확인해 주세요.');
+                const sendFailure = error?.request && !error?.response
+                    ? '연결이 끊겨 답변을 확인하지 못했어요.'
+                    : getErrorMessage(error, '답변을 받지 못했어요. 질문을 다시 확인해 주세요.');
                 setMessages(prev => prev.map(message => message.id === userMessage.id ? { ...message, sendFailure } : message));
                 if (voiceSignal) throw error;
-                setInputText(current => current.trim() ? current : messageText);
+                setComposer(current =>
+                    updateChatDraft(current, current.sessionId, draft => draft.trim() ? draft : messageText));
             }
         } finally {
+            setStreamReply(current => current?.id === replyId ? null : current);
             voiceSignal?.removeEventListener('abort', stopVoiceRequest);
             if (activeRequestRef.current?.progressId === progressId) {
                 activeRequestRef.current = null;
@@ -1125,6 +1099,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         if (!active) return null;
         activeRequestRef.current = null;
         active.abortController.abort();
+        setStreamReply(null);
         resumeProgressIdRef.current = active.progressId;
         const viewAtStop = chatViewRef.current;
         axios.post(`${config.API_BASE_URL}/chat/cancel/${active.progressId}`, null, {
@@ -1134,7 +1109,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 // 첫 답변을 멈춰도 서버가 만든 대화방 ID를 받아 둡니다(그사이 다른 대화로 옮겼으면 무시).
                 const sessionId = response?.data?.sessionId;
                 if (sessionId && viewAtStop === chatViewRef.current) {
-                    setChatSessionId(prev => prev ?? sessionId);
+                    setComposer(current => attachChatSession(current, sessionId, true));
                 }
             })
             .catch(() => {}); // 서버 알림이 실패해도 화면은 이미 멈췄습니다. 서버 처리는 시간 제한으로 끝납니다.
@@ -1207,15 +1182,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
 
     // 메시지가 추가되면 목록 맨 아래로 스크롤합니다.
     useEffect(() => {
-        flatListRef.current?.scrollToEnd({ animated: true });
-    }, [messages]);
-
-    // 타자기 효과가 끝난 메시지는 isTyping을 false로 바꿔 버튼들이 보이게 합니다.
-    const handleStreamingComplete = (messageId) => {
-        setMessages(prev => prev.map(msg =>
-            msg.id === messageId ? { ...msg, isTyping: false } : msg
-        ));
-    };
+        flatListRef.current?.scrollToEnd({ animated: !chatVoiceOpen });
+    }, [messages, streamReply, voiceDraft, chatVoiceOpen]);
 
     // 음성 읽기(TTS) 토글. 같은 메시지를 다시 누르면 멈추고, 다른 메시지를 누르면 이전 읽기를 멈춘 뒤 새로 읽습니다.
     const speak = (text, id) => {
@@ -1231,8 +1199,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             Speech.stop();
             setSpeakingMessageId(id);
 
-            // 이모지만 제거 (한글/영어/숫자/문장부호는 유지)
-            const cleanText = text.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '');
+            const cleanText = formatSpokenReply(text).replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '');
 
             const options = {
                 language: 'ko-KR',
@@ -1436,17 +1403,17 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 speak={speak}
                 isLoggedIn={isLoggedIn}
                 openPlanModal={openPlanModal}
-                handleStreamingComplete={handleStreamingComplete}
                 copiedMessageId={copiedMessageId}
                 setCopiedMessageId={setCopiedMessageId}
                 saveToMyRecipes={saveToMyRecipes}
                 savingRecipeId={savingRecipeId}
                 openVoiceCooking={voiceCookingAvailable ? cardId => {
+                    closeVoiceMode();
                     void Speech.stop();
                     setVoiceMode({ cardId });
                 } : null}
             />
-            {isLoggedIn && item.cookingFeedbackProposalId && !item.isTyping ? (
+            {isLoggedIn && item.cookingFeedbackProposalId ? (
                 <View style={styles.cookingFeedbackChoices}>
                     {[
                         ['COOKED', '조리 기록'],
@@ -1476,8 +1443,11 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         </View>
     );
 
+    const liveDraft = chatVoiceOpen && voiceDraft;
+    const visibleMessages = messages.filter(message => message.id !== initialGreeting.id);
+    if (streamReply && !visibleMessages.some(message => message.id === streamReply.id)) visibleMessages.push(streamReply);
 
-    const isEmptyChat = messages.every(message => message.id === initialGreeting.id);
+    const isEmptyChat = !chatVoiceOpen && messages.every(message => message.id === initialGreeting.id);
     useEffect(() => {
         if (newChatRequested) {
             startNewChat();
@@ -1489,7 +1459,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     useEffect(() => {
         if (!pendingPrompt) return;
         if (!loading) startNewChat();
-        setInputText(pendingPrompt);
+        writeDraft(loading ? chatSessionId : null, pendingPrompt);
         onPromptHandled?.();
         if (Platform.OS === 'web') setTimeout(() => inputRef.current?.focus?.(), 0);
     }, [pendingPrompt]);
@@ -1522,8 +1492,19 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 {isEmptyChat ? <Text accessibilityRole="header" style={styles.chatWelcome}>{compactChat ? '식사에 대해\n무엇이 궁금하세요?' : '식사에 대해 무엇이 궁금하세요?'}</Text> : (
                     <>
                         <Text accessibilityRole="header" style={styles.conversationTitle}>{chatSessions.find(session => session.id === chatSessionId)?.title || '채팅'}</Text>
-                        <FlatList ref={flatListRef} data={messages.filter(message => message.id !== initialGreeting.id)} renderItem={renderItem} keyExtractor={item => item.id.toString()} contentContainerStyle={styles.listContent} style={styles.list} keyboardShouldPersistTaps="handled" />
-                        {loading && <View style={styles.loadingContainer}><ActivityIndicator size="small" color={colors.primary} /><Text style={styles.loadingText}>{progressStage || '답변을 생각하고 있어요'}{elapsedSeconds > 0 ? ` (${elapsedSeconds}초)` : ''}</Text></View>}
+                        <FlatList ref={flatListRef} data={visibleMessages} renderItem={renderItem}
+                            keyExtractor={item => item.id.toString()} contentContainerStyle={styles.listContent} style={styles.list}
+                            keyboardShouldPersistTaps="handled"
+                            ListFooterComponent={liveDraft ? (
+                                <View style={[styles.messageBubble, styles.userBubble, styles.voiceDraft]}>
+                                    <View style={styles.messageContent}>
+                                        <Text style={styles.interruptedLabel}>음성 인식 중</Text>
+                                        <Text style={[styles.messageText, styles.userText]}>{liveDraft}</Text>
+                                    </View>
+                                </View>
+                            ) : null}
+                            onContentSizeChange={chatVoiceOpen ? () => flatListRef.current?.scrollToEnd({ animated: false }) : undefined} />
+                        {loading && !streamReply && <View style={styles.loadingContainer}><ActivityIndicator size="small" color={colors.primary} /><Text style={styles.loadingText}>{progressStage || '답변을 생각하고 있어요'}{elapsedSeconds > 0 ? ` (${elapsedSeconds}초)` : ''}</Text></View>}
                     </>
                 )}
             <KeyboardAvoidingView
@@ -1531,10 +1512,23 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 keyboardVerticalOffset={Platform.OS === "ios" ? 10 : 0}
                 style={[styles.inputContainerWrapper, isEmptyChat && styles.emptyInputContainer]}
             >
-                {/* 입력창, 음성 입력(준비 중), 전송 버튼 */}
+                {sessionLoadFailureId != null && (
+                    <View style={styles.sessionLoadError}>
+                        <Text accessibilityRole="alert" style={styles.sessionLoadErrorText}>선택한 대화를 불러오지 못했어요.</Text>
+                        <TouchableOpacity accessibilityRole="button" accessibilityLabel="대화 다시 불러오기"
+                            style={styles.sessionLoadErrorAction} onPress={() => loadChatSession(sessionLoadFailureId)}>
+                            <Text style={styles.sessionLoadErrorActionText}>다시 불러오기</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity accessibilityRole="button" accessibilityLabel="대화 열기 안내 닫기"
+                            style={styles.sessionLoadErrorAction} onPress={() => setSessionLoadFailureId(null)}>
+                            <Ionicons name="close" size={18} color={colors.textSecondary} />
+                        </TouchableOpacity>
+                    </View>
+                )}
+                {/* 입력창, 음성 입력, 전송 버튼 */}
                 <View style={[styles.inputFloatingContainer, composerFocused && styles.composerFocused]}>
                     <View style={[styles.inputWrapper, isEmptyChat && styles.emptyInputWrapper]}>
-                        <TextInput
+                        {!chatVoiceOpen && <TextInput
                             ref={inputRef}
                             style={[
                                 styles.input,
@@ -1567,15 +1561,14 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                                 const targetHeight = Math.min(120, Math.max(baseHeight, height));
                                 setInputHeight(targetHeight);
                             }}
-                        />
-                        {voiceCookingAvailable && (
-                            <TouchableOpacity style={[styles.sendButton, { backgroundColor: colors.surfaceAlt }]}
-                                accessibilityRole="button" accessibilityLabel="실시간 음성 대화"
-                                onPress={() => { void Speech.stop(); setVoiceMode({ cardId: null }); }}>
-                                <Ionicons name="mic-outline" size={20} color={colors.primary} />
-                            </TouchableOpacity>
+                        />}
+                        {active && voiceCookingAvailable && (
+                            <VoiceCookingDialog inline inlineOpen={chatVoiceOpen} sendChat={sendMessage}
+                                launcherStyle={[styles.sendButton, { backgroundColor: colors.surfaceAlt }]}
+                                onOpen={() => { void Speech.stop(); setVoiceMode({ cardId: null }); }}
+                                onClose={closeVoiceMode} onChatDraft={setVoiceDraft} />
                         )}
-                        {loading && !inputText.trim() ? (
+                        {!chatVoiceOpen && (loading && !inputText.trim() ? (
                             // 답을 기다리는 동안은 멈춤 버튼을 보여 줍니다. 글을 쓰면 다시 보내기 버튼이 되고,
                             // 보내면 지금 답을 멈추고 새 메시지와 합쳐 다시 묻습니다.
                             <TouchableOpacity
@@ -1596,7 +1589,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                             >
                                 <Ionicons name="arrow-up" size={18} color={colors.onPrimary} />
                             </TouchableOpacity>
-                        )}
+                        ))}
                     </View>
                 </View>
             </KeyboardAvoidingView>
@@ -1608,8 +1601,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             </View>
                 </View>
             </View>
-            {active && voiceMode && <VoiceCookingDialog key={voiceMode.cardId || 'chat'} cardId={voiceMode.cardId}
-                sendChat={sendMessage} onClose={() => setVoiceMode(null)} />}
+            {active && voiceMode?.cardId && <VoiceCookingDialog key={voiceMode.cardId}
+                cardId={voiceMode.cardId} onClose={closeVoiceMode} />}
             <Modal visible={active && !wide && !!isSidebarOpen} transparent animationType="fade" onRequestClose={onCloseSidebar}>
                 <View style={styles.historyOverlay}>
                     <Pressable style={StyleSheet.absoluteFill} onPress={onCloseSidebar} accessibilityRole="button" accessibilityLabel="채팅 기록 닫기" />
@@ -1862,6 +1855,7 @@ const styles = StyleSheet.create({
         paddingHorizontal: 15,
         paddingVertical: 11,
     },
+    voiceDraft: { opacity: 0.78 },
     aiBubble: { backgroundColor: 'transparent', alignSelf: 'flex-start', width: '100%' },
     aiAvatar: {
         width: 30,
@@ -1884,18 +1878,8 @@ const styles = StyleSheet.create({
         paddingHorizontal: 0,
         paddingVertical: 2,
     },
-    aiRecipeMessageContent: {
-        flex: 1,
-        minWidth: 0,
-        maxWidth: 720,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        paddingHorizontal: 0,
-        paddingVertical: 0,
-    },
     messageText: { fontSize: 15, lineHeight: 25 },
     userText: { color: colors.text },
-    aiText: { color: colors.text },
     messageActions: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 8 },
     addToPlanButton: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, paddingHorizontal: 8, borderRadius: 8 },
     addToPlanButtonSaved: { backgroundColor: colors.successLight },
@@ -1909,81 +1893,15 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         backgroundColor: colors.surfaceAlt,
     },
-    recipePreparingBox: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-        backgroundColor: colors.surface,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 8,
-        paddingHorizontal: 14,
-        paddingVertical: 12,
-        maxWidth: 360,
-    },
-    recipePreparingText: {
-        color: colors.textSecondary,
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    recipeMessageCard: {
-        width: '100%',
-        maxWidth: 720,
-        backgroundColor: colors.surface,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 8,
-        padding: 16,
-        elevation: 0,
-    },
-    recipeCardHeader: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        justifyContent: 'space-between',
-        gap: 12,
-    },
-    recipeTitleGroup: {
-        flex: 1,
-        minWidth: 0,
-    },
-    recipeCardTitle: {
-        color: colors.text,
-        fontSize: 18,
-        fontWeight: '600',
-        lineHeight: 24,
-    },
-    recipeCardDescription: {
-        color: colors.textSecondary,
-        fontSize: 13,
-        lineHeight: 20,
-        marginTop: 6,
-    },
-    recipeMetaRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 8,
-        marginTop: 12,
-    },
-    recipeMetaChip: {
-        backgroundColor: colors.surfaceAlt,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 8,
-        paddingHorizontal: 9,
-        paddingVertical: 5,
-    },
-    recipeMetaText: {
-        color: colors.text,
-        fontSize: 12,
-        fontWeight: '700',
-    },
+    recipeReply: { width: '100%' },
+    recipeTitle: { color: colors.text, fontSize: 20, lineHeight: 28, fontWeight: '700' },
+    recipeDescription: { color: colors.text, fontSize: 15, lineHeight: 25, marginTop: 4 },
+    recipeMeta: { color: colors.textSecondary, fontSize: 14, lineHeight: 22, marginTop: 4 },
     recipeSafetyBox: {
         marginTop: 14,
-        backgroundColor: colors.warningLight,
-        borderWidth: 1,
-        borderColor: colors.warning,
-        borderRadius: 8,
-        padding: 12,
+        borderLeftWidth: 2,
+        borderLeftColor: colors.warning,
+        paddingLeft: 10,
         gap: 6,
     },
     recipeSectionTitleRow: {
@@ -2006,11 +1924,7 @@ const styles = StyleSheet.create({
     },
     recipeNoticeBox: {
         marginTop: 14,
-        borderWidth: 1,
-        borderColor: colors.primary,
-        borderRadius: 8,
-        padding: 12,
-        gap: 6,
+        gap: 4,
     },
     recipeNoticeTitle: {
         color: colors.primary,
@@ -2059,41 +1973,9 @@ const styles = StyleSheet.create({
         fontWeight: '600',
         marginBottom: 8,
     },
-    ingredientGrid: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 8,
-    },
-    ingredientPill: {
-        color: colors.text,
-        backgroundColor: colors.surfaceAlt,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 8,
-        paddingHorizontal: 9,
-        paddingVertical: 6,
-        fontSize: 13,
-        lineHeight: 18,
-        maxWidth: '100%',
-    },
-    recipeStepRow: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: 10,
-        marginBottom: 10,
-    },
-    recipeStepNumber: {
-        width: 24,
-        height: 24,
-        borderRadius: 12,
-        backgroundColor: colors.primary,
-        color: colors.onPrimary,
-        textAlign: 'center',
-        lineHeight: 24,
-        fontSize: 12,
-        fontWeight: '600',
-        overflow: 'hidden',
-    },
+    ingredientList: { gap: 2 },
+    recipeStepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 4 },
+    recipeListMarker: { minWidth: 18, color: colors.textSecondary, fontSize: 14, lineHeight: 22 },
     recipeStepText: {
         flex: 1,
         minWidth: 0,
@@ -2146,6 +2028,14 @@ const styles = StyleSheet.create({
     },
 
     // 플로팅 입력창 스타일
+    sessionLoadError: {
+        flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
+        borderWidth: 1, borderColor: colors.borderHighlight, borderRadius: 12,
+        paddingHorizontal: 12, marginBottom: 6, backgroundColor: colors.surfaceAlt,
+    },
+    sessionLoadErrorText: { color: colors.textSecondary, flexGrow: 1, paddingVertical: 8, fontSize: 14 },
+    sessionLoadErrorAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
+    sessionLoadErrorActionText: { color: colors.primary, fontSize: 14, fontWeight: '600' },
     inputContainerWrapper: {
         width: '100%',
         paddingBottom: Platform.OS === 'ios' ? 16 : 10,

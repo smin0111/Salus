@@ -18,12 +18,16 @@ import com.salus.healthytable.service.RecipeWorkSessionService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
@@ -33,6 +37,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * AI 채팅 API(/api/chat)입니다.
@@ -148,7 +153,7 @@ public class ChatController {
         ChatSession session = chatSessionRepository.findByIdAndUserId(sessionId, userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "대화 세션을 찾을 수 없습니다."));
 
-        recipeWorkSessionService.clear(userId, sessionId);
+        recipeWorkSessionService.clearAfterCommit(userId, sessionId);
         chatMessageRepository.deleteBySession(session);
         chatSessionRepository.delete(session);
         return ResponseEntity.ok(Map.of("message", "대화 세션이 삭제되었습니다."));
@@ -169,6 +174,40 @@ public class ChatController {
      */
     @PostMapping("/message")
     public Mono<ChatDto.Response> chat(@RequestBody ChatDto.Request request, HttpServletRequest servletRequest) {
+        return chat(request, servletRequest, null);
+    }
+
+    @PostMapping(value = "/message", headers = "X-Salus-Chat-Stream=1")
+    public ResponseEntity<Flux<ServerSentEvent<Object>>> streamChat(
+            @RequestBody ChatDto.Request request, HttpServletRequest servletRequest) {
+        Sinks.Many<ServerSentEvent<Object>> events = Sinks.many().unicast().onBackpressureBuffer();
+        Consumer<ServerSentEvent<Object>> emit = event -> {
+            synchronized (events) {
+                events.tryEmitNext(event);
+            }
+        };
+        Mono<ChatDto.Response> answer = chat(request, servletRequest,
+                delta -> emit.accept(ServerSentEvent.builder((Object) Map.of("text", delta)).event("delta").build()));
+        Mono<ServerSentEvent<Object>> completion = answer
+                .doOnNext(reply -> emit.accept(ServerSentEvent.builder((Object) reply).event("done").build()))
+                .onErrorResume(error -> {
+                    emit.accept(ServerSentEvent.builder((Object) Map.of("message", "답변을 끝까지 받지 못했어요.")).event("error").build());
+                    return Mono.empty();
+                })
+                .doFinally(signal -> {
+                    synchronized (events) {
+                        events.tryEmitComplete();
+                    }
+                })
+                .then(Mono.empty());
+        return ResponseEntity.ok()
+                .contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("Cache-Control", "no-cache")
+                .header("X-Accel-Buffering", "no")
+                .body(Flux.merge(events.asFlux(), completion));
+    }
+
+    private Mono<ChatDto.Response> chat(ChatDto.Request request, HttpServletRequest servletRequest, Consumer<String> onDelta) {
         // 채팅은 게스트도 열려 있으므로 가장 먼저 입력 길이와 공백을 제한합니다.
         // 그 다음 Rate Limit을 적용해 AI 호출 비용과 공개 API 남용을 줄입니다.
         validateChatRequest(request);
@@ -186,8 +225,11 @@ public class ChatController {
         Mono<Boolean> cancelled = ChatCancellation.register(progressId);
         boolean hasInterrupted = request.getInterruptedMessages() != null
                 && request.getInterruptedMessages().stream().anyMatch(message -> message != null && !message.isBlank());
+        java.util.function.Function<ChatDto.Request, Mono<ChatDto.Response>> process = body -> onDelta == null
+                ? chatService.processChat(authenticatedUserId, body)
+                : chatService.processChat(authenticatedUserId, body, onDelta);
         Mono<ChatDto.Response> answer = !hasInterrupted
-                ? chatService.processChat(authenticatedUserId, request)
+                ? process.apply(request)
                 // 멈춘 뒤 "아니야"처럼 취소만 보냈으면 LLM 없이 바로 답합니다.
                 : InterruptedRequestMerger.isCancelOnly(request.getMessage())
                 ? chatService.replyToCancellation(authenticatedUserId, request)
@@ -195,7 +237,7 @@ public class ChatController {
                 // DB를 읽는 채팅 처리는 블로킹 가능한 스레드로 옮깁니다.
                 : interruptedRequestMerger.merge(request)
                         .publishOn(Schedulers.boundedElastic())
-                        .flatMap(merged -> chatService.processChat(authenticatedUserId, merged));
+                        .flatMap(process);
         return answer
                 .takeUntilOther(cancelled)
                 .switchIfEmpty(Mono.fromSupplier(() -> new ChatDto.Response(
