@@ -19,7 +19,7 @@ const TONES = {
  * onAdd(candidate)가 true를 반환하면(추가 성공) 입력창을 비웁니다.
  */
 export default function HealthProfileCard({
-  section, items, editing, disabled, saving, saveDisabled, error, onEdit, onCancel, onSave, onAdd, onRemove,
+  section, items, editing, disabled, saving, error, notice, onReviewLatest, onEdit, onCancel, onSave, onAdd, onRemove,
 }) {
   const [value, setValue] = useState('');
   const tone = TONES[section.tone] || TONES.positive;
@@ -115,12 +115,17 @@ export default function HealthProfileCard({
             </View>
           )}
           <Text style={styles.helper}>{section.helper}</Text>
+          {!!notice && <Text style={styles.helper} accessibilityLiveRegion="polite">{notice}</Text>}
           {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
           <View style={styles.actions}>
             <Button variant="ghost" size="sm" label="취소" accessibilityLabel={`${section.title} 수정 취소`}
               onPress={onCancel} disabled={saving} />
-            <Button size="sm" label="저장" accessibilityLabel={`${section.title} 저장`}
-              onPress={() => onSave(value)} loading={saving} disabled={saveDisabled} />
+            {onReviewLatest ? (
+              <Button size="sm" label="최신 목록 확인" onPress={onReviewLatest} loading={saving} />
+            ) : (
+              <Button size="sm" label="저장" accessibilityLabel={`${section.title} 저장`}
+                onPress={() => onSave(value)} loading={saving} />
+            )}
           </View>
         </>
       )}

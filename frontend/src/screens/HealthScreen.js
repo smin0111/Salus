@@ -28,21 +28,20 @@ const readProfileResponse = data => {
  * 항목별 임시 목록을 편집하고, 저장할 때 바뀐 항목과 편집 시작 당시 값을 보냅니다.
  */
 export default function HealthScreen({ healthProfile, setHealthProfile, onToggleSidebar, onNavigate, webMode = false }) {
-  const { isLoggedIn, user, token, requestGeneration } = useAuth();
+  const { isLoggedIn, user, token, requestGeneration, isCurrentSession } = useAuth();
   const { isTablet } = useResponsive();
   const [editingKey, setEditingKey] = useState(null);
   const [draftItems, setDraftItems] = useState([]);
   const [originalItems, setOriginalItems] = useState([]);
   const [editConflict, setEditConflict] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState('');
   const [loading, setLoading] = useState(Boolean(isLoggedIn && token));
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [editError, setEditError] = useState('');
   const [toast, setToast] = useState('');
   const requestVersion = useRef(0);
-  const savingRef = useRef(false);
-  const accountRef = useRef(null);
-  accountRef.current = isLoggedIn ? user?.id : null;
+  const savingRef = useRef(null);
 
   const loadProfile = async () => {
     const version = ++requestVersion.current;
@@ -69,8 +68,13 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setOriginalItems([]);
     setEditError('');
     setEditConflict(false);
+    setReviewNotice('');
+    setSaving(false);
     loadProfile();
-    return () => { requestVersion.current += 1; };
+    return () => {
+      requestVersion.current += 1;
+      savingRef.current = null;
+    };
   }, [isLoggedIn, user?.id, requestGeneration]);
 
   useEffect(() => {
@@ -81,9 +85,11 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
 
   const startEditing = section => {
     if (savingRef.current || editingKey || loading || loadError) return;
-    setOriginalItems(healthProfile?.[section.key] ?? []);
-    setDraftItems(normalizeHealthProfile(healthProfile)[section.key]);
+    const stored = healthProfile?.[section.key] ?? [];
+    setOriginalItems(stored);
+    setDraftItems(stored);
     setEditConflict(false);
+    setReviewNotice('');
     setEditError('');
     setToast('');
     setEditingKey(section.key);
@@ -95,6 +101,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setDraftItems([]);
     setEditError('');
     setEditConflict(false);
+    setReviewNotice('');
     if (editConflict) loadProfile();
   };
 
@@ -131,6 +138,46 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setEditError('');
   };
 
+  const runEditRequest = async (action, failure) => {
+    const request = {};
+    savingRef.current = request;
+    setSaving(true);
+    setEditError('');
+    const current = () => savingRef.current === request && isCurrentSession(requestGeneration);
+    try {
+      await action(current);
+    } catch (error) {
+      if (current() && !isAuthError(error)) failure(error);
+    } finally {
+      if (savingRef.current === request) {
+        savingRef.current = null;
+        setSaving(false);
+      }
+    }
+  };
+
+  const reviewLatest = async section => {
+    if (savingRef.current || !editConflict || editingKey !== section.key || !token) return;
+    await runEditRequest(async current => {
+      const { data } = await getHealthProfile(token, requestGeneration);
+      if (!current()) return;
+      const profile = readProfileResponse(data);
+      const latest = profile[section.key];
+      const original = new Set(originalItems);
+      const draft = new Set(draftItems);
+      const updated = new Set(latest.map(item => item.toLocaleLowerCase('ko-KR')));
+      const added = draftItems.filter(item => !original.has(item) && !updated.has(item.toLocaleLowerCase('ko-KR')));
+      const removalsToReview = latest.some(item => original.has(item) && !draft.has(item));
+      setHealthProfile(profile);
+      setOriginalItems(latest);
+      setDraftItems([...latest, ...added]);
+      setReviewNotice(removalsToReview
+        ? '최신 목록을 반영했어요. 지우려던 항목은 목록에서 다시 선택해 주세요.'
+        : '최신 목록을 반영했어요. 저장할 항목을 확인해 주세요.');
+      setEditConflict(false);
+    }, error => setEditError(getApiErrorMessage(error, '최신 정보를 불러오지 못했어요. 입력 내용은 유지됩니다.')));
+  };
+
   const persistSection = async (section, pendingValue) => {
     if (savingRef.current || editConflict || editingKey !== section.key) return;
     if (!isLoggedIn || !token) {
@@ -139,30 +186,26 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     }
     const items = appendItem(section, pendingValue);
     if (!items) return;
-    savingRef.current = true;
-    setSaving(true);
-    setEditError('');
-    const account = accountRef.current;
-    try {
+    if (items.length > MAX_PROFILE_ITEMS) {
+      setEditError(`${section.title}는 ${MAX_PROFILE_ITEMS}개까지 저장할 수 있어요.`);
+      return;
+    }
+    await runEditRequest(async current => {
       const response = await updateHealthProfileSection(section.key, originalItems, items, token, requestGeneration);
+      if (!current()) return;
       const nextProfile = readProfileResponse(response.data);
-      if (account !== accountRef.current) return;
       setHealthProfile(nextProfile);
       setEditingKey(null);
       setDraftItems([]);
       setToast(`${section.title} 정보를 저장했어요.`);
-    } catch (error) {
-      if (account === accountRef.current && !isAuthError(error)) {
-        if (error.response?.status === 409) {
-          setEditConflict(true);
-        } else {
-          setEditError(getApiErrorMessage(error, '저장하지 못했어요. 입력 내용은 유지됩니다. 다시 시도해 주세요.'));
-        }
+    }, error => {
+      if (error.response?.status === 409) {
+        setEditConflict(true);
+        setReviewNotice('');
+      } else {
+        setEditError(getApiErrorMessage(error, '저장하지 못했어요. 입력 내용은 유지됩니다. 다시 시도해 주세요.'));
       }
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -211,10 +254,10 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
                   editing={editingKey === section.key}
                   disabled={Boolean(editingKey && editingKey !== section.key)}
                   saving={saving}
-                  saveDisabled={editConflict && editingKey === section.key}
-                  error={editingKey === section.key && editConflict
-                    ? '다른 화면에서 이 항목을 먼저 바꿨어요. 필요한 내용을 복사한 뒤 취소하면 최신 정보를 불러옵니다.'
-                    : editingKey === section.key ? editError : ''}
+                  error={editingKey !== section.key ? '' : editError || (editConflict
+                    ? '다른 화면에서 이 항목을 먼저 바꿨어요. 최신 목록을 불러와 이어서 수정할 수 있어요.' : '')}
+                  notice={editingKey === section.key ? reviewNotice : ''}
+                  onReviewLatest={editConflict && editingKey === section.key ? () => reviewLatest(section) : undefined}
                   onEdit={() => startEditing(section)}
                   onCancel={cancelEditing}
                   onSave={value => persistSection(section, value)}
