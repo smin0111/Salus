@@ -44,13 +44,13 @@ public class RefreshTokenService {
     public enum Status { ROTATED, INVALID, REUSE_DETECTED }
 
     /** identityConfirmedAt은 처음 로그인한 시각으로, 토큰을 교체해도 그대로 이어받습니다(모르면 null). */
-    public record RotationResult(Status status, Long userId, String refreshToken, java.time.Instant identityConfirmedAt) {
+    public record RotationResult(Status status, Long userId, String refreshToken, java.time.Instant identityConfirmedAt, long sessionVersion) {
         public RotationResult(Status status, Long userId, String refreshToken) {
-            this(status, userId, refreshToken, null);
+            this(status, userId, refreshToken, null, 0);
         }
 
         static RotationResult failed(Status status) {
-            return new RotationResult(status, null, null, null);
+            return new RotationResult(status, null, null);
         }
     }
 
@@ -67,6 +67,11 @@ public class RefreshTokenService {
      */
     @Transactional
     public String issue(Long userId, java.time.Instant identityConfirmedAt) {
+        return issue(userId, identityConfirmedAt, refreshTokenRepository.findUserSessionVersion(userId).orElse(0L));
+    }
+
+    @Transactional
+    public String issue(Long userId, java.time.Instant identityConfirmedAt, long sessionVersion) {
         LocalDateTime now = LocalDateTime.now(clock);
         refreshTokenRepository.deleteExpiredByUserId(userId, now);
 
@@ -76,6 +81,7 @@ public class RefreshTokenService {
 
         RefreshToken token = new RefreshToken();
         token.setUserId(userId);
+        token.setSessionVersion(sessionVersion);
         token.setTokenHash(hash(rawToken));
         token.setCreatedAt(now);
         token.setExpiresAt(now.plusDays(validityDays));
@@ -98,6 +104,9 @@ public class RefreshTokenService {
         if (token == null || token.getRevokedAt() != null) {
             return RotationResult.failed(Status.INVALID);
         }
+        if (refreshTokenRepository.findUserSessionVersion(token.getUserId()).orElse(-1L) != token.getSessionVersion()) {
+            return RotationResult.failed(Status.INVALID);
+        }
 
         LocalDateTime now = LocalDateTime.now(clock);
         if (token.getUsedAt() != null) {
@@ -117,7 +126,8 @@ public class RefreshTokenService {
         token.setUsedAt(now);
         // 새 토큰은 처음 계정 확인 시각을 그대로 이어받습니다. 갱신을 새 확인으로 바꾸면 최근 확인 제한을 우회하게 됩니다.
         java.time.Instant identityConfirmedAt = token.getIdentityConfirmedAt() == null ? null : token.getIdentityConfirmedAt().atZone(clock.getZone()).toInstant();
-        return new RotationResult(Status.ROTATED, token.getUserId(), issue(token.getUserId(), identityConfirmedAt), identityConfirmedAt);
+        return new RotationResult(Status.ROTATED, token.getUserId(),
+                issue(token.getUserId(), identityConfirmedAt, token.getSessionVersion()), identityConfirmedAt, token.getSessionVersion());
     }
 
     /**

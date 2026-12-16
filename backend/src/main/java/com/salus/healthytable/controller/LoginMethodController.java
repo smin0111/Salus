@@ -3,6 +3,7 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.domain.SocialProvider;
 import com.salus.healthytable.dto.LoginRequestDTO;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
+import com.salus.healthytable.security.JwtAuthenticationFilter;
 import com.salus.healthytable.security.JwtTokenProvider;
 import com.salus.healthytable.security.RecentIdentityConfirmation;
 import com.salus.healthytable.service.EmailAuthTxHelper;
@@ -111,9 +112,10 @@ public class LoginMethodController {
                     "비밀번호가 맞지 않거나 잠시 잠겼습니다. 잠시 후 다시 시도해 주세요.", httpRequest.getRequestURI());
         }
         Instant confirmedAt = clock.instant();
+        long sessionVersion = JwtAuthenticationFilter.sessionVersion(httpRequest);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("token", jwtTokenProvider.createToken(String.valueOf(userId), confirmedAt));
-        body.put("refreshToken", refreshTokenService.issue(userId, confirmedAt));
+        body.put("token", jwtTokenProvider.createToken(String.valueOf(userId), confirmedAt, sessionVersion));
+        body.put("refreshToken", refreshTokenService.issue(userId, confirmedAt, sessionVersion));
         return ResponseEntity.ok(body);
     }
 
@@ -147,9 +149,10 @@ public class LoginMethodController {
                     "현재 계정에 연결된 로그인 수단으로 다시 로그인해 주세요.", path);
         }
 
+        long sessionVersion = JwtAuthenticationFilter.sessionVersion(httpRequest);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("token", jwtTokenProvider.createToken(String.valueOf(userId), identity.identityConfirmedAt()));
-        body.put("refreshToken", refreshTokenService.issue(userId, identity.identityConfirmedAt()));
+        body.put("token", jwtTokenProvider.createToken(String.valueOf(userId), identity.identityConfirmedAt(), sessionVersion));
+        body.put("refreshToken", refreshTokenService.issue(userId, identity.identityConfirmedAt(), sessionVersion));
         return ResponseEntity.ok(body);
     }
 

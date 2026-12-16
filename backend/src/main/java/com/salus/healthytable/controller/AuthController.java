@@ -149,7 +149,7 @@ public class AuthController {
 
         // 처음 계정 확인 시각을 이어받습니다. 갱신을 새 확인으로 바꾸지 않습니다.
         return ResponseEntity.ok(Map.of(
-                "token", jwtTokenProvider.createToken(String.valueOf(result.userId()), result.identityConfirmedAt()),
+                "token", jwtTokenProvider.createToken(String.valueOf(result.userId()), result.identityConfirmedAt(), result.sessionVersion()),
                 "refreshToken", result.refreshToken()));
     }
 
@@ -226,8 +226,8 @@ public class AuthController {
         Map<String, Object> body = new LinkedHashMap<>();
         // identity_confirmed_at은 서버가 이번 요청에서 계정을 확인했다고 볼 수 있을 때만 넣습니다(SocialCredentialVerifier 기준).
         // 계정 연결을 마치는 재인증이면 그 재인증의 인정 여부를 따릅니다.
-        body.put("token", jwtTokenProvider.createToken(String.valueOf(user.getId()), identity.identityConfirmedAt()));
-        body.put("refreshToken", refreshTokenService.issue(user.getId(), identity.identityConfirmedAt()));
+        body.put("token", jwtTokenProvider.createToken(String.valueOf(user.getId()), identity.identityConfirmedAt(), user.getSessionVersion()));
+        body.put("refreshToken", refreshTokenService.issue(user.getId(), identity.identityConfirmedAt(), user.getSessionVersion()));
         body.put("user", UserResponseDTO.from(user, java.time.LocalDateTime.now(clock)));
         if (loggedIn.linkedProvider() != null) {
             body.put("linkedProvider", loggedIn.linkedProvider());

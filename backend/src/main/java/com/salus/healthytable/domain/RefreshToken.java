@@ -26,6 +26,9 @@ public class RefreshToken {
     @Column(name = "user_id", nullable = false)
     private Long userId;
 
+    @Column(name = "session_version", nullable = false)
+    private long sessionVersion;
+
     @Column(name = "token_hash", nullable = false, columnDefinition = "char(64)")
     private String tokenHash;
 

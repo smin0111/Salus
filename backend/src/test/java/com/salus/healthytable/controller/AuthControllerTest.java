@@ -90,8 +90,8 @@ class AuthControllerTest {
 
         when(oAuthService.verifyGoogle("valid-token")).thenReturn(identity);
         when(socialLoginService.login(identity, null, null)).thenReturn(new SocialLoginTxHelper.LoggedIn(user, null));
-        when(jwtTokenProvider.createToken(eq("7"), any())).thenReturn("jwt-token");
-        when(refreshTokenService.issue(eq(7L), any())).thenReturn("refresh-token");
+        when(jwtTokenProvider.createToken(eq("7"), any(), eq(0L))).thenReturn("jwt-token");
+        when(refreshTokenService.issue(eq(7L), any(), eq(0L))).thenReturn("refresh-token");
 
         ResponseEntity<?> response = controller.loginGoogle(request);
 
@@ -187,13 +187,13 @@ class AuthControllerTest {
         Instant now = Instant.parse("2026-10-05T03:00:00Z");
         when(socialLoginService.login(identity.withIdentityConfirmedAt(now), null, null))
                 .thenReturn(new SocialLoginTxHelper.LoggedIn(user, null));
-        when(jwtTokenProvider.createToken(eq("9"), any())).thenReturn("jwt-token");
-        when(refreshTokenService.issue(eq(9L), any())).thenReturn("refresh-token");
+        when(jwtTokenProvider.createToken(eq("9"), any(), eq(0L))).thenReturn("jwt-token");
+        when(refreshTokenService.issue(eq(9L), any(), eq(0L))).thenReturn("refresh-token");
 
         ResponseEntity<?> response = controller.loginApple(request);
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);
-        verify(jwtTokenProvider).createToken("9", now);
+        verify(jwtTokenProvider).createToken("9", now, 0L);
     }
 
     // nonce가 없는 Apple 로그인은 재사용 방지를 확인할 수 없으므로 검증기 호출 없이 실패해야 합니다.
@@ -284,8 +284,8 @@ class AuthControllerTest {
         when(oAuthService.verifyGoogle("google-token")).thenReturn(identity);
         when(socialLoginService.login(identity, "link-token", "flow-nonce"))
                 .thenReturn(new SocialLoginTxHelper.LoggedIn(user, SocialProvider.KAKAO));
-        when(jwtTokenProvider.createToken(eq("10"), any())).thenReturn("jwt");
-        when(refreshTokenService.issue(eq(10L), any())).thenReturn("refresh");
+        when(jwtTokenProvider.createToken(eq("10"), any(), eq(0L))).thenReturn("jwt");
+        when(refreshTokenService.issue(eq(10L), any(), eq(0L))).thenReturn("refresh");
 
         ResponseEntity<?> response = controller.loginGoogle(request);
 
@@ -355,12 +355,12 @@ class AuthControllerTest {
         when(oAuthService.verifyNaver("auth-code", "state", null)).thenReturn(identity);
         when(socialLoginService.login(identity.withIdentityConfirmedAt(now), null, null))
                 .thenReturn(new SocialLoginTxHelper.LoggedIn(user, null));
-        when(jwtTokenProvider.createToken("7", now)).thenReturn("jwt");
-        when(refreshTokenService.issue(7L, now)).thenReturn("refresh");
+        when(jwtTokenProvider.createToken("7", now, 0L)).thenReturn("jwt");
+        when(refreshTokenService.issue(7L, now, 0L)).thenReturn("refresh");
 
         assertThat(controller.loginNaver(request).getStatusCode().value()).isEqualTo(200);
-        verify(jwtTokenProvider).createToken("7", now);
-        verify(refreshTokenService).issue(7L, now);
+        verify(jwtTokenProvider).createToken("7", now, 0L);
+        verify(refreshTokenService).issue(7L, now, 0L);
     }
 
     // 구글 access token은 다시 제출할 수 있어 최근 인증으로 인정하지 않으므로 identity_confirmed_at이 없어야 합니다.
@@ -377,8 +377,8 @@ class AuthControllerTest {
 
         controller.loginGoogle(request);
 
-        verify(jwtTokenProvider).createToken("7", null);
-        verify(refreshTokenService).issue(7L, null);
+        verify(jwtTokenProvider).createToken("7", null, 0L);
+        verify(refreshTokenService).issue(7L, null, 0L);
     }
 
     // 서버가 발급하지 않았거나 이미 쓴 nonce의 Apple 토큰은 서명이 맞아도 로그인시키지 않아야 합니다(재사용 방지).
@@ -425,7 +425,7 @@ class AuthControllerTest {
         request.setRefreshToken("old-refresh");
         when(refreshTokenService.rotate("old-refresh")).thenReturn(
                 new RefreshTokenService.RotationResult(RefreshTokenService.Status.ROTATED, 7L, "new-refresh"));
-        when(jwtTokenProvider.createToken(eq("7"), any())).thenReturn("new-access");
+        when(jwtTokenProvider.createToken(eq("7"), any(), eq(0L))).thenReturn("new-access");
 
         ResponseEntity<?> response = controller.refresh(request);
 

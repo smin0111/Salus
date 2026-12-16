@@ -166,7 +166,19 @@ class RefreshTokenServiceTest {
         assertThat(service.rotate("raw").identityConfirmedAt()).isNull();
     }
 
+    @Test
+    void rejectsAnOldSessionEvenIfItsRowWasIssuedAfterRevocation() {
+        RefreshToken old = token(7L, NOW.plusDays(1));
+        when(repository.findForUpdateByTokenHash(RefreshTokenService.hash("raw"))).thenReturn(Optional.of(old));
+        when(repository.findUserSessionVersion(7L)).thenReturn(Optional.of(1L));
+
+        assertThat(service.rotate("raw").status()).isEqualTo(RefreshTokenService.Status.INVALID);
+        assertThat(old.getUsedAt()).isNull();
+        verify(repository, never()).save(any());
+    }
+
     private RefreshToken token(Long userId, LocalDateTime expiresAt) {
+        when(repository.findUserSessionVersion(userId)).thenReturn(Optional.of(0L));
         RefreshToken token = new RefreshToken();
         token.setUserId(userId);
         token.setTokenHash("hash");

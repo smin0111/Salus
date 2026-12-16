@@ -30,6 +30,26 @@ class JwtAuthenticationFilterTest {
 
     private final ApiSecurityErrorHandler errorHandler = new ApiSecurityErrorHandler(new ObjectMapper());
 
+    @Test
+    void passwordResetInvalidatesExistingAccessTokens() throws Exception {
+        JwtTokenProvider provider = mock(JwtTokenProvider.class);
+        UserRepository users = mock(UserRepository.class);
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, users, errorHandler);
+        User user = new User();
+        user.setSessionVersion(1);
+        when(users.findById(7L)).thenReturn(Optional.of(user));
+        when(provider.validateToken("pre-reset")).thenReturn(true);
+        when(provider.getUserId("pre-reset")).thenReturn("7");
+        var request = new MockHttpServletRequest("GET", "/api/users/me/data-summary");
+        request.addHeader("Authorization", "Bearer pre-reset");
+        var response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
     // 테스트끼리 인증 정보가 섞이지 않도록 SecurityContext를 비웁니다.
     @AfterEach
     void tearDown() {

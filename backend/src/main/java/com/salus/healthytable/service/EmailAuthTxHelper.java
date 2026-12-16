@@ -162,7 +162,7 @@ public class EmailAuthTxHelper {
         if (user == null) {
             return new LoginOutcome(LoginResult.INVALID, null, null);
         }
-        return new LoginOutcome(LoginResult.OK, user, refreshTokenService.issue(user.getId(), confirmedAt));
+        return new LoginOutcome(LoginResult.OK, user, refreshTokenService.issue(user.getId(), confirmedAt, user.getSessionVersion()));
     }
 
     /**
@@ -232,6 +232,7 @@ public class EmailAuthTxHelper {
         credential.setFailedAttempts(0);
         credential.setLockedUntil(null);
         refreshTokenRepository.revokeAllByUserId(credential.getUserId(), now);
+        userRepository.advanceSessionVersion(credential.getUserId());
         return ResetResult.RESET;
     }
 

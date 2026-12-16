@@ -70,7 +70,8 @@ public class EmailAuthController {
                     chatRateLimitService.resolveClientIp(httpRequest));
             log.info("Email signup completed. userId={}", user.getId());
             Instant confirmedAt = Instant.now(clock);
-            return ResponseEntity.ok(loginBody(user, refreshTokenService.issue(user.getId(), confirmedAt), confirmedAt));
+            return ResponseEntity.ok(loginBody(user,
+                    refreshTokenService.issue(user.getId(), confirmedAt, user.getSessionVersion()), confirmedAt));
         });
     }
 
@@ -104,7 +105,7 @@ public class EmailAuthController {
     // 로그인은 refresh token을 비밀번호 확인과 같은 트랜잭션에서 받아 옵니다(EmailAuthTxHelper.login).
     private Map<String, Object> loginBody(User user, String refreshToken, Instant confirmedAt) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("token", jwtTokenProvider.createToken(String.valueOf(user.getId()), confirmedAt));
+        body.put("token", jwtTokenProvider.createToken(String.valueOf(user.getId()), confirmedAt, user.getSessionVersion()));
         body.put("refreshToken", refreshToken);
         body.put("user", UserResponseDTO.from(user, LocalDateTime.now(clock)));
         return body;

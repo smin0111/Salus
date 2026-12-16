@@ -180,6 +180,7 @@ class EmailAuthMySqlIT {
         jdbc.update("UPDATE password_credentials SET locked_until = NULL WHERE user_id = ?", userId);
         EmailAuthTxHelper.LoginOutcome before = txHelper.login(EMAIL, PASSWORD, NOW);
         assertThat(before.refreshToken()).isNotBlank();
+        assertThat(before.user().getSessionVersion()).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE user_id = ? AND revoked_at IS NULL",
                 Integer.class, userId)).isEqualTo(2);
         jdbc.update("UPDATE password_credentials SET locked_until = ? WHERE user_id = ?", LocalDateTime.now().plusYears(1), userId);
@@ -191,7 +192,11 @@ class EmailAuthMySqlIT {
                 Integer.class, userId)).isZero();
 
         assertThat(txHelper.login(EMAIL, PASSWORD, NOW).result()).isEqualTo(EmailAuthTxHelper.LoginResult.INVALID);
-        assertThat(txHelper.login(EMAIL, "new-salus-pass-9", NOW).result()).isEqualTo(EmailAuthTxHelper.LoginResult.OK);
+        EmailAuthTxHelper.LoginOutcome after = txHelper.login(EMAIL, "new-salus-pass-9", NOW);
+        assertThat(after.result()).isEqualTo(EmailAuthTxHelper.LoginResult.OK);
+        assertThat(after.user().getSessionVersion()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT session_version FROM refresh_tokens WHERE user_id = ? AND revoked_at IS NULL",
+                Long.class, userId)).isEqualTo(1);
     }
 
     // 악센트만 다른 주소로는 남의 비밀번호 정보를 찾거나 재설정·로그인할 수 없습니다(V29 utf8mb4_bin + 코드의 정확 일치).

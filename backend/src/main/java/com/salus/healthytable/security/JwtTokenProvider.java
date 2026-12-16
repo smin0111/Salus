@@ -73,6 +73,10 @@ public class JwtTokenProvider {
      * 모르거나 인정할 수 없으면 null이고, 그때는 identity_confirmed_at 클레임을 넣지 않습니다.
      */
     public String createToken(String userId, java.time.Instant identityConfirmedAt) {
+        return createToken(userId, identityConfirmedAt, 0);
+    }
+
+    public String createToken(String userId, java.time.Instant identityConfirmedAt, long sessionVersion) {
         Date now = new Date();
         Date validity = new Date(now.getTime() + accessTokenValiditySeconds * 1000);
 
@@ -83,7 +87,19 @@ public class JwtTokenProvider {
         if (identityConfirmedAt != null) {
             builder.claim("identity_confirmed_at", identityConfirmedAt.getEpochSecond());
         }
+        if (sessionVersion != 0) builder.claim("session_version", sessionVersion);
         return builder.signWith(getSigningKey(), SignatureAlgorithm.HS256).compact();
+    }
+
+    long getSessionVersion(String token) {
+        try {
+            Object claim = Jwts.parserBuilder().setSigningKey(getSigningKey()).build()
+                    .parseClaimsJws(token).getBody().get("session_version");
+            if (claim == null) return 0;
+            return claim instanceof Number number ? number.longValue() : -1;
+        } catch (JwtException | IllegalArgumentException e) {
+            return -1;
+        }
     }
 
     /**

@@ -29,6 +29,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -118,8 +119,8 @@ class LoginMethodControllerTest {
         VerifiedSocialIdentity naver = new VerifiedSocialIdentity(SocialProvider.NAVER, "n1", null, false, "네이버");
         when(oAuthService.verifyNaver("code", "state", null)).thenReturn(naver);
         when(loginMethodService.isOwnLoginMethod(10L, naver.withIdentityConfirmedAt(NOW))).thenReturn(true);
-        when(jwtTokenProvider.createToken("10", NOW)).thenReturn("fresh-access");
-        when(refreshTokenService.issue(10L, NOW)).thenReturn("fresh-refresh");
+        when(jwtTokenProvider.createToken("10", NOW, 0L)).thenReturn("fresh-access");
+        when(refreshTokenService.issue(10L, NOW, 0L)).thenReturn("fresh-refresh");
 
         ResponseEntity<?> response = controller.reauthenticate("naver", naverCode(), http);
 
@@ -168,7 +169,7 @@ class LoginMethodControllerTest {
         VerifiedSocialIdentity confirmed = kakao.withIdentityConfirmedAt(NOW);
         when(kakaoWebAuthService.complete(10L, "web-token")).thenReturn(confirmed);
         when(loginMethodService.isOwnLoginMethod(10L, confirmed)).thenReturn(true);
-        when(jwtTokenProvider.createToken("10", NOW)).thenReturn("fresh");
+        when(jwtTokenProvider.createToken("10", NOW, 0L)).thenReturn("fresh");
         LoginRequestDTO request = new LoginRequestDTO();
         request.setWebAuthRequestToken("web-token");
 
@@ -199,8 +200,8 @@ class LoginMethodControllerTest {
     @Test
     void emailReauthIssuesConfirmedTokenOnlyForRightPassword() {
         when(emailAuthTxHelper.verifyPasswordForUser(10L, "right-password")).thenReturn(true);
-        when(jwtTokenProvider.createToken("10", NOW)).thenReturn("confirmed-access");
-        when(refreshTokenService.issue(10L, NOW)).thenReturn("confirmed-refresh");
+        when(jwtTokenProvider.createToken("10", NOW, 0L)).thenReturn("confirmed-access");
+        when(refreshTokenService.issue(10L, NOW, 0L)).thenReturn("confirmed-refresh");
 
         ResponseEntity<?> ok = controller.reauthenticateWithPassword(java.util.Map.of("password", "right-password"), http);
         assertThat(ok.getStatusCode().value()).isEqualTo(200);
@@ -208,6 +209,6 @@ class LoginMethodControllerTest {
 
         ResponseEntity<?> wrong = controller.reauthenticateWithPassword(java.util.Map.of("password", "wrong-password"), http);
         assertThat(wrong.getStatusCode().value()).isEqualTo(403);
-        verify(refreshTokenService, org.mockito.Mockito.times(1)).issue(anyLong(), any());
+        verify(refreshTokenService, org.mockito.Mockito.times(1)).issue(anyLong(), any(), eq(0L));
     }
 }

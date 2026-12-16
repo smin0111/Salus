@@ -30,6 +30,7 @@ import java.util.Optional;
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
+    private static final String SESSION_VERSION = JwtAuthenticationFilter.class.getName() + ".sessionVersion";
 
     private final JwtTokenProvider tokenProvider;
     private final UserRepository userRepository;
@@ -88,6 +89,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (user.isEmpty()) {
             return false;
         }
+        long sessionVersion = tokenProvider.getSessionVersion(jwt);
+        if (sessionVersion != user.get().getSessionVersion()) return false;
+        request.setAttribute(SESSION_VERSION, sessionVersion);
 
         String role = user.get().getRole() != null ? user.get().getRole().name() : "USER";
         List<SimpleGrantedAuthority> authorities = List.of(
@@ -102,6 +106,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         // 이후 컨트롤러나 AuthenticatedUserProvider가 이 인증 정보를 읽어 사용자 ID를 알 수 있습니다.
         SecurityContextHolder.getContext().setAuthentication(authentication);
         return true;
+    }
+
+    public static long sessionVersion(HttpServletRequest request) {
+        return request.getAttribute(SESSION_VERSION) instanceof Long version ? version : 0;
     }
 
     private boolean isAuthEndpoint(HttpServletRequest request) {

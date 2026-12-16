@@ -25,6 +25,9 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 
     Optional<RefreshToken> findByTokenHash(String tokenHash);
 
+    @Query("select u.sessionVersion from User u where u.id = :userId")
+    Optional<Long> findUserSessionVersion(@Param("userId") Long userId);
+
     // 탈취가 의심되면 그 사용자의 살아 있는 토큰을 모두 폐기합니다.
     @Modifying
     @Query("update RefreshToken t set t.revokedAt = :now where t.userId = :userId and t.revokedAt is null")

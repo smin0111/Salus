@@ -35,6 +35,10 @@ public class User {
     private String name;
     private LocalDateTime createdAt;
 
+    // Password reset advances this value atomically. Routine profile writes must not overwrite it.
+    @Column(name = "session_version", insertable = false, updatable = false, nullable = false)
+    private long sessionVersion;
+
     // 구독 등급 (BASIC: 무료, PLUS: 유료)
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
