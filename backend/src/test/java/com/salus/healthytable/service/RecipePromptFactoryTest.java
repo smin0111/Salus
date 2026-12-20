@@ -87,6 +87,75 @@ class RecipePromptFactoryTest {
         assertThat(repairPrompt.length()).isLessThan(generationPrompt.length());
     }
 
+    // 복구 프롬프트는 실패한 단계를 원문과 현재 값으로 짚어 줍니다(2026-12-17 live: 복구가 같은 JSON을 되풀이).
+    @Test
+    void repairPromptPointsAtTheFailedStep() {
+        RecipeGenerationRequest request = new RecipeGenerationRequest(
+                RecipeGenerationRequest.Mode.CREATE, "감자전 알려줘", "감자전",
+                List.of(), "근거", "searxng",
+                new RecipeGenerationRequest.SafetyConditions(List.of(), List.of(), List.of(), List.of(), List.of()),
+                "", List.of(), List.of(), List.of());
+        GeneratedRecipeDraft invalidDraft = new GeneratedRecipeDraft(
+                "감자전", "설명", 2, 25, null, 2,
+                List.of(new GeneratedIngredient("감자", "3개")),
+                List.of(new GeneratedCookingStep(1, "감자를 삶아 껍질을 벗깁니다.", null, null, "부드러운 상태", null, List.of("감자"))),
+                List.of());
+
+        String prompt = promptFactory.buildRepairPrompt(request, invalidDraft,
+                List.of("팬·냄비 조리 단계에는 불 세기가 필요합니다. 문제 단계: 1", "상단 조리 시간이 다릅니다."));
+
+        assertThat(prompt).contains("[반드시 고칠 곳]")
+                .contains("- 1단계 \"감자를 삶아 껍질을 벗깁니다.\" (현재 heatLevel=null, minutes=null")
+                .contains("- 상단 조리 시간이 다릅니다.");
+
+        String timeAndProtein = promptFactory.buildRepairPrompt(request, new GeneratedRecipeDraft(
+                        "김치찌개", "설명", 2, 25, null, 2,
+                        List.of(new GeneratedIngredient("돼지고기", "150g")),
+                        List.of(new GeneratedCookingStep(1, "돼지고기를 볶는다.", "중강불", 30, "갈색이 난다.", null, List.of("돼지고기"))),
+                        List.of()),
+                List.of("상단 조리 시간과 단계별 시간 합계가 허용 오차를 벗어났습니다. 상단: 25분 / 단계 합계: 35분 / 허용 오차: 3분",
+                        "고위험 단백질은 중심까지 안전하게 익었는지 확인하는 완료 기준이 필요합니다: 돼지고기"));
+        // 초안 문자열(재료 이름)에 섞인 단계·시간 문구는 해석하지 않고, 손질 단계와 비슷한 이름(게맛살)은 짚지 않습니다.
+        String tricky = promptFactory.buildRepairPrompt(request, new GeneratedRecipeDraft(
+                        "게찜", "설명", 2, 25, null, 2,
+                        List.of(new GeneratedIngredient("게", "2마리")),
+                        List.of(new GeneratedCookingStep(1, "게를 손질한다.", null, null, "깨끗한 상태", null, List.of("게")),
+                                new GeneratedCookingStep(2, "게맛살을 찐다.", "중불", 10, "따뜻한 상태", null, List.of("게맛살")),
+                                new GeneratedCookingStep(3, "게를 찐다.", "중불", 15, "붉게 변한 상태", null, List.of("게"))),
+                        List.of()),
+                List.of("재료 목록에 없는 재료가 있습니다: 문제 단계: 2147483648", "재료 목록에 없는 재료가 있습니다: 문제 단계: 1",
+                        "고위험 단백질은 중심까지 안전하게 익었는지 확인하는 완료 기준이 필요합니다: 게"));
+        assertThat(tricky).contains("- 재료 목록에 없는 재료가 있습니다: 문제 단계: 2147483648")
+                .contains("- 재료 목록에 없는 재료가 있습니다: 문제 단계: 1")
+                .contains("- 3단계 \"게를 찐다.\"").doesNotContain("1단계 \"게를 손질한다.\" (현재 completionCue")
+                .doesNotContain("2단계 \"게맛살을 찐다.\" (현재 completionCue");
+
+        // "돼지고기, 다진 것"처럼 쉼표가 든 이름은 나눠서 다른 재료 단계를 짚지 않습니다.
+        String commaName = promptFactory.buildRepairPrompt(request, new GeneratedRecipeDraft(
+                        "볶음", "설명", 2, 25, null, 2,
+                        List.of(new GeneratedIngredient("돼지고기, 다진 것", "100g"), new GeneratedIngredient("돼지고기", "100g")),
+                        List.of(new GeneratedCookingStep(1, "돼지고기를 볶는다.", "중불", 10, "갈색", null, List.of("돼지고기"))),
+                        List.of()),
+                List.of("고위험 단백질은 중심까지 안전하게 익었는지 확인하는 완료 기준이 필요합니다: 돼지고기, 다진 것"));
+        assertThat(commaName).doesNotContain("1단계 \"돼지고기를 볶는다.\" (현재 completionCue");
+
+        // 쉼표 양쪽이 모두 별도 재료로 선언돼 있어도 경계가 모호하면 짚지 않고, 1440분을 넘는 합계는 단계 쪽을 고치게 합니다.
+        String ambiguous = promptFactory.buildRepairPrompt(request, new GeneratedRecipeDraft(
+                        "볶음", "설명", 2, 60, null, 2,
+                        List.of(new GeneratedIngredient("돼지고기, 양파", "100g"), new GeneratedIngredient("돼지고기", "100g"),
+                                new GeneratedIngredient("양파", "1개")),
+                        List.of(new GeneratedCookingStep(1, "양파를 볶는다.", "중불", 1500, "투명", null, List.of("양파"))),
+                        List.of()),
+                List.of("고위험 단백질은 중심까지 안전하게 익었는지 확인하는 완료 기준이 필요합니다: 돼지고기, 양파",
+                        "상단 조리 시간과 단계별 시간 합계가 허용 오차를 벗어났습니다. 상단: 60분 / 단계 합계: 1500분 / 허용 오차: 6분"));
+        assertThat(ambiguous).doesNotContain("1단계 \"양파를 볶는다.\" (현재 completionCue")
+                .contains("- 단계별 minutes 합계(1500분)가 너무 큽니다.");
+
+        assertThat(timeAndProtein)
+                .contains("- cookingTimeMinutes(현재 25분)를 단계별 minutes 합계(35분) 이상으로 고치거나")
+                .contains("- 1단계 \"돼지고기를 볶는다.\" (현재 completionCue=갈색이 난다.)의 completionCue에");
+    }
+
     // 대체 요청이면 adjustments를 스키마에서 강제해야 합니다.
     // 프롬프트로만 부탁하면 모델이 빈 배열을 내고 ADJUSTMENT_REASON_MISSING으로 실패합니다.
     @Test

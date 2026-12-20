@@ -121,6 +121,10 @@ public class RecipePromptFactory {
                 [검증 실패 코드와 이유]
                 %s
 
+                [반드시 고칠 곳]
+                %s
+                - 위 항목을 고치지 않고 생성된 JSON을 그대로 다시 출력하면 다시 실패합니다.
+
                 [허용된 재료 목록]
                 %s
 
@@ -142,6 +146,7 @@ public class RecipePromptFactory {
                 - 생고기·가금류·달걀·생선·해산물이 있으면 completionCue에 다음 표현 중 하나를 그대로 쓰세요: 중심까지, 속까지, 완전히 익, 충분히 익, 핏물이 없, 분홍색이 없, 불투명, 살이 하얗.
                 - recoveryTip은 실제 복구가 가능할 때만 쓰고, 과조리 상태에 추가 가열을 지시한 값은 올바르게 고치거나 null로 두세요.
                 - 일반 채소나 두부에 육류식 중심 익힘 안전문구를 붙이지 마세요.
+                - title과 description에는 제외 재료나 알레르기 재료 이름을 쓰지 마세요. 뺀 내용은 adjustments에만 적으세요.
                 - order는 1부터 연속되게 고치세요.
                 - 조리 단계는 중복 없이 최대 6개로 유지하고 각 문자열 필드의 핵심만 한 문장으로 쓰세요.
 
@@ -153,6 +158,7 @@ public class RecipePromptFactory {
                 summarizeSearchContext(request.searchContext(), 1_800),
                 toJson(invalidDraft),
                 formatList(validationReasons),
+                formatRepairTargets(invalidDraft, validationReasons),
                 formatIngredientNames(invalidDraft),
                 formatForbiddenIngredients(request),
                 nullToBlank(request.requestedTitle()),
@@ -499,6 +505,87 @@ public class RecipePromptFactory {
             forbidden.addAll(request.safetyConditions().allergies());
         }
         return forbidden.isEmpty() ? "없음" : String.join(", ", forbidden);
+    }
+
+    private static final java.util.regex.Pattern TIME_SUM =
+            java.util.regex.Pattern.compile(
+            "^상단 조리 시간과 단계별 시간 합계가 허용 오차를 벗어났습니다\\. 상단: (\\d{1,4})분 / 단계 합계: (\\d{1,4})분 / 허용 오차: \\d{1,4}분$");
+    private static final java.util.regex.Pattern PROTEIN_ITEMS =
+            java.util.regex.Pattern.compile(
+            "^고위험 단백질은 중심까지 안전하게 익었는지 확인하는 완료 기준이 필요합니다: (.+)$");
+    // 검증기의 고정 단계 문구("…. 문제 단계: N")만 봅니다. 앞에 ":"가 있는 이유(재료 이름 등 초안 문자열을 붙인 이유)는
+    // 일반 줄로 둡니다.
+    private static final java.util.regex.Pattern FAILED_STEP = java.util.regex.Pattern.compile("^[^:]*문제 단계: (\\d{1,2})$");
+
+    /**
+     * 검증 이유에 나온 단계를 원문과 현재 값으로 짚어 줍니다. temperature 0에서 모델이 받은 JSON을 그대로
+     * 되풀이해 복구가 아무것도 고치지 않던 문제(2026-12-17 live, 감자전·김치찌개 3회 모두 동일)를 줄이기 위해서입니다.
+     * 값은 채우지 않고 어디가 비었는지만 알립니다.
+     */
+    private String formatRepairTargets(GeneratedRecipeDraft draft, List<String> reasons) {
+        List<String> lines = new java.util.ArrayList<>();
+        List<GeneratedCookingStep> steps = draft == null || draft.steps() == null ? List.of() : draft.steps();
+        for (String reason : reasons == null ? List.<String>of() : reasons) {
+            if (reason == null || reason.isBlank()) {
+                continue;
+            }
+            java.util.regex.Matcher matcher = FAILED_STEP.matcher(reason);
+            if (matcher.find()) {
+                int order = Integer.parseInt(matcher.group(1));
+                GeneratedCookingStep step = steps.stream()
+                        .filter(candidate -> candidate != null && candidate.order() != null && candidate.order() == order)
+                        .findFirst().orElse(null);
+                if (step != null) {
+                    lines.add("- " + order + "단계 \"" + nullToBlank(step.instruction()) + "\" (현재 heatLevel="
+                            + step.heatLevel() + ", minutes=" + step.minutes() + ", temperatureC=" + step.temperatureC()
+                            + ", completionCue=" + step.completionCue() + "): " + reason);
+                    continue;
+                }
+            }
+            java.util.regex.Matcher time = TIME_SUM.matcher(reason);
+            if (time.find()) {
+                int stepSum = Integer.parseInt(time.group(2));
+                // cookingTimeMinutes 스키마 상한(1440분)을 넘는 합계는 단계 시간이 잘못된 것이므로 단계 쪽을 고치게 합니다.
+                lines.add(stepSum <= 1440
+                        ? "- cookingTimeMinutes(현재 " + time.group(1) + "분)를 단계별 minutes 합계(" + stepSum
+                                + "분) 이상으로 고치거나, 잘못 적은 단계 minutes를 고치세요: " + reason
+                        : "- 단계별 minutes 합계(" + stepSum + "분)가 너무 큽니다. 각 단계 minutes와 단위를 다시 확인해 고치세요: " + reason);
+                continue;
+            }
+            java.util.regex.Matcher protein = PROTEIN_ITEMS.matcher(reason);
+            if (protein.find()) {
+                List<String> risky = java.util.Arrays.stream(protein.group(1).split(","))
+                        .map(String::trim).filter(item -> !item.isBlank()).toList();
+                // 쉼표가 든 재료 이름은 나누면 원래 이름을 잃으므로, 나눈 이름이 모두 초안 재료와 정확히 같을 때만 짚습니다.
+                java.util.Set<String> declared = draft == null || draft.ingredients() == null ? java.util.Set.of()
+                        : draft.ingredients().stream().filter(java.util.Objects::nonNull)
+                                .map(ingredient -> nullToBlank(ingredient.name()).trim())
+                                .collect(java.util.stream.Collectors.toSet());
+                if (!declared.containsAll(risky) || declared.stream().anyMatch(name -> name.contains(","))) {
+                    lines.add("- " + reason);
+                    continue;
+                }
+                // 그 단백질을 실제로 익히는 단계(불 세기·온도·시간이 있는 단계)만 짚습니다. 재료 이름은 정확히 같아야 합니다.
+                List<String> targets = steps.stream()
+                        .filter(step -> step != null && step.ingredientNames() != null
+                                && step.ingredientNames().stream().anyMatch(name -> name != null && risky.contains(name.trim()))
+                                && isHeatedStep(step))
+                        .map(step -> step.order() + "단계 \"" + nullToBlank(step.instruction()) + "\" (현재 completionCue="
+                                + step.completionCue() + ")")
+                        .toList();
+                lines.add("- " + (targets.isEmpty() ? "" : String.join(", ", targets)
+                        + "의 completionCue에 위 [수정 범위]의 익힘 확인 표현을 넣으세요: ") + reason);
+                continue;
+            }
+            lines.add("- " + reason);
+        }
+        return lines.isEmpty() ? "- 없음" : String.join("\n", lines);
+    }
+
+    private static boolean isHeatedStep(GeneratedCookingStep step) {
+        String heat = step.heatLevel() == null ? "" : step.heatLevel().trim();
+        boolean heatLevel = !heat.isEmpty() && !heat.equals("무가열") && !heat.equals("해당 없음");
+        return heatLevel || step.temperatureC() != null;
     }
 
     private String formatList(List<String> values) {

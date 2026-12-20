@@ -135,6 +135,7 @@ public class HealthCheckupAnalysisService {
 
         return HealthCheckupAnalysisDTO.builder()
                 .checkupId(checkup.getId())
+                .checkupVersion(checkup.getVersion())
                 .checkupDate(checkup.getCheckupDate() != null ? checkup.getCheckupDate().toString() : null)
                 .summary(summary)
                 .risks(risks)

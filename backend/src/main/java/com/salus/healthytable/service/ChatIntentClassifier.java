@@ -20,8 +20,18 @@ public class ChatIntentClassifier {
 
     // 조리 방법을 요청하는 표현. 음식 종류만 있는 입력은 ChatService에서 알려진 요리인지 확인합니다.
     private static final String[] RECIPE_KEYWORDS = {
-            "레시피", "만드는법", "만드는방법", "조리법", "어떻게만들어", "끓이는법", "굽는법"
+            "레시피", "만드는법", "만드는방법", "조리법", "어떻게만들어", "끓이는법", "굽는법",
+            // 2026-12-16 경로 판정 세트: "된장찌개 어떻게 끓여?", "잡채 만드는 순서"가 레시피로 가지 않음.
+            // "만들어줘"는 넣지 않습니다. "생일 축하 문구 만들어줘", "식단 만들어줘"까지 레시피가 됩니다.
+            "어떻게끓여", "어떻게끓이", "만드는순서"
     };
+
+    // 끼니·야식을 말하며 무엇을 먹을지 묻는 표현("야식 뭐 먹을까", "오늘 점심 뭐가 좋을까")
+    private static final java.util.regex.Pattern MEAL_CHOICE = java.util.regex.Pattern.compile(
+            "(?:아침|점심|저녁|야식|간식|브런치).*(?:뭐먹|뭐가좋|뭘먹|뭐해먹)|뭐먹을까|뭐해먹지|만들수있는요리");
+
+    private static final java.util.regex.Pattern COOKING_AMOUNT = java.util.regex.Pattern.compile(
+            "얼마나(?:넣|삶|끓|익|구|볶|재우|불리)|몇분(?:삶|끓|익|구|볶|돌리)|몇도(?:에|로)");
 
     // 채팅 의도 종류
     public enum ChatIntent {
@@ -56,13 +66,15 @@ public class ChatIntentClassifier {
         if (cleanMsg.contains("추천") || cleanMsg.contains("뭐먹지")
                 || cleanMsg.contains("아침메뉴") || cleanMsg.contains("점심메뉴") || cleanMsg.contains("저녁메뉴")
                 || cleanMsg.contains("아침식사") || cleanMsg.contains("점심식사") || cleanMsg.contains("저녁식사")
-                || cleanMsg.contains("식단")) {
+                || cleanMsg.contains("식단") || MEAL_CHOICE.matcher(cleanMsg).find()) {
             return ChatIntent.MENU_RECOMMENDATION;
         }
 
         // 3. 요리 일반 질문 판별
+        // "밥물은 얼마나 넣어야 해?", "몇 분 삶아야 반숙이야?"처럼 양·시간을 묻는 질문도 요리 질문입니다.
         if (cleanMsg.contains("왜") || cleanMsg.contains("어떻게") || cleanMsg.contains("보관")
-                || cleanMsg.contains("차이") || cleanMsg.contains("대체")) {
+                || cleanMsg.contains("차이") || cleanMsg.contains("대체")
+                || COOKING_AMOUNT.matcher(cleanMsg).find()) {
             return ChatIntent.COOKING_QUESTION;
         }
 

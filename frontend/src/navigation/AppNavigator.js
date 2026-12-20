@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, View, Platform, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View, Platform, useWindowDimensions } from 'react-native';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import axios from 'axios';
 import config from '../config';
-import { debugLog } from '../utils/logger';
+import { debugLog, describeError } from '../utils/logger';
 
 import ChatScreen from '../screens/ChatScreen';
 import CalendarScreen from '../screens/CalendarScreen';
@@ -24,6 +24,7 @@ import { getConsents } from '../api/consents';
 import NotFoundScreen from '../screens/NotFoundScreen';
 
 import AppShell from '../components/AppShell';
+import { AppModal, Button } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { colors } from '../theme/colors';
 
@@ -196,6 +197,67 @@ export default function AppNavigator() {
   // 다른 화면이 채팅으로 넘긴 질문(예: 식사 기록의 "채팅으로 추천받기"). 채팅 화면이 입력창에 채운 뒤 비웁니다.
   const [chatPrompt, setChatPrompt] = useState(null);
   const dockedHistory = width >= 768;
+  // 저장하지 않은 편집이 있는 화면(건강 정보)이 등록하는 확인 함수입니다. true를 돌려주면 떠나기 전에 묻습니다.
+  // 초안 자체는 그 화면 안에만 있고 여기에도 브라우저 저장소에도 남기지 않습니다.
+  const leaveGuardRef = useRef(null);
+  const currentScreenRef = useRef(currentScreen);
+  currentScreenRef.current = currentScreen;
+  // 앱이 직접 일으킨 뒤로/앞으로 이동이 도착할 곳입니다: { idx: 순번 | 'unknown', dir: 이동 방향 ±1, steps }.
+  // 이 순번에 도착한 이동만 확인 없이 통과시킵니다. 그 사이 사용자가 다시 누른 이동은 다시 막고,
+  // 중간에 순번 없는 기록(주소창에서 직접 붙인 #해시 등)을 만나면 같은 방향으로 한 칸씩 더 이동합니다.
+  const allowPopToRef = useRef(null);
+  // 웹 방문 기록마다 순번(salusIdx)을 붙여, 뒤로/앞으로 가기를 막을 때 기록을 지우지 않고 go(±n)로 되돌립니다.
+  const historyIdxRef = useRef(0);
+  // 마지막으로 머문 기록의 경로(해시 제외)입니다. 막 생긴 해시 이동 기록인지 가릴 때 씁니다.
+  const historyPathRef = useRef(null);
+  // 지금 머문 기록에 순번이 있는지입니다. 없으면 다른 기록까지의 거리를 계산할 수 없습니다.
+  const historyNumberedRef = useRef(true);
+  const writeHistory = (mode, state, url) => {
+    const idx = mode === 'push' ? historyIdxRef.current + 1 : historyIdxRef.current;
+    historyIdxRef.current = idx;
+    const next = { ...(state || {}), salusIdx: idx };
+    if (mode === 'push') window.history.pushState(next, '', url);
+    else window.history.replaceState(next, '', url);
+    historyPathRef.current = window.location.pathname;
+    historyNumberedRef.current = true;
+  };
+  const [pendingLeave, setPendingLeave] = useState(null); // { proceed, waiting? } | null
+  const pendingLeaveRef = useRef(null);
+  pendingLeaveRef.current = pendingLeave;
+  const registerLeaveGuard = useMemo(() => guard => { leaveGuardRef.current = guard; }, []);
+  // false: 바로 이동, true: 저장하지 않은 변경 있음, 'saving': 저장 요청이 진행 중
+  const leaveState = () => leaveGuardRef.current?.() || false;
+  const hasUnsavedEdit = () => Boolean(leaveState());
+  // 저장 중이면 끝날 때까지 이동을 보류하고, 저장하지 않은 편집이 있으면 묻고, 없으면 바로 이동합니다.
+  const guardLeave = proceed => {
+    const state = leaveState();
+    if (state) {
+      setPendingLeave({ proceed, waiting: state === 'saving' });
+      return false;
+    }
+    proceed();
+    return true;
+  };
+  const confirmLeave = () => {
+    const leave = pendingLeave;
+    setPendingLeave(null);
+    leaveGuardRef.current = null;
+    leave?.proceed();
+  };
+  // 건강 화면이 저장 요청을 마치면 알려 줍니다. 성공해 변경이 없어졌으면 보류한 이동을 이어 가고,
+  // 실패해 변경이 남아 있으면 그때 "저장하지 않고 나가기"를 묻습니다.
+  const handleSaveSettled = () => {
+    const leave = pendingLeaveRef.current;
+    if (!leave?.waiting) return;
+    const state = leaveState();
+    if (state === 'saving') return;
+    if (state) {
+      setPendingLeave({ proceed: leave.proceed });
+      return;
+    }
+    setPendingLeave(null);
+    leave.proceed();
+  };
 
   useEffect(() => {
     if (currentScreen === 'chat') setChatWasOpened(true);
@@ -245,7 +307,7 @@ export default function AppNavigator() {
       })
       .catch((e) => {
         if (cancelled) return;
-        debugLog('Consent status failed', e);
+        debugLog('Consent status failed', describeError(e));
         setConsentFailed(true);
         if (consentRetryCountRef.current < 2) {
           consentRetryCountRef.current += 1;
@@ -320,9 +382,75 @@ export default function AppNavigator() {
   // 웹: 처음 열릴 때와 브라우저 뒤로/앞으로 가기(popstate) 때 URL에 맞는 화면으로 전환합니다.
   useEffect(() => {
     if (Platform.OS === 'web') {
-      const syncPath = () => {
+      const initialIdx = window.history.state?.salusIdx;
+      if (Number.isInteger(initialIdx)) historyIdxRef.current = initialIdx;
+      else window.history.replaceState({ ...(window.history.state || {}), salusIdx: 0 }, '', window.location.href);
+      historyPathRef.current = window.location.pathname;
+
+      const syncPath = event => {
+        // 브라우저 뒤로/앞으로 가기로 편집 중인 화면을 떠나려 하면, 같은 거리만큼 되돌아가 두고 먼저 묻습니다.
+        // "나가기"를 고르면 원래 가려던 기록으로 다시 이동합니다. 방문 기록은 지우지 않습니다.
+        let nextIdx = event?.state?.salusIdx;
+        const expected = allowPopToRef.current;
+        // 저장된 상태가 없고 경로는 그대로인 채 해시만 바뀐 기록은 해시(#) 이동으로 방금 생긴 기록입니다.
+        // 되돌리는 중이 아니면 그 자리에서 현재+1 순번을 붙여, 이후 거리 계산이 실제 이동 칸 수와 맞게 합니다.
+        // 그 밖의 순번 없는 기록(예전 버전에서 생긴 기록 등)은 방향을 알 수 없으므로 순번을 붙이지 않고,
+        // 편집 중이면 아래의 안전한 방식(현재 화면을 다시 넣고 묻기)으로 처리합니다.
+        if (event && !Number.isInteger(nextIdx) && expected === null
+          && event.state == null && window.location.pathname === historyPathRef.current) {
+          nextIdx = historyIdxRef.current + 1;
+          window.history.replaceState({ ...(window.history.state || {}), salusIdx: nextIdx }, '', window.location.href);
+        }
+        if (event && expected !== null) {
+          const arrived = expected.idx === 'unknown' ? !Number.isInteger(nextIdx) : nextIdx === expected.idx;
+          if (arrived) {
+            allowPopToRef.current = null;
+          } else if (hasUnsavedEdit()) {
+            // 되돌리는 도중 사용자가 또 이동했거나 순번 없는 기록을 만났습니다. 편집 중인 화면 기록까지 계속 돌아갑니다.
+            expected.steps += 1;
+            if (expected.steps > 20) {
+              allowPopToRef.current = null;
+              writeHistory('push', {}, getWebPathForScreen(currentScreenRef.current));
+            } else if (Number.isInteger(nextIdx)) {
+              expected.dir = Math.sign(historyIdxRef.current - nextIdx) || expected.dir;
+              window.history.go(historyIdxRef.current - nextIdx);
+            } else {
+              window.history.go(expected.dir);
+            }
+            return;
+          } else if (!Number.isInteger(nextIdx) && expected.idx !== 'unknown' && expected.steps < 20) {
+            // "나가기"로 이동하는 중 순번 없는 기록을 만나면 같은 방향으로 계속 가 원래 고른 기록에 도착합니다.
+            expected.steps += 1;
+            window.history.go(expected.dir);
+            return;
+          } else {
+            allowPopToRef.current = null;
+          }
+        } else if (event && hasUnsavedEdit() && readWebRoute().screen !== currentScreenRef.current) {
+          const waiting = leaveState() === 'saving';
+          if (historyNumberedRef.current && Number.isInteger(nextIdx) && nextIdx !== historyIdxRef.current) {
+            allowPopToRef.current = { idx: historyIdxRef.current, dir: Math.sign(historyIdxRef.current - nextIdx), steps: 0 };
+            window.history.go(historyIdxRef.current - nextIdx);
+            const leave = () => {
+              allowPopToRef.current = { idx: nextIdx, dir: Math.sign(nextIdx - historyIdxRef.current), steps: 0 };
+              window.history.go(nextIdx - historyIdxRef.current);
+            };
+            setPendingLeave({ proceed: leave, waiting });
+            return;
+          }
+          // 거리를 계산할 수 없는 경우(도착한 기록이나 지금 기록에 순번이 없음): 도착한 기록 바로 뒤에 편집 화면을 다시 넣고 묻습니다.
+          // "나가기"는 한 칸 뒤, 즉 원래 도착했던 기록으로 돌아갑니다. 이 기록 뒤의 앞으로 가기 기록은 사라집니다.
+          const arrival = Number.isInteger(nextIdx) ? nextIdx : 'unknown';
+          if (Number.isInteger(nextIdx)) historyIdxRef.current = nextIdx;
+          writeHistory('push', {}, getWebPathForScreen(currentScreenRef.current));
+          setPendingLeave({ proceed: () => { allowPopToRef.current = { idx: arrival, dir: -1, steps: 0 }; window.history.back(); }, waiting });
+          return;
+        }
+        if (Number.isInteger(nextIdx)) historyIdxRef.current = nextIdx;
+        historyPathRef.current = window.location.pathname;
+        historyNumberedRef.current = Number.isInteger(nextIdx);
         const { path, screen, feedPostId: linkedPostId, paymentId: linkedPaymentId, loginReturn: resume, redirected } = readWebRoute();
-        if (redirected) window.history.replaceState({}, '', path);
+        if (redirected) writeHistory('replace', {}, path);
         setFeedRoute(createFeedRoute(linkedPostId));
         setPaymentId(linkedPaymentId);
         setLoginReturn(resume);
@@ -353,7 +481,7 @@ export default function AppNavigator() {
     setPaymentId(null);
     setCurrentScreen('login');
     if (Platform.OS === 'web') {
-      window.history.replaceState({ salusLoginReturn: resume }, '', '/login');
+      writeHistory('replace', { salusLoginReturn: resume }, '/login');
     }
   }, [authLoading, currentScreen, feedPostId, hasSession]);
 
@@ -366,7 +494,7 @@ export default function AppNavigator() {
             headers: { Authorization: `Bearer ${token}` }
           });
         } catch (e) {
-          debugLog("Activity log failed", e);
+          debugLog("Activity log failed", describeError(e));
         }
       };
       logActivity();
@@ -383,6 +511,8 @@ export default function AppNavigator() {
     setHealthCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: createEmptyHealthProfile() });
     setMealCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: {}, writeVersion: 0 });
     setChatPrompt(null);
+    // 계정이 바뀌면(로그아웃·세션 만료 포함) 이전 계정의 이탈 확인창도 닫습니다.
+    setPendingLeave(null);
   }, [accountScope]);
 
   /**
@@ -390,7 +520,11 @@ export default function AppNavigator() {
    * data: 이동할 화면에 넘길 값(닉네임 화면이면 돌아갈 곳 { returnTo, returnData, cancelTo, cancelData })
    * 웹에서는 history.pushState로 URL도 함께 바꿔 브라우저 뒤로가기가 동작하게 합니다.
    */
-  const handleNavigate = (screen, data = null, { replace = false } = {}) => {
+  const handleNavigate = (screen, data = null, { replace = false, force = false } = {}) => {
+    if (!force && screen !== currentScreen && hasUnsavedEdit()) {
+      setPendingLeave({ proceed: () => handleNavigate(screen, data, { replace, force: true }), waiting: leaveState() === 'saving' });
+      return false;
+    }
     const linkedPostId = screen === 'feed' ? normalizeFeedPostId(data?.postId) : null;
     const linkedPaymentId = screen === 'payment-result' ? normalizePaymentId(data?.paymentId) : null;
     if (!authLoading && isProtectedScreen(screen) && !hasSession) {
@@ -404,7 +538,7 @@ export default function AppNavigator() {
       }
       setCurrentScreen('login');
       if (Platform.OS === 'web') {
-        window.history.pushState({ salusLoginReturn: resume }, '', '/login');
+        writeHistory('push', { salusLoginReturn: resume }, '/login');
       }
       return;
     }
@@ -440,17 +574,21 @@ export default function AppNavigator() {
         : linkedPostId ? `?post=${encodeURIComponent(linkedPostId)}` : '';
       const historyState = resume ? { salusLoginReturn: resume } : {};
       if (replace) {
-        window.history.replaceState(historyState, '', path + query);
+        writeHistory('replace', historyState, path + query);
       } else {
-        window.history.pushState(historyState, '', path + query);
+        writeHistory('push', historyState, path + query);
       }
     }
+    return true;
   };
 
   const handleLogout = () => {
     // 기기의 세션은 즉시 비워집니다. 서버 토큰 폐기 뒤에 화면을 다시 바꾸지 않습니다.
+    // 로그아웃은 묻지 않습니다. 편집 중이던 건강 정보 초안은 화면과 함께 바로 버려집니다.
+    leaveGuardRef.current = null;
+    setPendingLeave(null);
     void logout();
-    handleNavigate('chat', null, { replace: true });
+    handleNavigate('chat', null, { replace: true, force: true });
   };
 
   // 동의 화면은 건너뛸 수 없습니다. 약관·처리방침을 읽는 화면과 소개·결제 결과 화면에서만 잠시 비켜 줍니다.
@@ -526,16 +664,16 @@ export default function AppNavigator() {
           onCloseLinkedPost={() => {
             // 상세를 닫아도 피드를 다시 마운트하지 않아 완료 메시지와 목록 상태가 이어집니다.
             setFeedRoute(previous => ({ ...previous, postId: null }));
-            if (Platform.OS === 'web') window.history.replaceState({}, '', '/feed');
+            if (Platform.OS === 'web') writeHistory('replace', {}, '/feed');
           }}
           webMode={true} />;
       case 'calendar':
         return <CalendarScreen mealData={mealData} mealWriteVersion={mealWriteVersion} onMealsLoaded={onMealsLoaded} onMealChanged={onMealSaved}
           isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health':
-        return <HealthScreen healthProfile={healthProfile} setHealthProfile={setHealthProfile} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
+        return <HealthScreen healthProfile={healthProfile} setHealthProfile={setHealthProfile} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} registerLeaveGuard={registerLeaveGuard} onSaveSettled={handleSaveSettled} webMode={true} />;
       case 'health-checkup':
-        return <HealthCheckupScreen key={requestGeneration} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
+        return <HealthCheckupScreen key={requestGeneration} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} registerLeaveGuard={registerLeaveGuard} onSaveSettled={handleSaveSettled} webMode={true} />;
       case 'account-settings':
         return <AccountSettingsScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'login':
@@ -582,12 +720,14 @@ export default function AppNavigator() {
             user={user}
             onLogout={handleLogout}
             historyExpanded={dockedHistory ? desktopHistoryOpen : isSidebarOpen}
-            onOpenHistory={() => {
-              handleNavigate('chat');
+            onOpenHistory={() => guardLeave(() => {
+              handleNavigate('chat', null, { force: true });
               if (dockedHistory) setDesktopHistoryOpen(open => currentScreen === 'chat' ? !open : true);
               else setIsSidebarOpen(true);
-            }}
-            onNewChat={() => { handleNavigate('chat'); setIsSidebarOpen(false); setNewChatRequested(true); }}
+            })}
+            onNewChat={() => guardLeave(() => {
+              handleNavigate('chat', null, { force: true }); setIsSidebarOpen(false); setNewChatRequested(true);
+            })}
           >
             {keepChatMounted ? (
               <View style={styles.screens}>
@@ -602,6 +742,23 @@ export default function AppNavigator() {
       )}
       {!shouldUseWebShell && screenContent}
 
+      <AppModal visible={Boolean(pendingLeave)} onClose={() => setPendingLeave(null)}
+        title={pendingLeave?.waiting ? '건강 정보를 저장하는 중이에요' : '저장하지 않은 건강 정보가 있어요'}
+        footer={pendingLeave?.waiting ? (
+          <View style={styles.leaveActions}>
+            <Button variant="secondary" label="이동 취소" onPress={() => setPendingLeave(null)} />
+          </View>
+        ) : (
+          <View style={styles.leaveActions}>
+            <Button variant="secondary" label="계속 편집" onPress={() => setPendingLeave(null)} />
+            <Button variant="danger" label="저장하지 않고 나가기" onPress={confirmLeave} />
+          </View>
+        )}>
+        <Text style={styles.leaveText}>{pendingLeave?.waiting
+          ? '저장이 끝나면 바로 이동해요. 저장하지 못하면 다시 물어볼게요.'
+          : '지금 나가면 추가하거나 삭제한 항목이 반영되지 않아요.'}</Text>
+      </AppModal>
+
 
     </View>
   );
@@ -612,4 +769,6 @@ const styles = StyleSheet.create({
   screens: { flex: 1, minHeight: 0 },
   screenLayer: { flex: 1, minHeight: 0 },
   hiddenLayer: { display: 'none' },
+  leaveActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
+  leaveText: { fontSize: 15, lineHeight: 22, color: colors.textSecondary },
 });

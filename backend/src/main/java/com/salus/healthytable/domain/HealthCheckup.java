@@ -65,6 +65,25 @@ public class HealthCheckup {
     @Column(name = "created_at")
     private LocalDateTime createdAt = LocalDateTime.now();
 
+    @Version
+    private long version;
+
+    public void copyMeasurements(HealthCheckup source) {
+        checkupDate = source.checkupDate;
+        height = source.height;
+        weight = source.weight;
+        bmi = source.bmi;
+        systolicBp = source.systolicBp;
+        diastolicBp = source.diastolicBp;
+        fastingGlucose = source.fastingGlucose;
+        totalCholesterol = source.totalCholesterol;
+        hdl = source.hdl;
+        ldl = source.ldl;
+        triglyceride = source.triglyceride;
+        ast = source.ast;
+        alt = source.alt;
+    }
+
     public boolean hasSameMeasurements(HealthCheckup other) {
         return Objects.equals(checkupDate, other.checkupDate)
                 && Objects.equals(height, other.height)

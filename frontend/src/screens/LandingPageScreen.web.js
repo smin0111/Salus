@@ -18,6 +18,14 @@ function QuestionExample() {
     </div>;
 }
 
+// 첫 화면 예시 질문. 누르면 채팅 입력창에 채워 두기만 하고 보내지는 않아요.
+const HERO_PROMPTS = [
+    { label: '두부·양배추로 저녁', prompt: '두부랑 양배추가 있는데, 간단하게 저녁을 먹고 싶어.' },
+    { label: '10분 아침', prompt: '10분 안에 만들 수 있는 아침 메뉴 알려줘.' },
+    { label: '남은 채소로 한 그릇', prompt: '남은 채소로 만들 수 있는 한 그릇 요리 추천해줘.' },
+];
+const HERO_QUESTION_MAX = 1000;
+
 function StoryExample({ step }) {
     if (step === 0) return <QuestionExample />;
     if (step === 1) return <ChatExample />;
@@ -74,6 +82,8 @@ export default function LandingPageScreen({ onNavigate }) {
     const [reduceMotion, setReduceMotion] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     const [motionPaused, setMotionPaused] = useState(false);
     const motionReduced = reduceMotion || motionPaused;
+    const [question, setQuestion] = useState('');
+    const questionRef = useRef(null);
 
     useEffect(() => {
         const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -135,6 +145,21 @@ export default function LandingPageScreen({ onNavigate }) {
         root.scrollTo({ top: destination.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - offset, behavior: motionReduced ? 'auto' : 'smooth' });
     };
     const start = () => onNavigate('chat');
+    // 질문은 주소에 싣지 않고 화면 상태로만 채팅에 넘깁니다. 채팅은 입력창에 채우기만 하고 보내지 않아요.
+    const ask = text => {
+        const prompt = (text || '').trim().slice(0, HERO_QUESTION_MAX);
+        onNavigate('chat', prompt ? { prompt } : null);
+    };
+    const submitQuestion = event => {
+        event.preventDefault();
+        ask(question);
+    };
+    const handleQuestionKey = event => {
+        // 한글 조합 중 Enter는 글자 확정이므로 보내지 않습니다. Shift+Enter는 줄바꿈.
+        if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        ask(question);
+    };
 
     return <div ref={rootRef} className="salus-landing" data-reduced-motion={motionReduced ? 'true' : 'false'}>
         <a className="sl-skip" href="#sl-main" onClick={event => { event.preventDefault(); document.getElementById('sl-main')?.focus(); }}>본문으로 건너뛰기</a>
@@ -146,17 +171,22 @@ export default function LandingPageScreen({ onNavigate }) {
         </header>
 
         <main id="sl-main" tabIndex={-1}>
-            <section className="sl-hero sl-wrap" aria-labelledby="sl-hero-title">
+            <section className="sl-hero sl-hero-search sl-wrap" aria-labelledby="sl-hero-title">
                 <div className="sl-hero-copy">
                     <p className="sl-overline">나의 식사를 알아가는 곳, 살루스</p>
-                    <h1 id="sl-hero-title">오늘 뭘 먹을지,<br /><span>나에게서</span><br className="sl-desktop-break" /> 시작해요.</h1>
-                    <p className="sl-hero-description">먹을 수 있는 재료, 평소의 식습관, 오늘의 한 끼.<br />흩어져 있던 식사 이야기를 한곳에 모아요.</p>
-                    <div className="sl-hero-actions"><button className="sl-button" onClick={start}>채팅으로 시작하기 <Arrow /></button><button className="sl-text-button" onClick={() => scrollTo('sl-story')}>어떻게 쓰나요 <Arrow down /></button></div>
-                </div>
-                <div className="sl-hero-note">
-                    <div className="sl-note-caption"><span>한 끼의 시작은 이런 대화에서.</span><span>화면 예시</span></div>
-                    <ChatExample hero />
-                    <div className="sl-note-bottom"><span>거창한 계획보다, 오늘 먹고 싶은 것부터.</span><span aria-hidden="true">↙</span></div>
+                    <h1 id="sl-hero-title">오늘 뭘 먹을지,<br /><span>나에게서</span> 시작해요.</h1>
+                    <p className="sl-hero-description">가진 재료나 먹고 싶은 것을 말하듯 적어 보세요.<br />등록한 알레르기와 식단 제한도 함께 참고해요.</p>
+                    <form className="sl-search" aria-label="살루스에게 물어보기" onSubmit={submitQuestion}>
+                        <label className="sl-visually-hidden" htmlFor="sl-hero-question">식사에 대해 물어볼 내용</label>
+                        <textarea id="sl-hero-question" ref={questionRef} rows={2} maxLength={HERO_QUESTION_MAX} value={question}
+                            onChange={event => setQuestion(event.target.value)} onKeyDown={handleQuestionKey}
+                            placeholder="예: 두부랑 양배추가 있는데, 간단한 저녁 뭐 먹지?" />
+                        <button type="submit" className="sl-search-submit">물어보기 <Arrow /></button>
+                    </form>
+                    <div className="sl-search-examples" role="group" aria-label="예시 질문">
+                        {HERO_PROMPTS.map(item => <button key={item.label} type="button" onClick={() => ask(item.prompt)}>{item.label}</button>)}
+                    </div>
+                    <p className="sl-search-helper">채팅 입력창에 질문이 채워져요. 보내기 전에 고칠 수 있어요. <button className="sl-inline-link" onClick={() => scrollTo('sl-story')}>어떻게 쓰나요</button></p>
                 </div>
             </section>
 

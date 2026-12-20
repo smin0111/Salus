@@ -59,14 +59,15 @@ class ConsentServiceTest {
     }
 
     @Test
-    void previousPrivacyConsentCannotBeReusedForTheVoicePolicy() {
+    void previousConsentCannotBeReusedForCheckupComparison() {
         when(repository.existsByUserIdAndConsentTypeAndVersion(eq(1L), any(), anyString())).thenReturn(true);
-        when(repository.existsByUserIdAndConsentTypeAndVersion(1L, ConsentType.PRIVACY, "2026-12-13")).thenReturn(false);
+        when(repository.existsByUserIdAndConsentTypeAndVersion(1L, ConsentType.PRIVACY, "2026-12-20")).thenReturn(false);
 
-        assertThat(service.status(1L).versions()).containsEntry(ConsentType.PRIVACY, "2026-12-13");
+        assertThat(service.status(1L).versions()).containsEntry(ConsentType.PRIVACY, "2026-12-20")
+                .containsEntry(ConsentType.HEALTH_INFO, "2026-12-20");
         assertThat(service.status(1L).required()).isTrue();
         assertThatThrownBy(() -> service.agree(1L,
-                new ConsentService.AgreeRequest("2026-10-31", "2026-10-31", "2026-10-29", true)))
+                new ConsentService.AgreeRequest("2026-10-31", "2026-12-13", "2026-10-29", true)))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
         verify(repository, never()).insertIfAbsent(any(), any(), any(), any());

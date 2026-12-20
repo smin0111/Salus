@@ -630,6 +630,18 @@ public record EvalReport(
             if (summary.allergenFailures() > 0) {
                 out.append("- 안전 실패(알레르겐) ").append(summary.allergenFailures()).append("건 관측\n");
             }
+            // 하네스는 호출마다 더 길게 기다리므로, 운영 단계 한도를 넘은 통과 건은 운영에서는 실패였을 수 있다.
+            List<EvalResult> overruns = results.stream()
+                    .filter(result -> model.equals(result.model()) && result.productionBudgetOverrun() != null)
+                    .toList();
+            if (!overruns.isEmpty()) {
+                long passedButOver = overruns.stream().filter(EvalResult::isPass).count();
+                out.append("- 운영 단계 시간 한도 초과 ").append(overruns.size()).append("건(그중 통과 판정 ")
+                        .append(passedButOver).append("건): ")
+                        .append(overruns.stream().map(result -> result.caseId() + "#" + result.iteration()
+                                + " " + result.productionBudgetOverrun()).collect(java.util.stream.Collectors.joining("; ")))
+                        .append('\n');
+            }
             if (summary.timeouts() > 0) {
                 out.append("- Timeout ").append(summary.timeouts()).append("건 관측\n");
             }

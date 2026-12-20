@@ -7,7 +7,7 @@ import * as AppleAuthentication from 'expo-apple-authentication';
 import * as Crypto from 'expo-crypto';
 import { Alert, Platform } from 'react-native';
 import SafeStorage from '../utils/storage';
-import { debugLog } from '../utils/logger';
+import { debugLog, logError } from '../utils/logger';
 import config from '../config';
 
 import { KAKAO_APP_KEY, GOOGLE_CLIENT_IDS, NAVER_CLIENT_ID } from '../secrets';
@@ -99,7 +99,7 @@ export const AuthProvider = ({ children }) => {
             }
         } catch (e) {
             await writeSessionStorage(generation, removeStoredSession);
-            console.error('Failed to load auth state:', e);
+            logError('Failed to load auth state:', e);
         } finally {
             // 인증 복원 실패는 비로그인 상태로 처리하고 사용자가 다시 로그인할 수 있게 둡니다.
             setLoading(false);
@@ -380,7 +380,7 @@ export const AuthProvider = ({ children }) => {
             if (response.data.linkedProvider) {
                 alert(`${providerLabel(response.data.linkedProvider)} 로그인이 연결되었습니다. 다음부터 바로 로그인할 수 있습니다.`);
             }
-            debugLog('Login successful:', { userId: userData.id, grade: userData.grade });
+            debugLog('Login successful'); // 회원 번호·등급은 개발 로그에도 남기지 않습니다.
             return true;
         } catch (error) {
             const data = error?.response?.data;
@@ -412,7 +412,7 @@ export const AuthProvider = ({ children }) => {
             debugLog(`Verifying ${provider} token with backend... (KeepLoggedIn: ${keepLoggedIn})`);
             return await postSocialLogin(provider, { accessToken }, keepLoggedIn);
         } catch (error) {
-            console.error('Backend authentication failed:', error);
+            logError('Backend authentication failed:', error);
             alert('로그인에 실패했습니다.');
             return false;
         } finally {
@@ -426,7 +426,7 @@ export const AuthProvider = ({ children }) => {
         try {
             return await postSocialLogin('naver', { code, state, redirectUri: naverRedirectUri }, keepLoggedIn);
         } catch (error) {
-            console.error('Naver authentication failed:', error);
+            logError('Naver authentication failed:', error);
             alert('네이버 로그인에 실패했습니다.');
             return false;
         } finally {
@@ -474,7 +474,7 @@ export const AuthProvider = ({ children }) => {
             }
             return await postSocialLogin('kakao', { code, redirectUri }, keepLoggedIn);
         } catch (error) {
-            console.error('Kakao web login failed:', error?.response?.status || error?.message || error);
+            logError('Kakao web login failed:', error);
             alert('카카오 로그인에 실패했습니다.');
             return false;
         } finally {
@@ -521,7 +521,7 @@ export const AuthProvider = ({ children }) => {
             if (!credential) return false;
             return await postSocialLogin('apple', credential, keepLoggedIn);
         } catch (error) {
-            console.error('Apple authentication failed:', error);
+            logError('Apple authentication failed:', error);
             alert('Apple 로그인에 실패했습니다.');
             return false;
         } finally {
@@ -594,7 +594,7 @@ export const AuthProvider = ({ children }) => {
             }
         } catch (error) {
             // 교환 실패(구글 거절, 네트워크 등)를 조용히 넘기지 않고 원인을 남긴 뒤 실패로 안내합니다.
-            console.error('Google sign-in failed:', error?.code || error?.message || error);
+            logError('Google sign-in failed:', error);
             authentication = { failed: true };
         }
 
@@ -669,7 +669,7 @@ export const AuthProvider = ({ children }) => {
                 const tokenResult = await kakaoLogin();
                 return tokenResult?.accessToken ? { accessToken: tokenResult.accessToken } : null;
             } catch (error) {
-                console.error('Kakao native login error:', error);
+                logError('Kakao native login error:', error);
                 return null;
             }
         }
@@ -745,7 +745,7 @@ export const AuthProvider = ({ children }) => {
             try {
                 return await postSocialLogin('google', credential, keepLoggedIn);
             } catch (error) {
-                console.error('Google authentication failed:', error);
+                logError('Google authentication failed:', error);
                 alert('로그인에 실패했습니다.');
                 return false;
             } finally {
@@ -785,7 +785,7 @@ export const AuthProvider = ({ children }) => {
                 }
                 return false;
             } catch (e) {
-                console.error('Kakao native login error:', e);
+                logError('Kakao native login error:', e);
                 return false;
             }
         } else if (socialType === 'apple') {
@@ -835,7 +835,7 @@ export const AuthProvider = ({ children }) => {
         try {
             await clearAuthState();
         } catch (e) {
-            console.error('Logout error:', e);
+            logError('Logout error:', e);
         }
         await revokeRefreshToken(currentRefreshToken);
     };
@@ -860,10 +860,10 @@ export const AuthProvider = ({ children }) => {
             const userData = response.data;
             if (generation !== sessionGeneration.current) return false;
             await applyUser(userData);
-            debugLog('User data refreshed:', userData.grade);
+            debugLog('User data refreshed'); // 등급 같은 회원 정보는 개발 로그에도 남기지 않습니다.
             return true;
         } catch (e) {
-            console.error('Failed to refresh user data:', e);
+            logError('Failed to refresh user data:', e);
             return false;
         }
     };
@@ -921,7 +921,7 @@ export const AuthProvider = ({ children }) => {
                 try {
                     await clearAuthState();
                 } catch (storageError) {
-                    console.error('Failed to clear expired auth state:', storageError);
+                    logError('Failed to clear expired auth state:', storageError);
                 }
 
                 if (sessionGeneration.current === expiredGeneration && !sessionExpiredNotified.current) {

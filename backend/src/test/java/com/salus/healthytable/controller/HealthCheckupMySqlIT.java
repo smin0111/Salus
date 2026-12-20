@@ -28,11 +28,17 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
+import org.springframework.web.server.ResponseStatusException;
+import com.salus.healthytable.service.ChatSafetyContextService;
+import com.salus.healthytable.service.allergen.AllergenMatcher;
+import com.salus.healthytable.repository.HealthProfileRepository;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({HealthCheckupController.class, TimeConfig.class})
+@Import({HealthCheckupController.class, com.salus.healthytable.service.CheckupHistoryService.class,
+        HealthCheckupAnalysisService.class, TimeConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @EnabledIfEnvironmentVariable(named = "SALUS_IT_MYSQL_URL", matches = "jdbc:mysql:.+")
 class HealthCheckupMySqlIT {
@@ -58,6 +64,10 @@ class HealthCheckupMySqlIT {
     @MockBean
     private ConsentService consentService;
     @MockBean
+    private AllergenMatcher allergenMatcher;
+    @Autowired
+    private HealthProfileRepository profiles;
+    @Autowired
     private HealthCheckupAnalysisService analysisService;
 
     @Test
@@ -97,6 +107,75 @@ class HealthCheckupMySqlIT {
             pool.shutdownNow();
             jdbc.update("DELETE FROM users WHERE name IN (?, ?)", first, second);
         }
+    }
+
+    @Test
+    void correctionsRespectOwnershipVersionsDatesAndRemovalIncludingLateRetries() {
+        String name = "history-" + UUID.randomUUID();
+        String key = UUID.randomUUID().toString();
+        var chat = new ChatSafetyContextService(profiles, checkups, analysisService, null, null, null, null);
+        try {
+            Long owner = newMember(name);
+            Long stranger = newMember(name + "s");
+            when(authenticatedUserProvider.requireUserId()).thenReturn(owner);
+            var values = checkup();
+            values.setPreventDuplicateDate(true);
+            values.setFastingGlucose(93);
+            var recent = controller.saveCheckup(values, key).getBody();
+            var old = checkup();
+            old.setCheckupDate(values.getCheckupDate().minusYears(1));
+            old.setFastingGlucose(87);
+            var previous = controller.saveCheckup(old, null).getBody();
+            assertThat(controller.getHistory().getBody().records()).extracting("id")
+                    .containsExactly(recent.getId(), previous.getId());
+            rejects(409, () -> controller.saveCheckup(values, UUID.randomUUID().toString()));
+            rejects(409, () -> controller.correct(recent.getId(), 0, old));
+            controller.changeGoal(new HealthCheckupController.GoalChange(null, 65.0, false));
+            assertThat(controller.getHistory().getBody().weightGoal()).isEqualTo(65.0);
+            rejects(409, () -> controller.changeGoal(new HealthCheckupController.GoalChange(null, 62.0, false)));
+
+            when(authenticatedUserProvider.requireUserId()).thenReturn(stranger);
+            assertThat(controller.getHistory().getBody().records()).isEmpty();
+            assertThat(controller.getHistory().getBody().weightGoal()).isNull();
+            rejects(404, () -> controller.correct(recent.getId(), 0, values));
+            rejects(404, () -> controller.delete(recent.getId(), 0));
+            when(authenticatedUserProvider.requireUserId()).thenReturn(owner);
+            values.setFastingGlucose(118);
+            var corrected = controller.correct(recent.getId(), 0, values).getBody();
+            assertThat(corrected.getVersion()).isEqualTo(1);
+            var report = controller.getLatestAnalysis().getBody();
+            assertThat(report.getCheckupId()).isEqualTo(corrected.getId());
+            assertThat(report.getCheckupVersion()).isEqualTo(corrected.getVersion());
+            assertThat(controller.getLatestCheckup().getBody().getWeight()).isEqualTo(68.0);
+            rejects(409, () -> controller.delete(recent.getId(), 0));
+            rejects(409, () -> controller.correct(recent.getId(), 0, values));
+            var afterEdit = new StringBuilder();
+            assertThat(chat.appendLatestCheckupContext(afterEdit, owner)).isTrue();
+            assertThat(afterEdit.toString()).contains("118");
+            controller.delete(recent.getId(), 1);
+            rejects(410, () -> controller.saveCheckup(values, key));
+            rejects(410, () -> controller.submissionStatus(key));
+            assertThat(controller.getLatestCheckup().getBody().getId()).isEqualTo(previous.getId());
+            assertThat(controller.getLatestAnalysis().getBody().getCheckupId()).isEqualTo(previous.getId());
+            var afterDelete = new StringBuilder();
+            assertThat(chat.appendLatestCheckupContext(afterDelete, owner)).isTrue();
+            assertThat(afterDelete.toString()).contains("87").doesNotContain("118");
+            controller.delete(previous.getId(), 0);
+            assertThat(controller.getLatestCheckup().getStatusCode().value()).isEqualTo(204);
+            assertThat(controller.getLatestAnalysis().getBody().getCheckupId()).isNull();
+            var empty = new StringBuilder();
+            assertThat(chat.appendLatestCheckupContext(empty, owner)).isTrue();
+            assertThat(empty.toString()).isEmpty();
+            controller.changeGoal(new HealthCheckupController.GoalChange(65.0, null, true));
+            assertThat(controller.getHistory().getBody().weightGoal()).isNull();
+        } finally {
+            jdbc.update("DELETE FROM users WHERE name IN (?, ?)", name, name + "s");
+        }
+    }
+
+    private void rejects(int status, Runnable action) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode().value()).isEqualTo(status));
     }
 
     private Long newMember(String name) {

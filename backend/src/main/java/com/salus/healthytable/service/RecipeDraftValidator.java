@@ -34,6 +34,18 @@ public class RecipeDraftValidator {
     private static final List<String> STOVETOP_ACTIONS = List.of(
             "끓", "볶", "굽", "삶", "데치", "튀", "졸", "찌", "익히", "팬에", "냄비에");
     // 기구 이름만 나오고 실제 가열이 아닌 취급 동작. 이 표현만 있으면 온도·시간을 요구하지 않습니다.
+    // "삶은 감자를 씻는다", "볶은 두부를 밥 위에 올린다"처럼 이미 익힌 재료를 꾸미는 말은 이 단계의 가열이 아닙니다.
+    // 바로 뒤가 그 단계의 재료 이름일 때만 지웁니다("양파를 볶은 뒤"는 그대로 가열로 봅니다).
+    private static final java.util.regex.Pattern COOKED_MODIFIER =
+            java.util.regex.Pattern.compile("(?:볶은|삶은|구운|데친|튀긴|찐|졸인|끓인|익힌)\\s*");
+    // "…냄비에 담습니다."처럼 그릇에 담는 것으로 단계가 끝나면 가열이 아닙니다. 뒤에 다른 동작이 이어지면
+    // ("냄비에 담아 속까지 익혀 줍니다") 원래대로 가열로 봅니다.
+    private static final java.util.regex.Pattern OTHER_HEATING =
+            java.util.regex.Pattern.compile("(?<![가-힣])불(?:을|에|로)|[약중강센]불|데우|데워|데웁|데운|익혀|가열|오븐|에어프라이어|에어 프라이어|전자레인지|조리하|조리합");
+    private static final java.util.regex.Pattern NAME_END =
+            java.util.regex.Pattern.compile("(?:을|를|이|가|은|는|와|과|도|만|에|의|랑)?(?![가-힣A-Za-z0-9])");
+    private static final java.util.regex.Pattern CONTAINER_ONLY =
+            java.util.regex.Pattern.compile("(?:냄비에|팬에)\\s*(?=(?:담|옮|덜)[가-힣]*\\s*[.。]?\\s*$)");
     private static final List<String> NON_HEATING_HANDLING = List.of(
             "꺼내", "식히", "덜어", "담아", "접시", "그릇", "플레이팅");
     // 조리 설명에 이 표현이 있으면 오븐/에어프라이어 단계로 봅니다(온도 필수).
@@ -337,9 +349,11 @@ public class RecipeDraftValidator {
             // 기구 언급과 실제 가열 동작을 구분합니다. "에어프라이어에서 꺼내어 식힌다"처럼 기구 이름만
             // 나오고 가열 동작이 없는 단계까지 온도·시간을 요구하면 정상 레시피가 실패합니다.
             boolean applianceMentioned = containsAny(step.instruction(), OVEN_ACTIONS.toArray(String[]::new));
-            boolean heatingVerb = containsAny(step.instruction(), STOVETOP_ACTIONS.toArray(String[]::new));
+            // 오븐 판정은 원문 기준을 유지하고, 팬·냄비 판정에만 익힌 재료 수식어·그릇 표현을 뺀 설명을 씁니다.
+            boolean rawHeatingVerb = containsAny(step.instruction(), STOVETOP_ACTIONS.toArray(String[]::new));
+            boolean heatingVerb = containsAny(heatingText(step), STOVETOP_ACTIONS.toArray(String[]::new));
             boolean nonHeatingHandling =
-                    containsAny(step.instruction(), NON_HEATING_HANDLING.toArray(String[]::new)) && !heatingVerb;
+                    containsAny(step.instruction(), NON_HEATING_HANDLING.toArray(String[]::new)) && !rawHeatingVerb;
             boolean ovenStep = applianceMentioned && !nonHeatingHandling;
             boolean stovetopStep = !ovenStep && heatingVerb;
             // 온도 금지 판정은 기구 언급 기준을 유지합니다. 좁히면 기존에 통과하던 단계가 새로 실패합니다.
@@ -783,6 +797,31 @@ public class RecipeDraftValidator {
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    /** 가열 동작을 찾을 때 쓰는 설명입니다. 익힌 재료를 꾸미는 말과 그릇으로만 쓰인 냄비·팬을 뺍니다. */
+    private static String heatingText(GeneratedCookingStep step) {
+        // "다시 데운다", "오븐에서 조리"처럼 다른 가열 표현이 있으면 원문 그대로 판정합니다.
+        if (OTHER_HEATING.matcher(step.instruction()).find()) {
+            return step.instruction();
+        }
+        String text = CONTAINER_ONLY.matcher(step.instruction()).replaceAll("");
+        List<String> names = step.ingredientNames() == null ? List.of() : step.ingredientNames();
+        java.util.regex.Matcher modifier = COOKED_MODIFIER.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (modifier.find()) {
+            String rest = text.substring(modifier.end());
+            String whole = text.substring(modifier.start());
+            // "콩"이 "콩나물"에 걸리지 않게 재료 이름 뒤가 조사나 낱말 끝이어야 합니다.
+            boolean beforeIngredient = names.stream()
+                    .anyMatch(name -> name != null && !name.isBlank()
+                            && ((rest.startsWith(name.trim()) && NAME_END.matcher(rest.substring(name.trim().length())).lookingAt())
+                            // 재료 이름 자체가 "삶은 감자"인 경우
+                            || (whole.startsWith(name.trim()) && NAME_END.matcher(whole.substring(name.trim().length())).lookingAt())));
+            modifier.appendReplacement(out, beforeIngredient ? "" : java.util.regex.Matcher.quoteReplacement(modifier.group()));
+        }
+        modifier.appendTail(out);
+        return out.toString();
     }
 
     private boolean containsAny(String value, String... keywords) {

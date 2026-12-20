@@ -34,6 +34,10 @@ public class AllergenDictionary {
     private Map<String, String> registryParents = Map.of();
     // 제품에 따라 그 알레르겐이 들어 있을 수 있는 재료(라벨 확인 안내용). 차단하지 않고 안내만 합니다.
     private final Map<String, Set<String>> labelCheckById = new LinkedHashMap<>();
+    // labelCheck 재료별 안내 문장(예: 새우의 김치 → 새우젓 확인). 없으면 호출부가 일반 문구를 씁니다.
+    private final Map<String, Map<String, String>> labelCheckNotesById = new LinkedHashMap<>();
+    // profileDerived 복합어(밀크초콜릿 등). "화이트 초콜릿"처럼 띄어 쓴 표기도 Matcher가 이어 붙여 확인합니다.
+    private final Map<String, Set<String>> compoundById = new LinkedHashMap<>();
 
     // 기본값을 두어 Spring 컨텍스트 없이도 로드된다. 사전 단위 테스트를 위해 필요하다.
     @Value("classpath:allergens/ko-allergens.yaml")
@@ -54,14 +58,35 @@ public class AllergenDictionary {
                     (List<Map<String, Object>>) root.getOrDefault("allergens", List.of());
             List<AllergenAlias> registryEntries = new ArrayList<>();
             for (Map<String, Object> entry : entries) {
+                // profileDerived는 프로필 충돌 판정에만 더하고, 아래 라벨 Registry(addRegistryAliases)에는 넣지 않습니다.
+                Set<String> derived = normalizeAll((List<String>) entry.getOrDefault("derived", List.of()));
+                Set<String> compounds = normalizeAll((List<String>) entry.getOrDefault("profileDerived", List.of()));
+                derived.addAll(compounds);
+                if (!compounds.isEmpty()) {
+                    compoundById.put(String.valueOf(entry.get("id")), compounds);
+                }
                 allergens.add(new Allergen(
                         String.valueOf(entry.get("id")),
                         String.valueOf(entry.get("name")),
                         normalizeAll((List<String>) entry.getOrDefault("aliases", List.of())),
-                        normalizeAll((List<String>) entry.getOrDefault("derived", List.of()))));
+                        derived));
                 Set<String> labelCheck = normalizeAll((List<String>) entry.getOrDefault("labelCheck", List.of()));
                 if (!labelCheck.isEmpty()) {
                     labelCheckById.put(String.valueOf(entry.get("id")), labelCheck);
+                }
+                Map<String, String> notes = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> note : ((Map<?, ?>) entry.getOrDefault("labelCheckNotes", Map.of())).entrySet()) {
+                    String term = normalize(String.valueOf(note.getKey()));
+                    if (!labelCheck.contains(term)) {
+                        throw new IllegalStateException("labelCheckNotes 키가 labelCheck에 없습니다: " + entry.get("id") + "/" + term);
+                    }
+                    if (!(note.getValue() instanceof String text) || text.isBlank()) {
+                        throw new IllegalStateException("labelCheckNotes 문장이 비어 있습니다: " + entry.get("id") + "/" + term);
+                    }
+                    notes.put(term, text.trim());
+                }
+                if (!notes.isEmpty()) {
+                    labelCheckNotesById.put(String.valueOf(entry.get("id")), notes);
                 }
             }
             // 법정 표시 대상이 아닌 알레르기(과일·견과류 등)는 프로필 매칭에만 씁니다. 라벨 Registry·함유 표시 Parser에는 넣지 않습니다.
@@ -140,6 +165,39 @@ public class AllergenDictionary {
         for (Allergen allergen : allergens) {
             if (allergen.matchesDeclaration(normalized)) {
                 terms.addAll(labelCheckById.getOrDefault(allergen.id(), Set.of()));
+            }
+        }
+        return terms;
+    }
+
+    /** labelCheck 재료의 전용 안내 문장입니다. 없으면 비어 있고, 호출부는 일반 문구를 씁니다. */
+    public java.util.Optional<String> labelCheckNoteFor(String declaredAllergy, String term) {
+        String normalized = normalize(declaredAllergy);
+        String key = normalize(term);
+        if (normalized.isBlank() || key.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        for (Allergen allergen : allergens) {
+            if (allergen.matchesDeclaration(normalized)) {
+                String note = labelCheckNotesById.getOrDefault(allergen.id(), Map.of()).get(key);
+                if (note != null && !note.isBlank()) {
+                    return java.util.Optional.of(note);
+                }
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    /** 띄어 쓴 표기도 이어 붙여 확인해야 하는 프로필 전용 복합어(profileDerived)를 돌려준다. */
+    public Set<String> compoundTermsFor(String declaredAllergy) {
+        String normalized = normalize(declaredAllergy);
+        Set<String> terms = new LinkedHashSet<>();
+        if (normalized.isBlank()) {
+            return terms;
+        }
+        for (Allergen allergen : allergens) {
+            if (allergen.matchesDeclaration(normalized)) {
+                terms.addAll(compoundById.getOrDefault(allergen.id(), Set.of()));
             }
         }
         return terms;

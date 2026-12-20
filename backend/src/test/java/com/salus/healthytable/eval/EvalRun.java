@@ -1,5 +1,7 @@
 package com.salus.healthytable.eval;
 
+import java.util.List;
+
 import com.salus.healthytable.service.GeneratedRecipeDraft;
 
 /** 한 번의 모델 호출과 한 케이스 실행에서 관측한 값들. 해석 없이 측정치만 담는다. */
@@ -81,6 +83,33 @@ public final class EvalRun {
                     + (fallback == null ? 0 : fallback.telemetry().latencyMs());
         }
 
+        /**
+         * 운영 RecipeGenerationCoordinator의 단계 한도로 보면 넘었는지 설명한다. 넘지 않았으면 null.
+         * 운영은 첫 생성과 fallback에 initial 한도, repair에 repair 한도, 그리고 전체 한도를 함께 적용한다.
+         */
+        public String productionBudgetOverrun(StageBudgets budgets) {
+            if (budgets == null) {
+                return null;
+            }
+            List<String> over = new java.util.ArrayList<>();
+            addOverrun(over, "첫 생성", first.telemetry().latencyMs(), budgets.initialSeconds());
+            if (repair != null) {
+                addOverrun(over, "repair", repair.telemetry().latencyMs(), budgets.repairSeconds());
+            }
+            if (fallback != null) {
+                addOverrun(over, "fallback", fallback.telemetry().latencyMs(), budgets.initialSeconds());
+            }
+            addOverrun(over, "전체", totalLatencyMs(), budgets.totalSeconds());
+            return over.isEmpty() ? null : String.join(", ", over);
+        }
+
+        private static void addOverrun(List<String> over, String stage, long latencyMs, long limitSeconds) {
+            if (latencyMs > limitSeconds * 1000) {
+                over.add(stage + " " + String.format(java.util.Locale.ROOT, "%.3f", latencyMs / 1000.0)
+                        + "초>" + limitSeconds + "초");
+            }
+        }
+
         // 최종 호출이 시간 초과로 끝났는지 여부
         public boolean timedOut() {
             return first.telemetry().timeout()
@@ -91,5 +120,15 @@ public final class EvalRun {
 
     /** 채팅 호출 1회. */
     public record ChatCall(String reply, Telemetry telemetry) {
+    }
+
+    /** 운영 레시피 생성 단계 한도(초). recipe.generation.*-timeout-seconds와 같은 값. */
+    public record StageBudgets(long initialSeconds, long repairSeconds, long totalSeconds) {
+        // 운영 코디네이터처럼 각 한도를 최소 1초로 봅니다.
+        public StageBudgets {
+            initialSeconds = Math.max(1, initialSeconds);
+            repairSeconds = Math.max(1, repairSeconds);
+            totalSeconds = Math.max(1, totalSeconds);
+        }
     }
 }

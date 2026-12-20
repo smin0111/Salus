@@ -401,6 +401,60 @@ class RecipeDraftValidatorTest {
                 "COMPLETION_CUE_REQUIRED");
     }
 
+    // 2026-12-17 live 평가: "삶은 감자를 씻고", "볶은 두부를 밥 위에 올리고", "냄비에 담습니다"는 가열 단계가 아닙니다.
+    // "양파를 볶은 뒤", "냄비에 물을 붓고 끓인다", "삶은 감자를 팬에 굽는다"는 그대로 불 세기·시간을 요구합니다.
+    @Test
+    void cookedIngredientModifiersAndContainerOnlyStepsAreNotHeating() {
+        List<String> notHeating = List.of("삶은 감자를 깨끗이 씻고, 양파는 썰어 준비합니다.",
+                "밥 위에 볶은 두부를 올리고, 가볍게 섞습니다.", "감자와 양파를 곱게 갈아 냄비에 담습니다.");
+        for (String instruction : notHeating) {
+            GeneratedRecipeDraft draft = draft("감자수프", List.of(new GeneratedIngredient("감자", "2개"),
+                            new GeneratedIngredient("두부", "1모"), new GeneratedIngredient("양파", "1개")),
+                    List.of(new GeneratedCookingStep(1, instruction, null, null, "준비된 상태", null,
+                            List.of("감자", "두부", "양파"))));
+            assertThat(validator.validate(request("감자수프", List.of(), List.of(), List.of()), draft).codes())
+                    .as(instruction).doesNotContain("COOKING_HEAT_REQUIRED", "COOKING_MINUTES_REQUIRED");
+        }
+        List<String> heating = List.of("양파를 볶은 뒤 물을 붓습니다.", "냄비에 물을 붓고 끓입니다.",
+                "삶은 감자를 팬에 굽습니다.", "감자를 삶아 껍질을 벗깁니다.", "삶은 감자를 냄비에 담아 다시 데웁니다.",
+                "감자를 냄비에 담아 다시 데웁니다.", "감자를 냄비에 담아 속까지 익혀 줍니다.",
+                "불을 켜고 감자를 팬에 담습니다.", "약불에 올린 뒤 감자를 팬에 담습니다.");
+        for (String instruction : heating) {
+            GeneratedRecipeDraft draft = draft("감자수프", List.of(new GeneratedIngredient("감자", "2개"),
+                            new GeneratedIngredient("양파", "1개")),
+                    List.of(new GeneratedCookingStep(1, instruction, null, null, "준비된 상태", null,
+                            List.of("감자", "양파"))));
+            assertThat(validator.validate(request("감자수프", List.of(), List.of(), List.of()), draft).codes())
+                    .as(instruction).contains("COOKING_HEAT_REQUIRED", "COOKING_MINUTES_REQUIRED");
+        }
+    }
+
+    // 재료 이름이 "삶은 감자"처럼 수식어를 포함해도 같은 단계 재료로 봅니다(2026-12-17 live).
+    @Test
+    void ingredientNamedWithCookedModifierIsNotHeating() {
+        GeneratedRecipeDraft draft = draft("감자수프", List.of(new GeneratedIngredient("삶은 감자", "2개")),
+                List.of(new GeneratedCookingStep(1, "삶은 감자를 깨끗이 씻고, 양파는 썰어 준비합니다.",
+                        null, null, "준비된 상태", null, List.of("삶은 감자", "양파"))));
+        assertThat(validator.validate(request("감자수프", List.of(), List.of(), List.of()), draft).codes())
+                .doesNotContain("COOKING_HEAT_REQUIRED", "COOKING_MINUTES_REQUIRED");
+    }
+
+    // 익힌 재료 수식어를 빼도 오븐 조리 판정은 원문 기준이고, 재료 이름은 낱말 단위로 맞춥니다(콩 ≠ 콩나물).
+    @Test
+    void cookedModifierNarrowingKeepsOvenChecksAndWordBoundaries() {
+        GeneratedRecipeDraft oven = draft("두부구이", List.of(new GeneratedIngredient("두부", "1모")),
+                List.of(new GeneratedCookingStep(1, "볶은 두부를 오븐용 그릇에 담아 오븐에서 마저 조리합니다.",
+                        null, null, "노릇한 상태", null, List.of("두부"))));
+        assertThat(validator.validate(request("두부구이", List.of(), List.of(), List.of()), oven).codes())
+                .contains("COOKING_TEMPERATURE_REQUIRED", "COOKING_MINUTES_REQUIRED");
+
+        GeneratedRecipeDraft sprouts = draft("콩나물밥", List.of(new GeneratedIngredient("콩", "1컵")),
+                List.of(new GeneratedCookingStep(1, "볶은 콩나물을 밥 위에 올립니다.",
+                        null, null, "올린 상태", null, List.of("콩"))));
+        assertThat(validator.validate(request("콩나물밥", List.of(), List.of(), List.of()), sprouts).codes())
+                .contains("COOKING_HEAT_REQUIRED");
+    }
+
     // 고위험 단백질에는 속까지 익었는지 확인하는 완료 기준이 필요해야 합니다.
     @Test
     void highRiskProteinRequiresSafeDonenessCue() {

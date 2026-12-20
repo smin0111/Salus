@@ -1,6 +1,11 @@
 package com.salus.healthytable.controller;
 
 import com.salus.healthytable.domain.HealthCheckup;
+import com.salus.healthytable.domain.User;
+import com.salus.healthytable.repository.CheckupWeightGoalRepository;
+import com.salus.healthytable.repository.RetiredCheckupRequestRepository;
+import com.salus.healthytable.repository.UserRepository;
+import com.salus.healthytable.service.CheckupHistoryService;
 import com.salus.healthytable.dto.HealthCheckupAnalysisDTO;
 import com.salus.healthytable.dto.HealthCheckupDTO;
 import com.salus.healthytable.repository.HealthCheckupRepository;
@@ -42,12 +47,21 @@ class HealthCheckupControllerTest {
     private final AuthenticatedUserProvider authenticatedUserProvider = mock(AuthenticatedUserProvider.class);
     private final ConsentService consentService = mock(ConsentService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-07-05T15:30:00Z"), ZoneId.of("Asia/Seoul"));
+    private final UserRepository users = mock(UserRepository.class);
+    private final RetiredCheckupRequestRepository retired = mock(RetiredCheckupRequestRepository.class);
+    private final CheckupWeightGoalRepository goals = mock(CheckupWeightGoalRepository.class);
+
+    @org.junit.jupiter.api.BeforeEach
+    void member() {
+        when(users.findByIdForUpdate(7L)).thenReturn(Optional.of(new User()));
+    }
+
     private final HealthCheckupController controller = new HealthCheckupController(
             healthCheckupRepository,
             analysisService,
             authenticatedUserProvider,
             consentService,
-            clock);
+            clock, new CheckupHistoryService(healthCheckupRepository, users, retired, goals));
 
     @Test
     void submissionStatusIsUncachedAndUsesCurrentUserAndCanonicalRequestId() {
@@ -230,6 +244,30 @@ class HealthCheckupControllerTest {
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getBody()).isSameAs(empty);
         verify(analysisService).emptyAnalysis();
+    }
+
+    @Test
+    void correctionAndCreationRejectEmptyAndNonFiniteMeasurementsBeforeWriting() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
+        var dto = new HealthCheckupDTO();
+        dto.setCheckupDate(validDto().getCheckupDate());
+        assertThatThrownBy(() -> controller.correct(3L, 0, dto)).isInstanceOf(IllegalArgumentException.class);
+        dto.setHeight(Double.NaN);
+        assertThatThrownBy(() -> controller.saveCheckup(dto, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> controller.changeGoal(new HealthCheckupController.GoalChange(null, null, false)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(healthCheckupRepository, goals);
+    }
+
+    @Test
+    void requireConsentForCorrectionAndGoalBeforeWriting() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(7L);
+        org.mockito.Mockito.doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN))
+                .when(consentService).requireConsent(7L);
+        assertThatThrownBy(() -> controller.correct(3L, 0, validDto())).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.changeGoal(new HealthCheckupController.GoalChange(null, 66.0, false)))
+                .isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(healthCheckupRepository, goals);
     }
 
     // 정상 범위 값으로 채운 검진 요청 DTO를 만듭니다.

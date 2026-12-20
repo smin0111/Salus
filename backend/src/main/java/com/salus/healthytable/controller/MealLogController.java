@@ -3,6 +3,7 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.domain.MealLog;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.MealLogDTO;
+import com.salus.healthytable.dto.MealSnackDto;
 import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
@@ -63,6 +64,38 @@ public class MealLogController {
     public void deleteMeal(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
                            @PathVariable String slot) {
         mealLogService.deleteMeal(getCurrentUser(), date, slot);
+    }
+
+    /**
+     * 간식 하나를 추가합니다. 같은 requestId로 다시 보내면 한 번만 추가됩니다.
+     */
+    @PostMapping("/{date}/snacks")
+    public ResponseEntity<MealLog> addSnack(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                                            @RequestBody MealSnackDto.AddRequest request) {
+        consentService.requireConsent(authenticatedUserProvider.requireUserId());
+        return ResponseEntity.ok(mealLogService.addSnack(getCurrentUser(), date, request));
+    }
+
+    /**
+     * 간식 하나의 이름을 바꿉니다. 그사이 목록이 바뀌었으면 409입니다.
+     */
+    @PatchMapping("/{date}/snacks/{index}")
+    public ResponseEntity<MealLog> updateSnack(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                                               @PathVariable int index,
+                                               @RequestBody MealSnackDto.ChangeRequest request) {
+        consentService.requireConsent(authenticatedUserProvider.requireUserId());
+        return ResponseEntity.ok(mealLogService.updateSnack(getCurrentUser(), date, index, request));
+    }
+
+    /**
+     * 간식 하나를 지웁니다. 확인 정보는 본문으로 받아 간식 이름이 주소에 남지 않게 합니다.
+     */
+    @DeleteMapping("/{date}/snacks/{index}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteSnack(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                            @PathVariable int index,
+                            @RequestBody(required = false) MealSnackDto.ChangeRequest request) {
+        mealLogService.deleteSnack(getCurrentUser(), date, index, request);
     }
 
     /**

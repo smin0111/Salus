@@ -10,6 +10,7 @@ import useResponsive from '../hooks/useResponsive';
 import {
   MAX_PROFILE_ITEM_LENGTH,
   MAX_PROFILE_ITEMS,
+  hasLooseJamo,
   normalizeHealthProfile,
   PROFILE_SECTIONS,
 } from '../features/health/profileModel';
@@ -27,7 +28,7 @@ const readProfileResponse = data => {
 /**
  * 항목별 임시 목록을 편집하고, 저장할 때 바뀐 항목과 편집 시작 당시 값을 보냅니다.
  */
-export default function HealthScreen({ healthProfile, setHealthProfile, onToggleSidebar, onNavigate, webMode = false }) {
+export default function HealthScreen({ healthProfile, setHealthProfile, onToggleSidebar, onNavigate, registerLeaveGuard, onSaveSettled, webMode = false }) {
   const { isLoggedIn, user, token, requestGeneration, isCurrentSession } = useAuth();
   const { isTablet } = useResponsive();
   const [editingKey, setEditingKey] = useState(null);
@@ -40,6 +41,8 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
   const [loadError, setLoadError] = useState(null);
   const [editError, setEditError] = useState('');
   const [toast, setToast] = useState('');
+  // 편집 중인 카드 입력창에 남은 글자(아직 추가하지 않은 값)도 저장하지 않은 변경으로 봅니다.
+  const [pendingInput, setPendingInput] = useState('');
   const requestVersion = useRef(0);
   const savingRef = useRef(null);
 
@@ -66,6 +69,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setEditingKey(null);
     setDraftItems([]);
     setOriginalItems([]);
+    setPendingInput('');
     setEditError('');
     setEditConflict(false);
     setReviewNotice('');
@@ -83,6 +87,35 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // 편집을 시작할 때와 목록이 달라졌거나 입력창에 글자가 남아 있으면 "저장하지 않은 변경"입니다.
+  const sameItems = (left, right) => left.length === right.length && left.every((item, index) => item === right[index]);
+  const hasUnsavedChanges = Boolean(editingKey) && (!sameItems(draftItems, originalItems) || Boolean(pendingInput.trim()));
+  const unsavedRef = useRef(false);
+  unsavedRef.current = hasUnsavedChanges;
+
+  // 화면 이동(탭·건강검진·설정·브라우저 뒤로 가기) 전에 묻도록 내비게이터에 알립니다. 화면이 사라지면 해제합니다.
+  useEffect(() => {
+    // 저장 요청이 진행 중이면 'saving'을 알려, 응답이 오기 전에 화면이 사라지지 않게 합니다.
+    registerLeaveGuard?.(() => (savingRef.current ? 'saving' : unsavedRef.current));
+    return () => registerLeaveGuard?.(null);
+  }, [registerLeaveGuard]);
+
+  // 요청이 끝나 화면에 반영된 뒤(커밋 후) 알립니다. 보류된 이동은 이 시점의 변경 여부로 이어 가거나 다시 묻습니다.
+  useEffect(() => {
+    if (!saving) onSaveSettled?.();
+  }, [saving]);
+
+  // 웹에서 새로고침하거나 탭을 닫을 때는 브라우저 기본 경고만 띄울 수 있습니다(문구는 브라우저가 정함).
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !hasUnsavedChanges) return undefined;
+    const warn = event => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasUnsavedChanges]);
+
   const startEditing = section => {
     if (savingRef.current || editingKey || loading || loadError) return;
     const stored = healthProfile?.[section.key] ?? [];
@@ -92,6 +125,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     setReviewNotice('');
     setEditError('');
     setToast('');
+    setPendingInput('');
     setEditingKey(section.key);
   };
 
@@ -99,6 +133,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     if (savingRef.current) return;
     setEditingKey(null);
     setDraftItems([]);
+    setPendingInput('');
     setEditError('');
     setEditConflict(false);
     setReviewNotice('');
@@ -108,6 +143,11 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
   const appendItem = (section, rawValue) => {
     const value = rawValue.replace(/\s+/g, ' ').trim();
     if (!value) return draftItems;
+    // 알레르기는 "ㄸㅋ", "땅ㅋ"처럼 초성이나 조합 중인 낱자가 섞인 값을 실제 항목으로 저장하지 않습니다.
+    if (section.key === 'allergies' && hasLooseJamo(value)) {
+      setEditError(`완성된 이름이 아니라 등록하지 않았어요(‘${value}’). 후보에서 고르거나 이름을 끝까지 입력해 주세요.`);
+      return null;
+    }
     if (value.length > MAX_PROFILE_ITEM_LENGTH) {
       setEditError(`${section.title} 항목은 ${MAX_PROFILE_ITEM_LENGTH}자 이하로 입력해 주세요.`);
       return null;
@@ -135,6 +175,24 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
   const removeItem = item => {
     if (savingRef.current) return;
     setDraftItems(previous => previous.filter(value => value !== item));
+    setEditError('');
+  };
+
+  // 지운 항목을 되돌리면 원래 순서 자리로 돌려놓습니다(지웠다 되돌리면 변경 없음으로 보이게).
+  const restoreItem = item => {
+    if (savingRef.current || !originalItems.includes(item) || draftItems.includes(item)) return;
+    // 되돌리기도 추가와 같은 기준(대소문자 무시 중복, 최대 개수)을 지킵니다.
+    if (draftItems.some(value => value.toLocaleLowerCase('ko-KR') === item.toLocaleLowerCase('ko-KR'))) {
+      setEditError(`같은 항목이 이미 있어 ‘${item}’을(를) 되돌리지 않았어요.`);
+      return;
+    }
+    if (draftItems.length >= MAX_PROFILE_ITEMS) {
+      setEditError(`${MAX_PROFILE_ITEMS}개까지 등록할 수 있어 되돌리지 않았어요. 다른 항목을 지운 뒤 다시 시도해 주세요.`);
+      return;
+    }
+    const kept = originalItems.filter(value => value === item || draftItems.includes(value));
+    const added = draftItems.filter(value => !originalItems.includes(value));
+    setDraftItems([...kept, ...added]);
     setEditError('');
   };
 
@@ -197,6 +255,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
       setHealthProfile(nextProfile);
       setEditingKey(null);
       setDraftItems([]);
+      setPendingInput('');
       setToast(`${section.title} 정보를 저장했어요.`);
     }, error => {
       if (error.response?.status === 409) {
@@ -263,6 +322,10 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
                   onSave={value => persistSection(section, value)}
                   onAdd={value => addItem(section, value)}
                   onRemove={removeItem}
+                  onRestore={restoreItem}
+                  originalItems={editingKey === section.key ? originalItems : undefined}
+                  unsaved={editingKey === section.key && hasUnsavedChanges}
+                  onInputChange={editingKey === section.key ? setPendingInput : undefined}
                 />
               ))}
             </Card>

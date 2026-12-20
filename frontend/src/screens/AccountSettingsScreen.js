@@ -9,6 +9,7 @@ import { spacing, typography } from '../theme/tokens';
 import { getThemePreference, isThemeSelectable, setThemePreference, subscribeThemePreference } from '../theme/webTheme';
 import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
+import { logError } from '../utils/logger';
 
 // "저장된 내 데이터" 목록: [서버 응답 필드 이름, 화면에 표시할 이름, 0이면 숨김]
 // 서버 응답 예: { healthProfiles: 1, mealLogs: 12, ... } (GET /api/users/me/data-summary)
@@ -65,7 +66,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
             setSummary(response.data);
         } catch (error) {
             if (isAuthError(error)) return;
-            console.error('데이터 요약 조회 실패:', error);
+            logError('데이터 요약 조회 실패:', error);
         } finally {
             setLoading(false);
         }

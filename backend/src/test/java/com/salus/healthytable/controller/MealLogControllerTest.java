@@ -3,6 +3,7 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.domain.MealLog;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.MealLogDTO;
+import com.salus.healthytable.dto.MealSnackDto;
 import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
@@ -24,6 +25,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -136,6 +142,45 @@ class MealLogControllerTest {
         assertThatThrownBy(() -> controller.getMonthlyAnalysis(2026, 11))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        verifyNoInteractions(mealLogService);
+    }
+
+    @Test
+    void snackItemRoutesUseTheAuthenticatedMemberAndBodies() throws Exception {
+        User user = user(1L);
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        LocalDate day = LocalDate.of(2026, 12, 19);
+
+        mvc.perform(post("/api/meallogs/2026-12-19/snacks").contentType("application/json")
+                        .content("{\"name\":\"귤\",\"requestId\":\"req-00000001\"}"))
+                .andExpect(status().isOk());
+        verify(mealLogService).addSnack(user, day, new MealSnackDto.AddRequest("귤", "req-00000001"));
+
+        mvc.perform(patch("/api/meallogs/2026-12-19/snacks/2").contentType("application/json")
+                        .content("{\"name\":\"한라봉\",\"expectedId\":\"a\",\"expectedName\":\"귤\"}"))
+                .andExpect(status().isOk());
+        verify(mealLogService).updateSnack(user, day, 2, new MealSnackDto.ChangeRequest("한라봉", "a", "귤", null));
+        verify(consentService, org.mockito.Mockito.times(2)).requireConsent(1L);
+
+        mvc.perform(delete("/api/meallogs/2026-12-19/snacks/0").contentType("application/json")
+                        .content("{\"expectedName\":\"귤\",\"expectedSnacks\":\"[\\\"귤\\\"]\"}"))
+                .andExpect(status().isNoContent());
+        verify(mealLogService).deleteSnack(user, day, 0, new MealSnackDto.ChangeRequest(null, null, "귤", "[\"귤\"]"));
+        // 삭제는 기존 끼니 삭제처럼 새 동의를 요구하지 않습니다.
+        verify(consentService, org.mockito.Mockito.times(2)).requireConsent(1L);
+    }
+
+    @Test
+    void addingOrRenamingASnackRequiresConsent() {
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(consentService).requireConsent(1L);
+
+        assertThatThrownBy(() -> controller.addSnack(LocalDate.of(2026, 12, 19), new MealSnackDto.AddRequest("귤", "req-00000001")))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.updateSnack(LocalDate.of(2026, 12, 19), 0, new MealSnackDto.ChangeRequest("떡", "a", "귤", null)))
+                .isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(mealLogService);
     }
 

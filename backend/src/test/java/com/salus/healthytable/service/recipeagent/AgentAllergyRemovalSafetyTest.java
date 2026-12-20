@@ -92,4 +92,17 @@ class AgentAllergyRemovalSafetyTest {
         UserRecipeContext egg = new UserRecipeContext(1L, List.of("계란"), List.of(), List.of(), List.of(), List.of(), List.of());
         assertThat(new AllergyPolicy(matcher).evaluate(jorim, egg).userNotices()).isEmpty();
     }
+
+    // 새우만 빼서 제공하는 레시피에도 김치는 남으므로 김치 전용 안내를 붙입니다(2026-12-17 검토).
+    @Test
+    void removableShrimpStillGetsKimchiNotice() {
+        UserRecipeContext shrimp = new UserRecipeContext(1L, List.of("새우"), List.of(), List.of(), List.of(), List.of(), List.of());
+        RecipeCandidate rice = new RecipeCandidate("김치볶음밥", "", List.of("밥 1공기", "김치 1컵", "새우 5마리"),
+                List.of("김치를 볶는다.", "밥과 새우를 넣고 볶는다."), null, null, null, List.of("밥", "김치"), List.of(), List.of());
+
+        PolicyEvaluation evaluation = new AllergyPolicy(matcher).evaluate(rice, shrimp);
+
+        assertThat(evaluation.modifications()).extracting(RecipeModification::action).containsExactly("REMOVE");
+        assertThat(evaluation.userNotices()).anyMatch(notice -> notice.startsWith("새우 알레르기가 있으시면 김치의 젓갈(새우젓)"));
+    }
 }

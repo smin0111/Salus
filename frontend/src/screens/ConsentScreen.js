@@ -11,7 +11,7 @@ import { PRIVACY_VERSION } from './PrivacyPolicyScreen';
 
 // 이 앱이 보여 주는 문서의 버전입니다. 사용자가 읽은 내용에 동의한 것으로 기록되도록 서버 버전이 아니라 이 값을 보냅니다.
 // 건강정보 동의 문구(아래 ITEMS의 health)를 바꾸면 HEALTH_INFO 버전을 올립니다.
-export const APP_DOCUMENT_VERSIONS = { TERMS: TERMS_VERSION, PRIVACY: PRIVACY_VERSION, HEALTH_INFO: '2026-10-29' };
+export const APP_DOCUMENT_VERSIONS = { TERMS: TERMS_VERSION, PRIVACY: PRIVACY_VERSION, HEALTH_INFO: '2026-12-20' };
 
 // 동의 항목. 모두 필수이며 하나라도 빠지면 시작할 수 없습니다.
 const ITEMS = [
@@ -21,7 +21,8 @@ const ITEMS = [
   {
     key: 'health',
     label: '건강정보(민감정보) 수집·이용에 동의합니다',
-    detail: '알레르기·질환·식이 제한·복용 약·건강 목표·검진 수치를 레시피 맞춤과 알레르기 재료 차단에만 써요. '
+    detail: '알레르기·질환·식이 제한·복용 약·건강 목표·검진 수치를 레시피 맞춤과 알레르기 재료 차단에 써요. '
+      + '검진 이력은 조회·비교에 쓰고, 선택 입력한 목표 체중은 본인 비교용으로만 저장해요. '
       + '탈퇴하면 바로 지워요. SALUS는 건강정보 맞춤이 핵심이라 동의하지 않으면 로그인 기능을 쓸 수 없어요(로그인 없이 둘러보기는 가능).',
   },
 ];

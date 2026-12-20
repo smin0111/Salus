@@ -4,6 +4,7 @@ import com.salus.healthytable.domain.MealLog;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.MealLogDTO;
 import com.salus.healthytable.repository.MealLogRepository;
+import com.salus.healthytable.repository.RetiredSnackRequestRepository;
 import com.salus.healthytable.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,8 @@ class MealLogServiceTest {
     private final UserRepository userRepository = mock(UserRepository.class);
     private final GeminiService geminiService = mock(GeminiService.class);
     private final MutableClock clock = new MutableClock(java.time.Instant.parse("2026-07-20T00:00:00Z"));
-    private final MealLogService service = new MealLogService(mealLogRepository, userRepository, geminiService, new MonthlyAnalysisGuard(clock));
+    private final MealLogService service = new MealLogService(mealLogRepository, userRepository,
+            mock(RetiredSnackRequestRepository.class), geminiService, new MonthlyAnalysisGuard(clock));
 
     @BeforeEach
     void memberIsAvailableForUpdate() {

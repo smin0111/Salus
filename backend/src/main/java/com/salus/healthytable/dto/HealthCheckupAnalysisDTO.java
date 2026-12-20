@@ -18,6 +18,7 @@ import java.util.List;
 @AllArgsConstructor
 public class HealthCheckupAnalysisDTO {
     private Long checkupId;
+    private Long checkupVersion;
     private String checkupDate;
     private String summary;
 

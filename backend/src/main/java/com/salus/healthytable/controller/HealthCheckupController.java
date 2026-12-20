@@ -6,6 +6,7 @@ import com.salus.healthytable.dto.HealthCheckupDTO;
 import com.salus.healthytable.repository.HealthCheckupRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
+import com.salus.healthytable.service.CheckupHistoryService;
 import com.salus.healthytable.service.HealthCheckupAnalysisService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -41,6 +42,7 @@ public class HealthCheckupController {
     private final AuthenticatedUserProvider authenticatedUserProvider;
     private final ConsentService consentService;
     private final Clock clock;
+    private final CheckupHistoryService history;
 
     /**
      * 건강검진 결과를 저장합니다. BMI를 보내지 않으면 키와 몸무게로 계산합니다.
@@ -51,11 +53,25 @@ public class HealthCheckupController {
         Long userId = authenticatedUserProvider.requireUserId();
         // 건강정보(민감정보) 수집 동의 없이는 저장하지 않습니다.
         consentService.requireConsent(userId);
+        HealthCheckup checkup = measurements(dto, userId);
+        checkup.setClientRequestId(normalizeRequestKey(requestKey));
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(history.create(checkup, dto.isPreventDuplicateDate()));
+        } catch (DataIntegrityViolationException failure) {
+            if (checkup.getClientRequestId() == null) throw failure;
+            var winner = healthCheckupRepository.findByUserIdAndClientRequestId(userId, checkup.getClientRequestId())
+                    .orElseThrow(() -> failure);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(CheckupHistoryService.replay(winner, checkup));
+        }
+    }
+
+    private HealthCheckup measurements(HealthCheckupDTO dto, Long userId) {
         validateCheckup(dto);
 
         HealthCheckup checkup = new HealthCheckup();
         checkup.setUserId(userId);
-        checkup.setClientRequestId(normalizeRequestKey(requestKey));
         checkup.setCheckupDate(dto.getCheckupDate());
         checkup.setHeight(dto.getHeight());
         checkup.setWeight(dto.getWeight());
@@ -70,33 +86,52 @@ public class HealthCheckupController {
         checkup.setAst(dto.getAst());
         checkup.setAlt(dto.getAlt());
 
-        return ResponseEntity.ok(saveOrReplay(checkup));
+        validateDoubleRange(checkup.getBmi(), MIN_BMI, MAX_BMI, "BMI");
+        if (checkup.hasSameMeasurements(emptyOn(dto.getCheckupDate()))) {
+            throw new IllegalArgumentException("검진 수치를 한 개 이상 입력해 주세요.");
+        }
+        return checkup;
     }
 
-    private HealthCheckup saveOrReplay(HealthCheckup checkup) {
-        String key = checkup.getClientRequestId();
-        if (key == null) {
-            return healthCheckupRepository.save(checkup);
-        }
-        var existing = healthCheckupRepository.findByUserIdAndClientRequestId(checkup.getUserId(), key);
-        if (existing.isPresent()) {
-            return replayCheckup(existing.get(), checkup);
-        }
-        try {
-            return healthCheckupRepository.save(checkup);
-        } catch (DataIntegrityViolationException failure) {
-            // save의 트랜잭션이 끝난 뒤 다시 조회해 동시에 성공한 같은 요청을 찾습니다.
-            var winner = healthCheckupRepository.findByUserIdAndClientRequestId(checkup.getUserId(), key)
-                    .orElseThrow(() -> failure);
-            return replayCheckup(winner, checkup);
-        }
+    private static HealthCheckup emptyOn(LocalDate date) {
+        HealthCheckup empty = new HealthCheckup();
+        empty.setCheckupDate(date);
+        return empty;
     }
 
-    private static HealthCheckup replayCheckup(HealthCheckup existing, HealthCheckup requested) {
-        if (!existing.hasSameMeasurements(requested)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "이 저장 요청은 이미 다른 검진 값으로 처리됐어요.");
+    @GetMapping
+    public ResponseEntity<CheckupHistoryService.History> getHistory() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(history.history(authenticatedUserProvider.requireUserId()));
+    }
+
+    @PutMapping("/{id}")
+    public ResponseEntity<HealthCheckup> correct(@PathVariable Long id, @RequestParam long version,
+                                                @RequestBody HealthCheckupDTO dto) {
+        Long owner = authenticatedUserProvider.requireUserId();
+        consentService.requireConsent(owner);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(history.correct(id, version, measurements(dto, owner)));
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable Long id, @RequestParam long version) {
+        history.delete(authenticatedUserProvider.requireUserId(), id, version);
+        return ResponseEntity.noContent().build();
+    }
+
+    public record GoalChange(Double expected, Double weight, boolean clear) {}
+
+    @PutMapping("/weight-goal")
+    public ResponseEntity<Void> changeGoal(@RequestBody GoalChange change) {
+        Long owner = authenticatedUserProvider.requireUserId();
+        if (change.clear() != (change.weight() == null)) {
+            throw new IllegalArgumentException("목표 체중을 확인해 주세요.");
         }
-        return existing;
+        if (!change.clear()) consentService.requireConsent(owner);
+        validateDoubleRange(change.weight(), MIN_WEIGHT_KG, MAX_WEIGHT_KG, "목표 체중");
+        history.changeGoal(owner, change.expected(), change.weight());
+        return ResponseEntity.noContent().build();
     }
 
     private static String normalizeRequestKey(String requestKey) {
@@ -123,7 +158,7 @@ public class HealthCheckupController {
     public ResponseEntity<HealthCheckup> getLatestCheckup() {
         Long userId = authenticatedUserProvider.requireUserId();
         return healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(userId)
-                .map(ResponseEntity::ok)
+                .map(item -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(item))
                 .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
@@ -131,7 +166,11 @@ public class HealthCheckupController {
     @GetMapping("/submission")
     public ResponseEntity<SubmissionStatus> submissionStatus(@RequestHeader("Idempotency-Key") String requestKey) {
         Long userId = authenticatedUserProvider.requireUserId();
-        boolean saved = healthCheckupRepository.existsByUserIdAndClientRequestId(userId, normalizeRequestKey(requestKey));
+        String key = normalizeRequestKey(requestKey);
+        boolean saved = healthCheckupRepository.existsByUserIdAndClientRequestId(userId, key);
+        if (!saved && history.wasDeleted(userId, key)) {
+            throw new ResponseStatusException(HttpStatus.GONE, "이미 삭제한 검진 기록이에요.");
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new SubmissionStatus(saved));
     }
 
@@ -148,7 +187,7 @@ public class HealthCheckupController {
         HealthCheckupAnalysisDTO analysis = healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(userId)
                 .map(checkup -> analysisService.analyzeForUser(userId, checkup))
                 .orElseGet(analysisService::emptyAnalysis);
-        return ResponseEntity.ok(analysis);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(analysis);
     }
 
     // BMI = 몸무게(kg) / 키(m)². 소수점 첫째 자리까지 반올림합니다.
@@ -193,7 +232,7 @@ public class HealthCheckupController {
         if (value == null) {
             return;
         }
-        if (value < min || value > max) {
+        if (!Double.isFinite(value) || value < min || value > max) {
             throw new IllegalArgumentException(fieldName + " 값이 올바르지 않습니다.");
         }
     }

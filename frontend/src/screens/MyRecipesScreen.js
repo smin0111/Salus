@@ -4,7 +4,7 @@ import { ActivityIndicator, Alert, Linking, Platform, Pressable, SafeAreaView, S
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import * as Crypto from 'expo-crypto';
-import { createMyRecipe, deleteMyRecipe, getMyRecipe, getMyRecipes, updateMyRecipe } from '../api/myRecipes';
+import { createMyRecipe, deleteMyRecipe, getMyRecipe, getMyRecipeAllergyCheck, getMyRecipes, updateMyRecipe } from '../api/myRecipes';
 import { getFeedStatus, shareToFeed } from '../api/feed';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import { readFeedShareAttempt, saveFeedShareAttempt } from '../utils/feedShareAttempt';
@@ -101,6 +101,10 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   const [toast, setToast] = useState('');
   // 수정 충돌(409): 작성 중인 폼은 그대로 두고, 다른 곳에서 저장된 최신 내용을 따로 들고 사용자가 고르게 합니다.
   const [conflict, setConflict] = useState(null); // { message, latest }
+  // 지금 등록된 알레르기로 다시 비교한 결과입니다. key가 지금 상세(id·버전·로그인)와 다르면 늦게 온 응답이라 버립니다.
+  const [allergyCheck, setAllergyCheck] = useState(null); // { key, state: 'loading'|'done'|'failed', data }
+  const [allergyRetry, setAllergyRetry] = useState(0);
+  const [detailOpenCount, setDetailOpenCount] = useState(0);
   // 피드 공유: 서버에서 피드가 켜져 있을 때만 버튼을 보여 줍니다(꺼져 있으면 서버도 공유를 404로 막음).
   const [feedEnabled, setFeedEnabled] = useState(false);
   const [shareNote, setShareNote] = useState('');
@@ -212,6 +216,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
 
   const showDetail = (data) => {
     setDetail(data);
+    setDetailOpenCount(n => n + 1); // 같은 레시피를 다시 열어도 그사이 바뀐 알레르기로 새로 비교합니다.
     setMode('detail');
     if (user?.id == null) {
       shareViewRef.current = null;
@@ -254,6 +259,75 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     } finally {
       setLoadingMore(false);
     }
+  };
+
+  // 상세 화면일 때만 검사합니다. 수정 화면에 갔다가 돌아오면 키가 다시 생겨 그사이 바뀐 알레르기로 새로 비교합니다.
+  const allergyKey = mode === 'detail' && detail?.id != null && token ? `${detail.id}:${detail.version}:${detailOpenCount}:${token}` : null;
+  useEffect(() => {
+    if (!allergyKey) { setAllergyCheck(null); return undefined; }
+    let alive = true;
+    setAllergyCheck({ key: allergyKey, state: 'loading' });
+    getMyRecipeAllergyCheck(detail.id, token)
+      .then(response => {
+        if (!alive) return;
+        // 다른 기기에서 레시피가 바뀌면 서버는 최신 버전을 검사합니다. 보고 있는 버전과 다르면 결과를 쓰지 않습니다.
+        const stale = response.data?.version !== detail.version;
+        setAllergyCheck({ key: allergyKey, state: stale ? 'stale' : 'done', data: stale ? null : response.data });
+      })
+      // 실패는 "문제없음"이 아니라 확인하지 못한 상태로 남깁니다.
+      .catch(() => { if (alive) setAllergyCheck({ key: allergyKey, state: 'failed' }); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allergyKey, allergyRetry]);
+
+  const renderAllergyCheck = () => {
+    const check = allergyCheck?.key === allergyKey ? allergyCheck : null;
+    if (!check || check.state === 'loading') {
+      return <Text style={styles.allergyMuted}>지금 등록한 알레르기와 비교하는 중이에요…</Text>;
+    }
+    const data = check.data || {};
+    if (check.state === 'stale') {
+      return (
+        <Card style={styles.allergyCard}>
+          <Text style={styles.allergyTitle}>레시피가 다른 곳에서 바뀌어 알레르기를 확인하지 못했어요.</Text>
+          <Text style={styles.allergyText}>최신 레시피를 불러온 뒤 다시 비교해요.</Text>
+          <Button label="최신 레시피 보기" variant="secondary" onPress={() => openDetail(detail.id)} style={styles.allergyRetry} />
+        </Card>
+      );
+    }
+    const status = check.state === 'done' ? data.status : 'UNAVAILABLE';
+    if (status === 'NO_ALLERGIES') {
+      return <Text style={styles.allergyMuted}>등록한 알레르기가 없어 비교하지 않았어요. 건강 정보에서 등록할 수 있어요.</Text>;
+    }
+    const conflictFound = status === 'CONFLICT';
+    const checked = status === 'CHECKED';
+    const title = conflictFound
+      ? `등록한 알레르기(${(data.conflicts || []).join(', ')})와 겹치는 재료가 있어요.`
+      : checked
+        ? '등록한 알레르기와 이름이 겹치는 재료는 찾지 못했어요.'
+        : '알레르기를 확인하지 못했어요.';
+    const detailText = conflictFound
+      ? '저장한 뒤 알레르기를 등록했거나 직접 고친 레시피일 수 있어요. 이 레시피로 요리하지 마세요.'
+      : checked
+        ? '안전하다는 뜻은 아니에요. 가공식품은 원재료 표시를 직접 확인해 주세요.'
+        : '건강 정보나 재료 정보를 읽지 못했어요. 재료를 직접 확인하거나 잠시 뒤 다시 시도해 주세요.';
+    return (
+      <Card style={[styles.allergyCard, conflictFound && styles.allergyCardDanger]}>
+        <Text style={[styles.allergyTitle, conflictFound && styles.allergyTitleDanger]}>{title}</Text>
+        <Text style={styles.allergyText}>{detailText}</Text>
+        {(conflictFound || checked) && (data.labelCheckNotices || []).map((notice, index) => (
+          <Text key={`l-${index}`} style={styles.allergyText}>• {notice}</Text>
+        ))}
+        {(conflictFound || checked) && (data.unrecognizedAllergies || []).length > 0 && (
+          <Text style={styles.allergyText}>
+            • {data.unrecognizedAllergies.join(', ')}: 사전에 없는 항목이라 이름이 그대로 적힌 재료만 찾았어요.
+          </Text>
+        )}
+        {!conflictFound && !checked && (
+          <Button label="다시 확인" variant="secondary" onPress={() => setAllergyRetry(n => n + 1)} style={styles.allergyRetry} />
+        )}
+      </Card>
+    );
   };
 
   const openDetail = async (id) => {
@@ -410,6 +484,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
         <ScrollView contentContainerStyle={styles.content}>
           <Text style={styles.originBadge}>{originLabel(detail)}</Text>
           <MedicalNotice kind="recipe" lead="AI가 만들었거나 직접 고친 레시피는 검증되지 않았어요." style={styles.notice} />
+          {renderAllergyCheck()}
           {!!current.description && <Text style={styles.body}>{current.description}</Text>}
           <Text style={styles.meta}>
             {[current.servings && `${current.servings}인분`, current.cookingTime != null && `${current.cookingTime}분`,
@@ -573,6 +648,13 @@ const styles = StyleSheet.create({
   actionButton: { flex: 1, marginRight: 8 },
   row: { flexDirection: 'row' },
   conflictCard: { marginBottom: 16, borderColor: colors.warning, backgroundColor: colors.warningLight },
+  allergyCard: { marginBottom: 12, borderColor: colors.warning, backgroundColor: colors.warningLight },
+  allergyCardDanger: { borderColor: colors.error, backgroundColor: colors.errorLight },
+  allergyTitle: { fontSize: 15, fontWeight: '600', color: colors.text, lineHeight: 21, marginBottom: 4 },
+  allergyTitleDanger: { color: colors.error },
+  allergyText: { fontSize: 13, color: colors.text, lineHeight: 19, marginTop: 2 },
+  allergyMuted: { fontSize: 13, color: colors.textSecondary, lineHeight: 19, marginBottom: 12 },
+  allergyRetry: { alignSelf: 'flex-start', marginTop: 8 },
   conflictText: { fontSize: 14, color: colors.text, lineHeight: 20 },
   rowInput: { flex: 1, marginRight: 8 },
 });

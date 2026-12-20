@@ -421,10 +421,104 @@ class ChatSafetyContextServiceTest {
     void generalChatReplyWithoutAllergenStaysUnchanged() {
         ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
 
-        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "김치전을 추천해요."))
-                .isEqualTo("김치전을 추천해요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "감자전을 추천해요."))
+                .isEqualTo("감자전을 추천해요.");
         assertThat(service.appendAllergyCautionIfMentioned(allergyContext("밀"), "밀크티를 곁들여 보세요."))
                 .isEqualTo("밀크티를 곁들여 보세요.");
+    }
+
+    // 2026-12-16 live 평가: 새우 알레르기에 "김치전 – 새우가 들어가지 않아요". 확인하지 않은 무함유 단정은 바꾸고,
+    // 김치처럼 제품에 따라 새우젓이 들 수 있는 음식을 권하면 성분 확인을 안내합니다(사용자·GPT 합의).
+    @Test
+    void unverifiedAbsenceClaimIsRewrittenAndKimchiGetsLabelCheckNotice() {
+        ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
+        String reply = "추천 메뉴예요.\n1. **계란말이** – 단백질이 풍부하고 새우 알레르기 재료가 없어요.\n"
+                + "2. **김치전** – 김치의 맛과 식감이 좋고, 새우가 들어가지 않아요.";
+
+        String result = service.appendAllergyCautionIfMentioned(allergyContext("새우"), reply);
+
+        assertThat(result).doesNotContain("새우 알레르기 재료가 없어요", "새우가 들어가지 않아요")
+                .contains("**계란말이** – 단백질이 풍부하고 새우 포함 여부는 Salus가 확인하지 않았어요.")
+                .contains("김치의 맛과 식감이 좋고, 새우 포함 여부는 Salus가 확인하지 않았어요.")
+                .contains("※ 등록하신 알레르기(새우)")
+                .contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.");
+    }
+
+    @Test
+    void kimchiRecommendationWithoutShrimpWordGetsOnlyLabelCheckNotice() {
+        ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
+
+        String result = service.appendAllergyCautionIfMentioned(allergyContext("새우"), "김치전을 추천해요.");
+
+        assertThat(result).startsWith("김치전을 추천해요.").contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.")
+                .doesNotContain("※ 등록하신 알레르기");
+    }
+
+    // 새우젓이 명시되면 기존처럼 충돌 문구가 붙고, 메뉴를 꾸미는 "새우 없는"은 메뉴 이름이 지워지지 않게 둡니다.
+    @Test
+    void explicitShrimpPasteKeepsConflictNoticeAndModifiersStay() {
+        ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
+
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우젓을 넣은 김치찌개예요."))
+                .contains("※ 등록하신 알레르기(새우)");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치전을 추천해요."))
+                .startsWith("김치전을 추천해요.").contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("우유"), "감자전에는 우유가 없어요. 담백해요."))
+                .startsWith("감자전에는 우유 포함 여부는 Salus가 확인하지 않았어요. 담백해요.");
+    }
+
+    // 김치를 빼는 구절에는 안내하지 않고, 다른 문장의 새우젓 때문에 실제 김치 추천의 안내가 빠지지 않습니다.
+    // 다른 대상을 부정하는 "대체 재료가 없어요"와 같은 구절의 회피 지시는 그대로 둡니다.
+    @Test
+    void labelCheckFollowsTheRecommendingClauseAndClaimsStayScoped() {
+        ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
+
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "김치전은 빼고 감자전을 추천해요."))
+                .doesNotContain("김치의 젓갈");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우젓은 피하세요. 김치전을 추천해요."))
+                .contains("※ 등록하신 알레르기(새우)").contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우젓은 피해야 하고 대체 재료가 없어요."))
+                .startsWith("새우젓은 피해야 하고 대체 재료가 없어요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "해물파전 대신 김치전을 추천해요."))
+                .contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우젓은 피하시고 김치전을 추천해요."))
+                .contains("※ 등록하신 알레르기(새우)").contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 대체재가 없어요."))
+                .startsWith("새우 대체재가 없어요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 뺀 버전으로 만들어 드세요."))
+                .startsWith("새우 뺀 버전으로 만들어 드세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치전을 추천하니 영양 정보를 확인해 보세요."))
+                .startsWith("김치전을 추천하니 영양 정보를 확인해 보세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치전인지 원재료 표시를 확인해 주세요."))
+                .startsWith("새우 없는 김치전인지 원재료 표시를 확인해 주세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("우유"), "이 디저트에는 화이트 초콜릿이 없어요."))
+                .startsWith("이 디저트에는 우유 포함 여부는 Salus가 확인하지 않았어요.");
+        // 재료 이름 없이 뭉뚱그린 단정(2026-12-17 live 원문)도 바꿉니다.
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "1. **고구마전** – 고구마의 달콤함이 특징이고, 알레르기 성분이 들어가지 않아요."))
+                .startsWith("1. **고구마전** – 고구마의 달콤함이 특징이고, 알레르기 성분 포함 여부는 Salus가 확인하지 않았어요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "두부는 알레르기 성분이 없고 김치는 조절해 드실 수 있어요."))
+                .startsWith("두부는 알레르기 성분 포함 여부는 Salus가 확인하지 않았고 김치는 조절해 드실 수 있어요.");
+        // 2026-12-17 검토: 다른 재료를 빼는 말은 김치 제외가 아니고, 골라야 할 조건은 남기며, 뭉뚱그린 "걱정 없이"는 지웁니다.
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "김치전은 고추를 빼고 만들어 드세요."))
+                .contains("※ 새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 제품만 고르세요."))
+                .startsWith("새우 없는 제품만 고르세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치를 골라 드세요."))
+                .startsWith("새우 없는 김치를 골라 드세요.").contains("김치의 젓갈(새우젓)");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치를, 원재료 표시를 확인한 뒤 골라 드세요."))
+                .startsWith("새우 없는 김치를, 원재료 표시를 확인한 뒤 골라 드세요.").contains("김치의 젓갈(새우젓)");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치니까 안심하고 드세요."))
+                .startsWith("김치니까 안심하고 드세요.").contains("김치의 젓갈(새우젓)");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "배추김치는 빼고 백김치를 추천해요."))
+                .contains("김치의 젓갈(새우젓)");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없는 김치만 드세요."))
+                .startsWith("새우 없는 김치만 드세요.").contains("김치의 젓갈(새우젓)");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "감자전은 알레르기 걱정 없이 즐길 수 있어요."))
+                .startsWith("감자전은 즐길 수 있어요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "새우 없이 만드세요."))
+                .startsWith("새우 없이 만드세요.");
+        assertThat(service.appendAllergyCautionIfMentioned(allergyContext("새우"), "감자전은 새우가 없고 담백해요."))
+                .startsWith("감자전은 새우 포함 여부는 Salus가 확인하지 않았고 담백해요.");
     }
 
     // 등록 알레르기가 없으면 답변을 건드리지 않습니다.

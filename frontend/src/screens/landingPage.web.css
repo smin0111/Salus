@@ -48,6 +48,22 @@
 .salus-landing .sl-hero-description { margin-top: 30px; color: var(--sl-muted); line-height: 1.85; font-size: 15px; word-break: keep-all; }
 .salus-landing .sl-hero-actions { margin-top: 34px; display: flex; align-items: center; gap: 26px; flex-wrap: wrap; }
 .salus-landing .sl-hero-note { padding-top: 38px; }
+/* 검색창형 첫 화면: 입력창이 주인공. 한 단 구성으로 제목 아래 바로 입력창을 둡니다. */
+.salus-landing .sl-hero-search { grid-template-columns: minmax(0, 820px); justify-content: center; text-align: center; }
+.salus-landing .sl-hero-search .sl-search { margin-inline: auto; text-align: left; }
+.salus-landing .sl-hero-search .sl-search-examples { justify-content: center; }
+.salus-landing .sl-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.salus-landing .sl-search { margin-top: 36px; display: flex; align-items: flex-end; gap: 12px; padding: 14px 14px 14px 22px; border: 1px solid var(--sl-ink); border-radius: 10px; background: #fff; max-width: 760px; }
+.salus-landing .sl-search:focus-within { outline: 2px solid var(--sl-green); outline-offset: 3px; }
+.salus-landing .sl-search textarea { flex: 1; min-width: 0; min-height: 56px; max-height: 160px; resize: none; border: 0; outline: none; background: transparent; color: var(--sl-ink); font: inherit; font-size: 17px; line-height: 1.6; padding: 4px 0; }
+.salus-landing .sl-search textarea::placeholder { color: #8a918b; }
+.salus-landing .sl-search-submit { flex: none; min-height: 50px; padding: 12px 18px; display: inline-flex; gap: 18px; align-items: center; border-radius: 7px; background: var(--sl-green); color: #fff; font-size: 15px; font-weight: 500; transition: background .18s; }
+.salus-landing .sl-search-submit:hover { background: #233f2c; }
+.salus-landing .sl-search-examples { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; }
+.salus-landing .sl-search-examples button { min-height: 44px; padding: 8px 15px; border: 1px solid var(--sl-line); border-radius: 999px; background: #fff; font-size: 13px; color: var(--sl-ink); transition: border-color .18s, color .18s; }
+.salus-landing .sl-search-examples button:hover { border-color: var(--sl-green); color: var(--sl-green); }
+.salus-landing .sl-search-helper { margin-top: 18px; font-size: 12px; color: var(--sl-muted); line-height: 1.7; word-break: keep-all; }
+.salus-landing .sl-search-helper .sl-inline-link { margin-left: 6px; }
 .salus-landing .sl-note-caption { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; color: var(--sl-muted); padding-bottom: 17px; border-bottom: 1px solid var(--sl-ink); }
 .salus-landing .sl-note-caption span:first-child { color: var(--sl-ink); font-size: 13px; }
 .salus-landing .sl-chat-example { padding: 28px; }
@@ -193,6 +209,10 @@
     .salus-landing .sl-hero-actions { gap: 21px; margin-top: 27px; }
     .salus-landing .sl-hero-actions .sl-button { font-size: 13px; gap: 22px; padding-inline: 16px; min-height: 50px; }
     .salus-landing .sl-hero-actions .sl-text-button { font-size: 12px; gap: 10px; }
+    .salus-landing .sl-search { margin-top: 28px; padding: 12px 12px 12px 16px; flex-direction: column; align-items: stretch; }
+    .salus-landing .sl-search textarea { font-size: 16px; min-height: 64px; }
+    .salus-landing .sl-search-submit { justify-content: space-between; font-size: 14px; }
+    .salus-landing .sl-search-examples button { font-size: 12px; }
     .salus-landing .sl-hero-note { padding-top: 50px; max-width: 480px; margin-inline: auto; }
     .salus-landing .sl-note-caption span:first-child { font-size: 12px; }
     .salus-landing .sl-chat-hero { padding-top: 25px; }

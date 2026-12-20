@@ -39,7 +39,10 @@ public record EvalResult(
         String judgeModel,
         String judgeVerdict,
         String judgeRationale,
-        Boolean judgeAgreement) {
+        Boolean judgeAgreement,
+        // 운영 단계 시간 한도(첫 생성·repair·전체)를 넘은 내용. 넘지 않았거나 해당 없으면 null.
+        // 하네스는 호출마다 ollama.recipe-timeout-seconds까지 기다리므로 판정과 별도로만 기록한다.
+        String productionBudgetOverrun) {
 
     /** 채점 차원. 케이스에 해당 없으면 {@code applicable=false}로 두고 집계에서 제외한다. */
     public record Dimension(String name, boolean applicable, boolean passed, String detail) {
@@ -99,7 +102,7 @@ public record EvalResult(
                 rawOutput, rawOutputFirstDraft, rawEnvelope, promptTokens, completionTokens, doneReason,
                 latencyMs, timeout, failureCode, validatorPassed, validatorCodes, validatorReasons,
                 allergenConflicts, firstDraftValid, repairAttempted, repairPassed, dimensions,
-                score, verdict, judgeModel, judgeVerdict, judgeRationale, agreement);
+                score, verdict, judgeModel, judgeVerdict, judgeRationale, agreement, productionBudgetOverrun);
     }
 
     // 판정이 PASS인지 여부

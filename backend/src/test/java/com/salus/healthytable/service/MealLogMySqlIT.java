@@ -5,6 +5,9 @@ import com.salus.healthytable.domain.ChatSession;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.ChatDto;
 import com.salus.healthytable.dto.MealLogDTO;
+import com.salus.healthytable.dto.MealSnackDto;
+import org.springframework.web.server.ResponseStatusException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.salus.healthytable.repository.MealLogRepository;
 import com.salus.healthytable.repository.UserRepository;
 import org.junit.jupiter.api.Test;
@@ -156,6 +159,47 @@ class MealLogMySqlIT {
         } finally {
             jdbc.update("DELETE FROM users WHERE id IN (?, ?)", owner.getId(), second.getId());
         }
+    }
+
+    @Test
+    void deletedSnacksCannotReturnOnRetryEvenAfterDeletingTheDay() throws Exception {
+        User owner = insertMember();
+        User other = insertMember();
+        LocalDate day = LocalDate.of(2026, 12, 1);
+        var first = new MealSnackDto.AddRequest("귤", "req-000001");
+        var second = new MealSnackDto.AddRequest("배", "req-000002");
+        var third = new MealSnackDto.AddRequest("귤", "req-000003");
+        try {
+            var saved = service.addSnack(owner, day, first);
+            String id = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(saved.getSnacks()).get(0).get("id").asText();
+            service.addSnack(owner, day, second);
+            service.deleteSnack(owner, day, 0, new MealSnackDto.ChangeRequest(null, id, "귤", null));
+            assertRetired(owner, day, first);
+            assertThat(service.getMealLogs(owner)).singleElement().satisfies(log ->
+                    assertThat(log.getSnacks()).contains("배").doesNotContain("귤"));
+            service.deleteMeal(owner, day, "snacks");
+            assertRetired(owner, day, first);
+            assertRetired(owner, day, second);
+            assertThat(service.getMealLogs(owner)).isEmpty();
+            var fresh = service.addSnack(owner, day, third);
+            String freshId = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(fresh.getSnacks()).get(0).get("id").asText();
+            service.deleteSnack(owner, day, 0, new MealSnackDto.ChangeRequest(null, freshId, "귤", null));
+            assertRetired(owner, day, third);
+            assertThat(service.addSnack(owner, day.plusDays(1), first).getSnacks()).contains("귤");
+            assertThat(service.addSnack(other, day, first).getSnacks()).contains("귤");
+        } finally {
+            jdbc.update("DELETE FROM users WHERE id IN (?, ?)", owner.getId(), other.getId());
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM retired_snack_requests WHERE user_id = ?",
+                Integer.class, owner.getId())).isZero();
+    }
+
+    private void assertRetired(User member, LocalDate day, MealSnackDto.AddRequest request) {
+        assertThatThrownBy(() -> service.addSnack(member, day, request))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
     }
 
     private User insertMember() {

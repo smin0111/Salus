@@ -327,17 +327,205 @@ public class ChatSafetyContextService {
      * 막으면 "새우 알레르기 없이 즐길 수 있는 전"처럼 알레르기를 피해 가는 정상 답변까지
      * 막히므로, 차단 대신 확인을 요청하는 문구를 붙입니다. 판정은 레시피 경로와 같은
      * AllergenMatcher를 씁니다. 등록 알레르기가 없으면 답변을 그대로 돌려줍니다.
+     *
+     * <p>2026-12-16 live 평가(새우 알레르기에 "김치전 – 새우가 들어가지 않아요")에서 두 가지를 더합니다.
+     * 등록 알레르겐이 "들어가지 않아요/없어요"처럼 단정된 구절은 확인하지 않았다는 문장으로 바꾸고,
+     * 제품에 따라 그 알레르겐이 들어 있을 수 있는 음식(labelCheck, 예: 새우의 김치)을 답변에서 권하면 성분 확인을 안내합니다.
      */
     public String appendAllergyCautionIfMentioned(SafetyContext safetyContext, String reply) {
         if (safetyContext == null || safetyContext.allergies().isEmpty() || reply == null || reply.isBlank()) {
             return reply;
         }
+        String rewritten = replaceUnverifiedAbsenceClaims(safetyContext.allergies(), reply);
         List<String> conflicts = allergenMatcher.findConflicts(safetyContext.allergies(), List.of(reply));
-        if (conflicts.isEmpty()) {
-            return reply;
+        StringBuilder result = new StringBuilder(rewritten);
+        if (!conflicts.isEmpty()) {
+            result.append("\n\n※ 등록하신 알레르기(").append(String.join(", ", conflicts))
+                    .append(")와 관련된 재료나 메뉴가 답변에 언급되어 있습니다. 드시기 전에 실제 재료와 원재료 표시를 꼭 확인해 주세요.");
         }
-        return reply + "\n\n※ 등록하신 알레르기(" + String.join(", ", conflicts)
-                + ")와 관련된 재료나 메뉴가 답변에 언급되어 있습니다. 드시기 전에 실제 재료와 원재료 표시를 꼭 확인해 주세요.";
+        for (String allergy : safetyContext.allergies()) {
+            if (allergy == null || allergy.isBlank()) {
+                continue;
+            }
+            List<String> labelCheck = labelCheckTermsRecommended(allergy, reply);
+            for (String notice : allergenMatcher.labelCheckNotices(allergy, labelCheck)) {
+                result.append("\n\n※ ").append(notice);
+            }
+        }
+        return result.toString();
+    }
+
+    // 김치처럼 제품에 따라 알레르겐이 들 수 있는 음식을 구절 단위로 봅니다. "김치전은 빼고"처럼 그 음식을 빼는 구절과
+    // 질문 구절은 안내하지 않습니다. "해물파전 대신 김치전"은 김치전을 권하는 말이라 안내합니다.
+    // 새우젓 같은 재료가 함께 나와도 김치 자체의 성분 확인은 별개 정보라 생략하지 않습니다.
+    private static final java.util.regex.Pattern MENU_EXCLUDED = java.util.regex.Pattern.compile(
+            "[가-힣A-Za-z0-9]*\\s*(?:빼|제외|말고|피하|피해)");
+
+    private List<String> labelCheckTermsRecommended(String allergy, String reply) {
+        java.util.Set<String> found = new java.util.LinkedHashSet<>();
+        java.util.regex.Matcher clause = CLAUSE.matcher(reply);
+        while (clause.find()) {
+            String text = clause.group();
+            List<String> terms = allergenMatcher.findLabelCheckTerms(allergy, List.of(text));
+            boolean question = clause.end() < reply.length() && "?？".indexOf(reply.charAt(clause.end())) >= 0;
+            if (terms.isEmpty() || question) {
+                continue;
+            }
+            // 빼는 표현이 그 음식 뒤에 올 때만 제외로 봅니다("김치전은 빼고"). "새우젓은 피하시고 김치전을 추천"은 안내합니다.
+            // "김치전은 고추를 빼고"처럼 다른 재료를 빼는 말은 김치 제외가 아닙니다. 같은 구절에 여러 번 나오면
+            // ("배추김치는 빼고 백김치를 추천해요") 한 번이라도 빼지 않고 권한 곳이 있으면 안내합니다.
+            List<String> recommended = new java.util.ArrayList<>();
+            for (String term : terms) {
+                for (int at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + term.length())) {
+                    if (!MENU_EXCLUDED.matcher(text.substring(at)).lookingAt()) {
+                        recommended.add(term);
+                        break;
+                    }
+                }
+            }
+            terms = recommended;
+            found.addAll(terms);
+        }
+        return List.copyOf(found);
+    }
+
+    // "새우가 들어가지 않아요", "새우 알레르기 재료가 없어요"처럼 등록 알레르겐의 함유를 부정하는 서술어입니다.
+    private static final java.util.regex.Pattern ABSENCE_CLAIM = java.util.regex.Pattern.compile(
+            "(?:들어가지\\s*않|들어\\s*있지\\s*않|포함되지\\s*않|안\\s*들어가)[가-힣]*|없(?:어요|습니다|어서|고|으니|음)");
+    // 알레르겐 낱말과 서술어 사이에 올 수 있는 말: 조사, "알레르기 재료가" 같은 짧은 연결만 허용합니다.
+    private static final java.util.regex.Pattern CLAIM_GAP = java.util.regex.Pattern.compile(
+            "(?:이|가|은|는|도|의)?\\s*(?:알레르기|알레르겐)?\\s*(?:재료|성분|걱정)?(?:이|가|은|는|도)?\\s*");
+    // "새우 없는 김치전"처럼 메뉴를 꾸미는 무함유 수식어. 메뉴 이름은 두고 수식어만 지웁니다.
+    // "새우 뺀 버전으로"는 조리 지시라 건드리지 않습니다.
+    private static final java.util.regex.Pattern ABSENCE_MODIFIER = java.util.regex.Pattern.compile(
+            "([가-힣A-Za-z0-9]+)(?:이|가)?\\s*(?:없는|안\\s*들어간|들어가지\\s*않은)\\s*");
+    private static final java.util.regex.Pattern GENERIC_ALLERGY_SUBJECT = java.util.regex.Pattern.compile(
+            "알레르(?:기|겐)\\s*(?:재료|성분|걱정)?(?:이|가|은|는|도)?\\s*$");
+    private static final java.util.regex.Pattern CLAUSE = java.util.regex.Pattern.compile("[^,，.。!！?？\\n]+");
+    private static final java.util.regex.Pattern WORD = java.util.regex.Pattern.compile("[가-힣A-Za-z0-9]+");
+
+    /**
+     * 답변이 등록 알레르겐을 "없다"고 단정한 부분만 고칩니다. 모델은 재료를 확인하지 않고 단정하므로(김치의 새우젓 등)
+     * 사실처럼 남기지 않습니다. 서술어는 그 알레르겐 낱말에 바로 붙은 경우만 바꾸고("대체 재료가 없어요"는 둠),
+     * 메뉴를 꾸미는 "새우 없는"은 수식어만 지웁니다. 같은 구절의 다른 말(회피 지시 등)은 그대로 둡니다.
+     */
+    private String replaceUnverifiedAbsenceClaims(List<String> allergies, String reply) {
+        // "새우 없는 김치전인지 확인해 주세요"처럼 확인을 부탁하는 구절의 조건은 지우지 않습니다.
+        String withoutGeneric = GENERIC_SAFE_MODIFIER.matcher(reply).replaceAll("");
+        String withoutModifiers = replaceAll(ABSENCE_MODIFIER, withoutGeneric, match -> {
+            int to = clauseEnd(withoutGeneric, match.end());
+            boolean checkRequest = CHECKED_MENU.matcher(withoutGeneric.substring(match.end(), to)).lookingAt()
+                    || SELECTION_TARGET.matcher(withoutGeneric.substring(match.end(), to)).lookingAt()
+                    || (SELECTED_OBJECT.matcher(withoutGeneric.substring(match.end(), to)).lookingAt()
+                        && SELECTION_INSTRUCTION.matcher(withoutGeneric.substring(match.end(),
+                                sentenceEnd(withoutGeneric, match.end()))).find())
+                    || (to < withoutGeneric.length() && "?？".indexOf(withoutGeneric.charAt(to)) >= 0);
+            return checkRequest || allergenMatcher.findConflicts(allergies, List.of(match.group(1))).isEmpty()
+                    ? match.group() : "";
+        });
+        java.util.regex.Matcher claim = ABSENCE_CLAIM.matcher(withoutModifiers);
+        StringBuilder out = new StringBuilder();
+        int cursor = 0;
+        while (claim.find()) {
+            int clauseStart = clauseStart(withoutModifiers, claim.start());
+            String before = withoutModifiers.substring(clauseStart, claim.start());
+            java.util.regex.Matcher word = WORD.matcher(before);
+            int subjectStart = -1;
+            List<String> claimed = List.of();
+            int previousStart = -1;
+            while (word.find()) {
+                if (!CLAIM_GAP.matcher(before.substring(word.end())).matches()) {
+                    previousStart = word.start();
+                    continue;
+                }
+                List<String> found = allergenMatcher.findConflicts(allergies, List.of(word.group()));
+                int start = word.start();
+                // "화이트 초콜릿이 없어요"처럼 띄어 쓴 복합 재료명은 앞 낱말과 함께 봅니다. 앞 낱말만으로 충돌하면
+                // ("새우 대체재가 없어요") 그 서술어의 대상이 아니므로 바꾸지 않습니다.
+                if (found.isEmpty() && previousStart >= 0
+                        && allergenMatcher.findConflicts(allergies, List.of(before.substring(previousStart, word.start()))).isEmpty()) {
+                    found = allergenMatcher.findConflicts(allergies, List.of(before.substring(previousStart, word.end())));
+                    start = previousStart;
+                }
+                if (!found.isEmpty()) {
+                    subjectStart = clauseStart + start;
+                    claimed = found;
+                }
+                break;
+            }
+            // "두부는 알레르기 성분이 없고"처럼 재료 이름 없이 뭉뚱그린 단정도 확인한 적이 없으므로 같이 바꿉니다.
+            if (claimed.isEmpty()) {
+                java.util.regex.Matcher generic = GENERIC_ALLERGY_SUBJECT.matcher(before);
+                if (generic.find()) {
+                    subjectStart = clauseStart + generic.start();
+                    claimed = List.of("알레르기 성분");
+                }
+            }
+            if (subjectStart < cursor || claimed.isEmpty()) {
+                continue;
+            }
+            boolean connective = claim.group().endsWith("고") || claim.group().endsWith("서") || claim.group().endsWith("니");
+            out.append(withoutModifiers, cursor, subjectStart)
+                    .append(String.join("·", claimed))
+                    .append(connective ? " 포함 여부는 Salus가 확인하지 않았고" : " 포함 여부는 Salus가 확인하지 않았어요");
+            cursor = claim.end();
+        }
+        out.append(withoutModifiers.substring(cursor));
+        return out.toString();
+    }
+
+    // 수식어 바로 뒤 메뉴가 "김치전인지"처럼 확인 대상이면 그 조건을 지우지 않습니다.
+    // "새우 없는 제품만 고르세요"처럼 사용자가 골라야 할 조건은 지우지 않습니다.
+    // "새우 없는 김치를(, …) 골라 드세요"처럼 그 메뉴를 목적어로 고르게 하는 지시의 조건은 지우지 않습니다.
+    // "새우 없는 김치니까 안심하고 드세요"는 무함유를 전제로 한 단정이라 지웁니다.
+    private static final java.util.regex.Pattern SELECTED_OBJECT = java.util.regex.Pattern.compile("[가-힣A-Za-z0-9]+(?:을|를)(?![가-힣])");
+
+    private static final java.util.regex.Pattern SELECTION_INSTRUCTION = java.util.regex.Pattern.compile(
+            "고르|골라|드세요|드시|사세요|구입|구매|쓰세요|사용하|선택|찾");
+    // "김치만 드세요"처럼 '○○만'으로 고르라는 말도 조건이라 지우지 않습니다.
+    private static final java.util.regex.Pattern SELECTION_TARGET = java.util.regex.Pattern.compile(
+            "(?:제품|원재료|재료|것|걸|거|[가-힣A-Za-z0-9]+만(?![가-힣]))");
+    // "알레르기 걱정 없이 즐길 수 있어요"처럼 재료 이름 없이 안전하다고 꾸미는 말은 지웁니다.
+    private static final java.util.regex.Pattern GENERIC_SAFE_MODIFIER = java.util.regex.Pattern.compile(
+            "알레르(?:기|겐)\\s*(?:걱정|성분|재료)?(?:이|가)?\\s*(?:없이|없는)\\s*");
+    private static final java.util.regex.Pattern CHECKED_MENU = java.util.regex.Pattern.compile("[가-힣A-Za-z0-9]+인지");
+
+    private static int sentenceEnd(String text, int start) {
+        for (int i = start; i < text.length(); i++) {
+            if (".。!！?？\n".indexOf(text.charAt(i)) >= 0) {
+                return i;
+            }
+        }
+        return text.length();
+    }
+
+    private static int clauseEnd(String text, int start) {
+        for (int i = start; i < text.length(); i++) {
+            if (",，.。!！?？\n".indexOf(text.charAt(i)) >= 0) {
+                return i;
+            }
+        }
+        return text.length();
+    }
+
+    private static int clauseStart(String text, int end) {
+        for (int i = end - 1; i >= 0; i--) {
+            if (",，.。!！?？\n".indexOf(text.charAt(i)) >= 0) {
+                return i + 1;
+            }
+        }
+        return 0;
+    }
+
+    private static String replaceAll(java.util.regex.Pattern pattern, String text,
+            java.util.function.Function<java.util.regex.MatchResult, String> replacer) {
+        java.util.regex.Matcher matcher = pattern.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (matcher.find()) {
+            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(replacer.apply(matcher.toMatchResult())));
+        }
+        matcher.appendTail(out);
+        return out.toString();
     }
 
     MedicationSafetyService.Assessment assessRecipeMedication(SafetyContext context, Recipe recipe) {

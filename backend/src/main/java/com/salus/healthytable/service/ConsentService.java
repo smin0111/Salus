@@ -26,8 +26,8 @@ public class ConsentService {
     // 문서를 고치면 버전을 올립니다. 올리면 모든 사용자가 다음 로그인 때 다시 동의합니다.
     static final Map<ConsentType, String> CURRENT_VERSIONS = Map.of(
             ConsentType.TERMS, "2026-10-31",
-            ConsentType.PRIVACY, "2026-12-13",
-            ConsentType.HEALTH_INFO, "2026-10-29",
+            ConsentType.PRIVACY, "2026-12-20",
+            ConsentType.HEALTH_INFO, "2026-12-20",
             ConsentType.AGE_OVER_14, "1");
 
     static final String CONSENT_REQUIRED_MESSAGE = "서비스 이용약관·개인정보 처리방침·건강정보 수집 동의가 필요해요. 동의 화면에서 확인해 주세요.";

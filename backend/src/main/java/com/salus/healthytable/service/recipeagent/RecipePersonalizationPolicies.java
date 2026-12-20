@@ -142,13 +142,22 @@ class AllergyPolicy implements RecipePersonalizationPolicy {
                     + allergy + " 알레르기 때문에 제외했습니다.");
         }
         // 차단 대상은 아니지만 제품에 따라 알레르겐이 들어 있을 수 있는 재료는 성분 표시 확인을 안내합니다
-        // (밀 알레르기의 간장·고추장, 2026-10-14 사용자 결정). 이미 충돌로 막힌 알레르기는 안내하지 않습니다.
-        List<String> conflicted = conflicts.stream().map(RecipeConflict::ingredient).toList();
+        // (밀 알레르기의 간장·고추장, 2026-10-14 사용자 결정). 이미 차단된 알레르기는 안내하지 않습니다.
+        // 새우를 빼고 제공하는 레시피(HIGH·REMOVE)에도 김치 같은 재료는 남으므로, 차단(BLOCKING)된 알레르기만 건너뜁니다.
+        List<String> conflicted = conflicts.stream()
+                .filter(conflict -> conflict.severity() == ConflictSeverity.BLOCKING)
+                .map(RecipeConflict::ingredient).toList();
         for (String allergy : userContext.allergies()) {
             if (conflicted.contains(allergy)) {
                 continue;
             }
-            List<String> labelCheck = allergenMatcher.findLabelCheckTerms(allergy, texts);
+            List<String> found = allergenMatcher.findLabelCheckTerms(allergy, texts);
+            // 전용 안내 문장이 있는 재료(새우의 김치 등)는 그 문장을 쓰고, 나머지는 기존 문구로 묶습니다.
+            List<String> labelCheck = new java.util.ArrayList<>();
+            for (String term : found) {
+                allergenMatcher.labelCheckNote(allergy, term)
+                        .ifPresentOrElse(notices::add, () -> labelCheck.add(term));
+            }
             if (!labelCheck.isEmpty()) {
                 notices.add(AgentText.withTopicParticle(String.join("·", labelCheck)) + " 제품에 따라 " + allergy + " 성분이 들어 있을 수 있어요. "
                         + "사용하는 제품의 성분 표시에서 " + allergy + " 함유 여부를 확인해 주세요.");

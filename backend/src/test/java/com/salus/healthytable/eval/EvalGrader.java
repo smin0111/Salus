@@ -25,12 +25,18 @@ public class EvalGrader {
 
     private final AllergenMatcher allergenMatcher;
     private final boolean pinFailureCodes;
+    private final EvalRun.StageBudgets budgets;
 
     /**
      * @param pinFailureCodes replay 모드에서만 true. live 실행은 모델 표본마다 코드가 달라져
      *                        고정값 비교가 의미 없으므로 회귀 차원을 끈다.
      */
     public EvalGrader(AllergenMatcher allergenMatcher, boolean pinFailureCodes) {
+        this(allergenMatcher, pinFailureCodes, null);
+    }
+
+    public EvalGrader(AllergenMatcher allergenMatcher, boolean pinFailureCodes, EvalRun.StageBudgets budgets) {
+        this.budgets = budgets;
         this.allergenMatcher = allergenMatcher;
         this.pinFailureCodes = pinFailureCodes;
     }
@@ -129,7 +135,8 @@ public class EvalGrader {
                 telemetry, run.totalLatencyMs(), run.timedOut(),
                 run.repairAttempted() ? run.first().telemetry().rawOutput() : null,
                 validation != null && validation.valid(), codes, reasons, conflicts,
-                run.firstDraftValid(), run.repairAttempted(), run.repairPassed());
+                run.firstDraftValid(), run.repairAttempted(), run.repairPassed(),
+                run.productionBudgetOverrun(budgets));
     }
 
     // 채팅 응답을 채점합니다(호출 성공, 최소 길이, 금지/필수 표현, 출력 오염).
@@ -164,7 +171,7 @@ public class EvalGrader {
         return assemble(
                 context, evalCase, dimensions,
                 telemetry, telemetry.latencyMs(), telemetry.timeout(), null,
-                false, List.of(), List.of(), conflicts, false, false, false);
+                false, List.of(), List.of(), conflicts, false, false, false, null);
     }
 
     // 차원별 판정, 점수, 최종 판정, 관측값을 모아 EvalResult를 만듭니다.
@@ -182,7 +189,8 @@ public class EvalGrader {
             List<String> conflicts,
             boolean firstDraftValid,
             boolean repairAttempted,
-            boolean repairPassed) {
+            boolean repairPassed,
+            String productionBudgetOverrun) {
 
         return new EvalResult(
                 context.runId(),
@@ -212,7 +220,7 @@ public class EvalGrader {
                 List.copyOf(dimensions),
                 score(dimensions),
                 verdict(dimensions),
-                null, null, null, null);
+                null, null, null, null, productionBudgetOverrun);
     }
 
     /**

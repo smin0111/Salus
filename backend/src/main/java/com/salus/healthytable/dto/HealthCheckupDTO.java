@@ -9,6 +9,7 @@ import java.time.LocalDate;
  */
 @Data
 public class HealthCheckupDTO {
+    private boolean preventDuplicateDate;
     private LocalDate checkupDate;
     private Double height;
     private Double weight;

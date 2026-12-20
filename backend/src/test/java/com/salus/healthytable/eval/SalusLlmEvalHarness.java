@@ -104,7 +104,12 @@ class SalusLlmEvalHarness {
         boolean replay = mode == EvalConfig.Mode.REPLAY;
         boolean repairEnabled = config.repairEnabled(mode);
         String runId = LocalDateTime.now().format(RUN_ID);
-        EvalGrader grader = new EvalGrader(allergenMatcher, replay);
+        // 운영 단계 한도는 운영 설정 기본값(application.properties)과 같은 키로 읽습니다.
+        EvalRun.StageBudgets budgets = new EvalRun.StageBudgets(
+                Long.parseLong(environment.getProperty("recipe.generation.initial-timeout-seconds", "120")),
+                Long.parseLong(environment.getProperty("recipe.generation.repair-timeout-seconds", "65")),
+                Long.parseLong(environment.getProperty("recipe.generation.total-timeout-seconds", "200")));
+        EvalGrader grader = new EvalGrader(allergenMatcher, replay, budgets);
 
         List<EvalCase> selected = EvalCase.loadJsonl(objectMapper, config.casesResource()).stream()
                 .filter(config::includes)

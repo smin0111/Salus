@@ -162,6 +162,28 @@ class AllergenMatcherTest {
     }
 
     @Test
+    @DisplayName("우유 알레르기가 밀크초콜릿·화이트초콜릿·밀크티·밀크셰이크를 잡고, 식물성 우유 대체품은 잡지 않는다")
+    void milkAllergyCatchesMilkChocolateAndMilkDrinks() {
+        // 띄어 쓴 복합어는 이웃 낱말을 이어 붙여 봅니다. "아몬드 밀크 티백"처럼 우연히 "밀크티"가 되는 표기는 잡히는데,
+        // 모르면 안전하지 않다는 규칙상 덜 잡는 쪽보다 낫다고 보고 받아들였습니다.
+        // 2026-11-15 README 정리 중 발견: '밀크'는 코코넛밀크 오탐 때문에 사전에서 빠져 있어 화이트초콜릿·밀크티가 그대로 남음.
+        for (String ingredient : List.of("밀크초콜릿 100g", "화이트초콜릿 50g (녹이기)", "밀크초코칩 30g", "화이트초코 1/2컵",
+                "밀크티 파우더 2큰술", "바닐라 밀크쉐이크 1잔", "밀크셰이크",
+                "화이트 초콜릿 50g", "밀크 초콜릿 칩 30g", "밀크 티 파우더 1큰술", "바나나 밀크 셰이크")) {
+            assertThat(matcher.conflicts("우유", ingredient))
+                    .withFailMessage("우유 알레르기가 '%s'를 잡지 못했습니다", ingredient)
+                    .isTrue();
+        }
+        for (String ingredient : List.of("코코넛밀크 200ml", "아몬드밀크 1컵", "오트밀크 200ml", "다크초콜릿 70% 50g",
+                "밀가루 200g", "밀키트 1팩", "오트 라떼 1잔", "두유 라테 200ml",
+                "코코넛 밀크 200ml", "아몬드 밀크 1컵", "다크 초콜릿 30g", "밀크 1컵 대신 두유", "코코넛 밀크, 티백 2개", "아몬드 밀크. 티 1잔", "코코넛 밀크\n티백 2개")) {
+            assertThat(matcher.conflicts("우유", ingredient))
+                    .withFailMessage("우유 알레르기가 '%s'를 잘못 잡았습니다", ingredient)
+                    .isFalse();
+        }
+    }
+
+    @Test
     @DisplayName("대두 알레르기가 장류와 두부를 잡는다")
     void soyAllergyCatchesFermentedAndTofu() {
         for (String ingredient : List.of("두부 1모", "된장 1큰술", "간장 2큰술", "두유 200ml", "유부 5장")) {
@@ -231,5 +253,16 @@ class AllergenMatcherTest {
                 List.of("우유", "밀", "땅콩"),
                 List.of("크림파스타", "생크림 200ml", "파스타면 200g"));
         assertThat(conflicts).containsExactlyInAnyOrder("우유", "밀");
+    }
+
+    // 2026-12-17 사용자 지정: 새우 알레르기의 김치는 새우젓 확인과 비건 김치를 권하는 전용 문장, 다른 재료는 일반 문구.
+    @org.junit.jupiter.api.Test
+    void labelCheckNoticeUsesDedicatedSentenceForShrimpKimchi() {
+        AllergenMatcher matcher = matcher();
+        org.assertj.core.api.Assertions.assertThat(matcher.labelCheckNotices("새우", java.util.List.of("김치")))
+                .containsExactly("새우 알레르기가 있으시면 김치의 젓갈(새우젓) 성분을 꼭 확인해 주세요. 시판 김치에는 새우젓이 들어간 경우가 많아요. 비건(채식) 김치나 새우젓을 넣지 않은 김치를 고르시되, 어느 쪽이든 원재료와 알레르기 표시에서 새우 함유 여부를 확인해 주세요.");
+        org.assertj.core.api.Assertions.assertThat(matcher.labelCheckNotices("밀", java.util.List.of("간장")))
+                .containsExactly("간장은 제품이나 만드는 곳에 따라 밀 성분이 들어 있을 수 있어요. 드시기 전에 원재료 표시를 확인해 주세요.");
+        org.assertj.core.api.Assertions.assertThat(matcher.labelCheckNote("밀", "간장")).isEmpty();
     }
 }

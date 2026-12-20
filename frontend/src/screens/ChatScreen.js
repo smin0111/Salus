@@ -7,7 +7,7 @@ import * as Speech from 'expo-speech'; // 음성 읽기 기능
 import { colors } from '../theme/colors';
 import config from '../config';
 import { useAuth } from '../context/AuthContext';
-import { debugLog } from '../utils/logger';
+import { debugLog, describeError } from '../utils/logger';
 import { getGuestSearchId } from '../utils/guestSearchId';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
@@ -629,6 +629,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const [mealSaving, setMealSaving] = useState(false);
     const [mealSaveError, setMealSaveError] = useState(null);
     const mealSaveRequest = useRef(null);
+    // 이미 채워진 끼니를 바꾸기 전 확인 문구입니다. 날짜·끼니·메뉴가 바뀌면 다시 확인합니다.
+    const [mealReplaceNotice, setMealReplaceNotice] = useState(null);
+    useEffect(() => { setMealReplaceNotice(null); }, [targetDate, targetMealType, selectedRecipeToAdd]);
 
     // 음성 읽기(TTS) 상태
     const [speakingMessageId, setSpeakingMessageId] = useState(null);
@@ -660,7 +663,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                     }
                 }
             } catch (e) {
-                debugLog("Voice fetch failed", e);
+                debugLog("Voice fetch failed", describeError(e));
             }
         };
 
@@ -731,7 +734,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             setSessionsStatus('ready');
         } catch (error) {
             if (fetchEpoch !== authEpochRef.current) return;
-            debugLog('Failed to fetch chat sessions:', error.message);
+            debugLog('Failed to fetch chat sessions:', describeError(error));
             setSessionsStatus('error');
         }
     };
@@ -793,7 +796,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         } catch (error) {
             if (isAuthError(error)) return;
             if (!isCurrentLoad()) return;
-            debugLog('Failed to load chat session:', error.message);
+            debugLog('Failed to load chat session:', describeError(error));
             setSessionLoadFailureId(sessionId);
         } finally {
             if (loadToken === loadSessionSeqRef.current) setLoadingSessionId(null);
@@ -956,7 +959,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 `${config.API_BASE_URL}/activities/log`,
                 { isAi: true },
                 { headers: token ? { Authorization: `Bearer ${token}` } : {}, _salusAuthGeneration: requestGeneration }
-            ).catch(e => debugLog('AI activity log failed:', e.response?.status || e.code));
+            ).catch(e => debugLog('AI activity log failed:', describeError(e)));
         }
 
         try {
@@ -1065,7 +1068,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') {
                 return;
             }
-            debugLog('Chat response failed:', error.response?.status || error.code);
+            debugLog('Chat response failed:', describeError(error));
             if (isCurrentSend()) {
                 const sendFailure = error?.request && !error?.response
                     ? '연결이 끊겨 답변을 확인하지 못했어요.'
@@ -1246,6 +1249,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         setSelectedRecipeToAdd(title);
         setRecipeDetails({ title: title, fullText: text, recipe });
         setMealSaveError(null);
+        setMealReplaceNotice(null);
         setModalVisible(true);
     };
 
@@ -1261,14 +1265,57 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             setMealSaveError('메뉴 이름을 입력해 주세요.');
             return;
         }
+        // "YYYY-MM-DD" 날짜 키는 기기 현지 날짜로 만듭니다(식사 기록 화면과 같은 기준).
+        // toISOString()은 UTC라 한국 시간 오전 9시 이전에 저장하면 전날로 기록됐습니다(2026-10-31 로컬 확인).
+        const dateKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
+
+        // 서버는 같은 날짜·끼니에 기록이 있으면 묻지 않고 바꿉니다. 처음 누르면 기존 기록을 확인하고,
+        // 다른 메뉴가 있거나 확인하지 못했으면 알리고 한 번 더 눌러야 저장합니다(확인 실패를 "빈 끼니"로 보지 않음).
+        if (!mealReplaceNotice) {
+            const check = {};
+            mealSaveRequest.current = check;
+            setMealSaving(true);
+            setMealSaveError(null);
+            let existing = null;
+            let checkFailed = false;
+            try {
+                const { data } = await axios.get(`${config.API_BASE_URL}/meallogs`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                    _salusAuthGeneration: requestGeneration,
+                });
+                // 항목 형식까지 확인합니다. 날짜 모양이 다르거나 끼니 값이 글자가 아니면 "빈 끼니"가 아니라 확인 실패입니다.
+                const wellFormed = Array.isArray(data) && data.every(log => log && typeof log === 'object'
+                    && typeof log.recordDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(log.recordDate));
+                if (!wellFormed) throw new Error('unexpected meal logs');
+                const sameDay = data.filter(log => log.recordDate === dateKey);
+                if (sameDay.length > 1) throw new Error('duplicate meal log date');
+                // 서버는 빈 끼니도 null로 담아 보냅니다(생략 설정 없음). 필드가 아예 없으면 읽지 못한 응답으로 봅니다.
+                if (sameDay[0] && !Object.prototype.hasOwnProperty.call(sameDay[0], targetMealType)) throw new Error('missing meal field');
+                const value = sameDay[0]?.[targetMealType];
+                if (value != null && typeof value !== 'string') throw new Error('unexpected meal value');
+                existing = typeof value === 'string' && value.trim() ? value.trim() : null;
+            } catch (error) {
+                checkFailed = true;
+            }
+            if (mealSaveRequest.current !== check) return;
+            mealSaveRequest.current = null;
+            setMealSaving(false);
+            if (latestRequestGeneration.current !== requestGeneration) return;
+            const slotLabel = targetMealType === 'breakfast' ? '아침' : targetMealType === 'lunch' ? '점심' : '저녁';
+            if (checkFailed) {
+                setMealReplaceNotice(`기존 ${slotLabel} 기록을 확인하지 못했어요. 이미 기록이 있으면 이 메뉴로 바뀌어요. 그래도 저장할까요?`);
+                return;
+            }
+            if (existing && existing !== menuName) {
+                setMealReplaceNotice(`이 날 ${slotLabel}에는 이미 ‘${existing}’이(가) 기록돼 있어요. 이 메뉴로 바꿔서 저장할까요?`);
+                return;
+            }
+        }
+
         const request = {};
         mealSaveRequest.current = request;
         setMealSaving(true);
         setMealSaveError(null);
-
-        // "YYYY-MM-DD" 날짜 키는 기기 현지 날짜로 만듭니다(식사 기록 화면과 같은 기준).
-        // toISOString()은 UTC라 한국 시간 오전 9시 이전에 저장하면 전날로 기록됐습니다(2026-10-31 로컬 확인).
-        const dateKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
 
         // 기준이 확인된 1인분 열량만 기록합니다. 예전 카드의 기준 미확인 열량은 비워 둡니다.
         const perServing = recipeDetails.recipe?.caloriesPerServing;
@@ -1715,6 +1762,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                             ))}
                         </View>
 
+                        {!!mealReplaceNotice && <Text accessibilityRole="alert" style={styles.mealReplaceNotice}>{mealReplaceNotice}</Text>}
                         {mealSaveError && <Text accessibilityRole="alert" style={styles.mealSaveError}>{mealSaveError}</Text>}
                         <View style={styles.modalActions}>
                             <TouchableOpacity accessibilityRole="button" disabled={mealSaving} onPress={() => setModalVisible(false)} style={styles.cancelButton}>
@@ -1722,7 +1770,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                             </TouchableOpacity>
                             <TouchableOpacity accessibilityRole="button" accessibilityState={{ busy: mealSaving }} disabled={mealSaving}
                                 onPress={confirmAddToPlan} style={[styles.confirmButton, mealSaving && { opacity: 0.65 }]}>
-                                <Text style={styles.confirmButtonText}>{mealSaving ? '저장 중…' : '저장'}</Text>
+                                <Text style={styles.confirmButtonText}>{mealSaving ? '저장 중…' : mealReplaceNotice ? '바꿔서 저장' : '저장'}</Text>
                             </TouchableOpacity>
                         </View>
                     </View>
@@ -2156,6 +2204,7 @@ const styles = StyleSheet.create({
     titleInput: { fontSize: 16, color: colors.text, fontWeight: 'bold', borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: 4, marginBottom: 8 },
     recipePreviewHint: { fontSize: 12, color: colors.textSecondary, marginTop: 4 },
     mealSaveError: { color: colors.error, fontSize: 14, marginTop: 12 },
+    mealReplaceNotice: { color: colors.warning, fontSize: 14, lineHeight: 20, marginTop: 12 },
     recipePreview: { fontSize: 16, color: colors.text, fontWeight: '500' },
     inputLabel: { fontSize: 14, fontWeight: 'bold', color: colors.textSecondary, marginBottom: 8, marginLeft: 4 },
     selectionRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },

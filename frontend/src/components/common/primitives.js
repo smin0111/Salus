@@ -177,11 +177,12 @@ export function SourceBadge({ status = 'unknown', label }) {
 }
 
 // 라벨, 오류 문구, 도움말을 포함한 텍스트 입력창. 오류가 있으면 도움말 대신 오류를 보여 줍니다.
-export function Input({ label, error, help, style, inputStyle, ...props }) {
+export function Input({ label, error, help, style, inputStyle, inputRef, ...props }) {
   return (
     <View style={[styles.inputGroup, style]}>
       {!!label && <Text style={styles.inputLabel}>{label}</Text>}
       <TextInput
+        ref={inputRef}
         accessibilityLabel={props.accessibilityLabel || label}
         placeholderTextColor={color.textSubtle}
         style={[styles.input, error && styles.inputError, inputStyle]}
