@@ -1,0 +1,305 @@
+# Salus 기능 점검표 · 76개 항목 재조사
+
+2026-12-20 KST · 52a68f9와 미커밋 변경 포함 · 웹 베타 기준 · 최초 점검 12월 19일
+
+## 지금 결정할 일
+
+**검진 기록 정정·삭제와 이력 비교를 웹 베타 기준으로 확인했다.** 다음 우선순위는 A03~05의 건강정보 조회 실패, 안전 회귀와 계정 전환이다. H09의 답변별 개인화 근거는 여전히 남아 있다.
+
+| 구분 | 완료 / 전체 | 완료율 | 검증 대기 | 부분 구현 | 미착수 |
+|---|---:|---:|---:|---:|---:|
+| P0 공통 | 3 / 14 | 21.4% | 8 | 3 | 0 |
+| P0 조건부 | 0 / 13 | 0.0% | 9 | 4 | 0 |
+| P1 | 8 / 31 | 25.8% | 1 | 20 | 2 |
+| P2 | 0 / 12 | 0.0% | 0 | 2 | 10 |
+| P3 | 0 / 6 | 0.0% | 0 | 0 | 6 |
+| 합계 | 11 / 76 | 14.5% | 18 | 29 | 18 |
+
+**분모는 서비스 전체 개발량이 아니라 기존 점검표의 인수 조건 76개다.** 이미 작동하던 회원·피드·주문도 여러 상황을 묶은 기준 하나가 남으면 완료 수에는 넣지 않았다. 검증 대기는 주요 구현을 찾았지만 해당 시나리오의 증빙이 더 필요한 항목이다. 부분 구현은 동작·정책 중 빠진 것이 있다. 미착수는 해당 목표의 전용 구현을 확인하지 못한 항목으로, 관련 기반 기능이 있을 수 있다. 네 상태는 중복 없이 한 번씩 집계한다.
+
+## 영역별 완료율
+
+| 구분 | 완료 / 전체 | 완료율 | 검증 대기 | 부분 구현 | 미착수 |
+|---|---:|---:|---:|---:|---:|
+| 건강정보·검진 | 7 / 12 | 58.3% | 1 | 4 | 0 |
+| 식사 기록 | 3 / 5 | 60.0% | 0 | 2 | 0 |
+| 내 레시피 | 0 / 4 | 0.0% | 1 | 2 | 1 |
+| 회원·개인정보 | 0 / 9 | 0.0% | 4 | 5 | 0 |
+| AI 채팅·응답 | 0 / 5 | 0.0% | 2 | 3 | 0 |
+| 운영·품질·지원 | 1 / 8 | 12.5% | 1 | 5 | 1 |
+| 피드·신고 | 0 / 7 | 0.0% | 4 | 3 | 0 |
+| 결제·구독 | 0 / 7 | 0.0% | 3 | 4 | 0 |
+| 음성·앱 | 0 / 3 | 0.0% | 2 | 0 | 1 |
+| 커뮤니티 확장 | 0 / 8 | 0.0% | 0 | 1 | 7 |
+| 생활·건강 확장 | 0 / 5 | 0.0% | 0 | 0 | 5 |
+| 회원 간 채팅 | 0 / 3 | 0.0% | 0 | 0 | 3 |
+| 합계 | 11 / 76 | 14.5% | 18 | 29 | 18 |
+
+완료 판정은 현재 구현과 기존 웹 모의 검증·단위 시험 기록을 함께 봤다. 모바일 실기기는 V02로 따로 관리한다. 세부 범위는 다음과 같다.
+
+- A14 프론트 로그 정리는 완료됐다. 원래 항목에는 외부 전송과 삭제 기준도 들어 있다.
+- D05 일·주·월 및 0과 미상 구분은 승인된 범위에서 완료됐다. 원안의 인분 변경과 호출 횟수는 남겨 두었다.
+- D09 알레르기 재확인은 완료됐다. ‘현재 등록한 제한’에 식단 제한도 포함한다고 해석했다. 알레르기만으로 좁히면 완료는 12/76(15.8%)이다.
+- H04의 불확실 입력은 후보 밖·미완성 입력 안내를 기준으로 삼았다. 사전 밖 용어의 실제 판정은 별도다. D03은 개별 관리 기준을 통과했지만 삭제 후 재전송 결함도 V40부터 차단한다. 적용 전에 이미 삭제된 간식의 요청 번호는 복구할 수 없다.
+
+## 권장 개발 순서
+
+1. **기록 교정과 복구** · A02와 H06~08을 검증했고 D03의 삭제 후 재전송을 차단했다. A03~05의 실패·계정 분리 검증을 이어간다.
+2. **공개 전 공통 확인** · A07~10 메일·연동·동의·탈퇴, A11~12 관리자·복원, A14 외부 전송을 확인한다. A13과 U04는 함께 다룬다. 오래 걸리는 요청에서 취소 후 질문이 복원되는지 본다. 음성이 켜져 있다면 V01도 이 단계에서 진행한다.
+3. **매일 쓰는 경로** · D02 끼니 이동·양 수정 → D05 통계 → D06 전체 검색 → D07~09 편집·저장·재확인. H01·H03·H05·H09와 U01~06은 가입 직후 입력과 복구 흐름에서 검증한다. U11·U12는 화면별로 함께, U09·10·13은 공개 범위에 맞춰 준비한다.
+4. **기능별 공개 조건** · 피드는 F01~05와 U08·C09, 결제는 B01~06과 U07, 앱은 V02를 완료한 뒤 각자 공개를 판단한다. 12월 16일 기록은 피드·결제 꺼짐과 음성 켜짐이다. 이번에 운영 설정을 조회하거나 바꾸지 않았다.
+5. **확장** · C01~03 프로필·팔로우 → C04~05 인기 추천 실험 → C06 작성자 랭킹 → C07~08 알림·탐색 순을 권한다. E01~03은 반복 사용 수요로 결정한다. M01~03 회원 채팅은 차단·신고 운영이 준비된 뒤 검토한다. M04~06은 수요 검증 후 결정한다. P2·P3를 모두 기다리지 않고 기본 기록·복구가 안정되면 LLM 품질 개선에 집중한다.
+
+## 단순한 화면을 위한 규칙과 적용안
+
+[이모기 #6](https://www.instagram.com/reel/DgPGFBDT9uA/)의 2초 로딩 비교와 [#26](https://www.instagram.com/leem0gi/reel/DhFM6YdtGfk/)의 기간 전환 예시를 확인했다. 목록의 틀을 유지하고 선택 변화에만 짧게 반응하는 방향을 제안한다. [토스 UX Writing](https://toss.tech/article/design-motivation)의 한 화면 한 메시지, [NNgroup 영상 설명](https://www.youtube.com/watch?v=qlKWPNgPjmw)의 보조 선택지 단계적 공개, [Apple Design 세션](https://developer.apple.com/videos/play/wwdc2026/250/)의 시각적 위계와 명확한 조작 단서를 함께 참고했다. 아래는 구현 전 제안이다.
+
+| 화면 | 먼저 보일 것 | 다음 동작과 실패 처리 |
+|---|---|---|
+| 첫 방문·채팅 U01·04 | 질문 한 줄과 보내기. 예시는 두 개까지 | 로그인 뒤 작성문 복원. 생성 중 서버가 확인한 상태와 중단 표시. 시간 초과 시 질문 편집 후 재전송. 가짜 진행률과 미검증 초안은 숨김 |
+| 검진 A01·02·H06 | 검진일, 입력값과 단위, 저장 버튼 하나 | 선택 수치만 펼치기. 첫 오류로 이동. 예시 배지·복귀·의료 안내는 항상 보이게 하고 예시 저장은 계속 차단 |
+| 건강 H02·04 | 선택한 항목과 개수, 대표 후보, 검색 | 전체 목록은 펼치기. 미추가 글자·등록 실패·조회 불가를 해당 입력 옆에 표시. 알레르기 경고는 접지 않기 |
+| 달력 D02·05 | 오늘 끼니와 ‘식사 추가’. 예를 들어 ‘기록한 2끼 합계 820 kcal’ | 일부 미상이면 ‘열량을 아는 1끼 450 kcal · 1끼 미상’. 직접 입력을 기본으로 하고 최근·저장본·추천은 한 단계에서 선택. 주·월 전환은 선택 표시만 이동 |
+| 내 레시피 D06·09 | 검색과 제목, 알레르기 결과 | 출처와 편집은 상세로. 확인 실패와 겹침은 본문 위에 유지. 실패 시 다시 확인 제공 |
+| 피드 F05·C04 | 최신·인기와 글 목록 | 첫 조회만 실제 크기와 같은 자리 표시. 새로고침은 기존 글 유지. 빈 목록·실패·준비 중을 구분해 재시도 제공 |
+| 계정·결제 B05·U07 | 상품·금액·주기·현재 상태 | 결과가 불확실할 때는 ‘주문 확인’을 강조하고 중복 주문 방지. 해지와 환불은 별도 경로 |
+
+**공통 제안** · 한 화면에 강조색 버튼 하나, 여백 8·16·24, 본문 16, 터치 영역 48 이상을 기본안으로 쓴다. 움직임 줄이기 설정에서는 정적으로 전환한다. 360px 폭·글자 200%·키보드·다크 모드에서 가림과 초점 복귀를 확인한다. 변경 전후로 한 끼 기록까지의 탭 수, 중단 뒤 재전송 성공률, 미완성 검색어 저장 건수와 이탈을 비교한다. 입력 원문은 수집하지 않는다.
+
+## 읽는 법
+
+원본 ID·제목·인수 문구를 유지했다. 체크한 항목만 완료다. 파일명은 frontend/src 아래 screens·components·components/health·navigation·features/health 또는 backend/src/main/java/com/salus/healthytable 아래 controller·service·security 기준이다. LAUNCH_GATE.md는 docs/ops, handoff.md는 로컬 .codex-review의 이전 검증 기록이다. 미착수 근거는 가장 가까운 기존 경로와 아래 API 목록을 함께 대조한다.
+
+## P0 · 일반 공개 전 공통 확인
+
+- [x] A01 검진 예시 분리 · 예시는 체험 화면 안에만 두고 저장·추천에는 보내지 않는다. 예시를 일부 고쳐도 실기록과 섞이지 않고 기존 초안으로 돌아올 수 있다.
+  - **완료** · 예시 수정·반복 중 저장 차단, 복귀 시 원래 작성분과 수동 BMI 복원. 모의 웹 확인. 근거 · HealthCheckupScreen.js:197–246,426 · handoff.md:195
+- [x] A02 검진 오입력 복구 · 본인이 기록을 정정·삭제하고 최신 분석과 다음 채팅에 반영되는지 확인한다. 마지막 기록 삭제 시 자료 없음으로 표시한다.
+  - **완료** · 본인 이력의 정정·삭제, 타 회원 차단, 이전 버전 거절, 삭제한 요청 차단을 확인했다. 최신 분석과 다음 채팅에 전달할 검진 정보가 갱신되고 마지막 삭제 후 빈 상태로 돌아간다. 근거 · CheckupHistoryService.java:79–98 · HealthCheckupMySqlIT.java:113–171 · HealthCheckupScreen.js:328–377
+- [ ] A03 건강정보 실패 경로 · 미입력, 명시한 제한, 읽기 실패, 해석 불가를 구별한다. 실패 시 개인화 추천을 보류하고 재시도 후에만 재개한다.
+  - **검증 대기** · 조회 실패 시 개인화 중단 경로가 있다. 일부만 깨진 응답과 미등록 표현, 복구 후 재시도를 화면부터 응답까지 재현한다. 근거 · ChatSafetyContextService.java:82–109 · ChatService.java:213 · HealthScreen.js:19–25
+- [ ] A04 안전 회귀 · 등록 알레르기와 ‘빼고’ 요청, 대체 재료, 후속 수정, 저장 카드 재사용을 함께 검증한다. 불명확한 원재료를 안전하다고 표시하거나 미검증 초안을 노출한 사례가 없도록 한다.
+  - **검증 대기** · 12월 19일 실측 12/12는 일부 사례다. 현 버전에서 대체재·후속 수정·저장본까지 한 흐름으로 재검증한다. 근거 · LAUNCH_GATE.md:94–96 · MyRecipeAllergyCheckService.java:44–74
+- [ ] A05 계정 경계 · 같은 브라우저에서 A 로그아웃 후 B 로그인, 뒤로 가기, 늦은 응답, 만료·재로그인을 거쳐도 A의 채팅·검진·식단·결제 상태가 B 화면에 남지 않는다.
+  - **검증 대기** · 두 계정의 뒤로 가기·늦은 응답은 모의 웹 통과. 검진 분석·결제·만료 후 재로그인이 남았다. 근거 · AppNavigator.js:514,676 · handoff.md:201–203
+- [x] A06 DB 검증 · 격리 MySQL에서 신규 설치와 V37→V38 적용, 엔티티 검증, CI의 *MySqlIT를 실행한다. 회원·결제·공유 경합 및 중복 저장 결과를 남긴다.
+  - **완료** · 격리한 신규 DB와 V37→V38→V40 업그레이드 DB에서 각각 Hibernate 검증과 MySQL 통합 테스트 16개 클래스 110건이 모두 통과했다. 기존 회원과 토큰의 세션 버전 0, 기존 검진 체중 유지와 수정 버전 0을 확인했다. 근거 · .github/workflows/ci.yml:45–93 · 아래 검증 기록
+- [ ] A07 이메일 복구 · 테스트 메일로 가입과 재설정, 코드 만료·재사용·재전송 제한을 확인한다. 재설정 직전 두 기기의 기존 토큰을 다시 사용할 수 없는지 검증하고 폼 설명을 맞춘다.
+  - **부분 구현** · 세션 버전 검사 구현. 폼의 기존 토큰 설명을 맞추고 실제 메일과 두 기기에서 무효화를 확인한다. 근거 · EmailAuthForm.js:13,150 · EmailAuthTxHelper.java:235 · JwtAuthenticationFilter.java:93
+- [ ] A08 로그인 연동 · 지원하는 각 소셜 공급자에서 신규·기존·취소·같은 이메일·연결 실패·재인증을 확인한다. 다른 회원과 자동 병합되지 않고 원래 화면으로 복귀해야 한다.
+  - **검증 대기** · 소셜 로그인과 수단 연결 구현. 각 제공자에서 취소·중복 이메일·재인증·복귀를 시험한다. 근거 · LoginScreen.js:39,146 · LoginMethodController.java:61–159
+- [ ] A09 동의 · 필수 누락·연령 미충족·문서 버전 변경·조회 실패 시 서버 저장 제한과 복구를 확인한다. 거절해도 로그아웃·정책·계정 삭제 진입이 가능해야 한다.
+  - **검증 대기** · 버전 검사와 거절 후 계정 접근이 있다. 연령·버전 불일치·조회 장애 시 서버 제한과 복구를 재현한다. 근거 · ConsentScreen.js:30–53,86–87 · AppNavigator.js:595
+- [ ] A10 탈퇴 · 비밀번호/소셜 재인증, 진행 주문 차단과 해소, 구독 갱신 중단, 탈퇴 후 로그인·저장 불가를 확인한다. 건강·검진·대화·기억·파일·공유·신고 사본·백업별 잔존 범위를 정책과 대조한다.
+  - **검증 대기** · 데이터 요약과 탈퇴 경로가 있다. 진행 주문과 구독이 있는 계정으로 처리 후 자료별 잔존 결과를 기록한다. 근거 · UserAccountController.java:41,54 · UserAccountService.java:95–140
+- [ ] A11 운영자 경계 · 공개 호스트에서 관리자·관제 API 분리, 관리자 TOTP 등록·로그아웃·만료, 읽기 전용 역할의 조치 거부를 확인한다.
+  - **검증 대기** · 공개 경로 차단과 TOTP 구현. 배포 환경에서 만료·로그아웃·조회 전용 역할을 대조한다. 근거 · frontend/deploy/nginx.conf:17–19 · AdminAuthController.java:35–75 · AdminModerationController.java:28–33
+- [ ] A12 장애 복구 · 최신 백업을 별도 환경에 복원해 회원·식단 조회까지 점검한다. 암호화한 외부 보관 위치, 보관 기한, 복원 담당자와 장애 공지 수단을 기록한다.
+  - **부분 구현** · V37 임시 복원 기록이 있다. V38 복원 후 실제 조회, 외부 보관·담당자·장애 공지 결정을 마친다. 근거 · LAUNCH_GATE.md:13–15
+- [ ] A13 대기 시간 · 운영과 동일한 제한으로 정상·저전력·동시 요청에서 첫 응답, 전체 지연, 시간 초과율을 측정한다. 취소·시간 초과 시 대기 표시가 끝나고 실패 초안이 저장되지 않아야 한다.
+  - **검증 대기** · 이전 저전력 해제 실측 중앙값 92초, 운영 한도 초과 1건. 동시 요청의 첫 반응·완료·취소 후 저장 여부를 측정한다. 근거 · LAUNCH_GATE.md:94–98 · ChatController.java:256–272
+- [ ] A14 개인정보 노출 점검 · 로그·외부 검색어·오류 수집·공유 미리보기에서 식별자, 건강 원문, 인증값, 결제 정보를 점검한다. 지원에 필요한 최소 항목과 삭제 기준을 정한다.
+  - **부분 구현** · 프론트 오류 로그 허용 목록과 회원 번호·등급 제거 완료. 외부 검색·공유 미리보기·수집 범위와 보존 정책 검토가 남았다. 근거 · utils/logger.js:10–32 · handoff.md:239–240
+
+## P0 · 해당 기능을 열기 전
+
+### 피드
+
+- [ ] F01 공개 범위 확정 · 피드 게시 권리, 출처 제한, 신고·삭제·차단, 신고 사본 보관과 이의제기 창구를 문서·동의 버전·공유 직전 안내에 일치시킨다.
+  - **부분 구현** · 공유 기능은 있으나 게시물 규정과 이의제기 절차, 동의 버전과 공개 직전 안내를 맞춰야 한다. 근거 · TermsScreen.js:53–56 · LAUNCH_GATE.md:18
+- [ ] F02 공개본 검증 · 두 회원으로 직접 작성본과 외부 출처본을 공유한다. 실명·건강 프로필·비공개 메모·비공개 단계가 노출되지 않고 원본 변경과 공유 삭제 결과가 안내와 맞아야 한다.
+  - **검증 대기** · 공유본과 출처별 제한 구현. 두 회원으로 원본 변경 전후 공개 필드와 삭제 결과를 비교한다. 근거 · MyRecipesScreen.js:144–179 · FeedService.java:292
+- [ ] F03 신고 처리 · 게시글과 댓글 신고 → 관리자 검토 → 숨김/기각/해제 → 사용자 재조회까지 확인한다. 직접 링크·인기·답글에도 같은 정책이 적용된다.
+  - **검증 대기** · 신고·운영자 처리 경로가 있다. 기각·숨김·복원 후 답글·직접 링크·인기 목록까지 확인한다. 근거 · FeedController.java:119 · AdminModerationController.java:28–33
+- [ ] F04 차단·제한 · 차단/해제, 삭제된 부모 댓글, 반복 좋아요·신고·공유 재전송을 확인한다. 일치 없음과 확인 불가를 유지하고 새 집계에서도 숨긴 글이 노출되지 않는다.
+  - **검증 대기** · 차단과 집계 제외 구현. 해제·중복 전송·삭제된 부모·확인 불가 상태를 조합 검증한다. 근거 · FeedController.java:126–138 · FeedService.java:215–220 · FeedWriteQuota.java:129
+- [ ] F05 비활성 상태 · 플래그가 꺼지면 상세 링크·공유 요청은 차단되고 메뉴와 소개에 준비 상태가 일치한다. 켜기 전 빈 피드·조회 실패를 구분한다.
+  - **검증 대기** · 비활성 화면과 서버 검사 구현. 꺼진 상태의 소개·메뉴·공유·직접 링크와 빈 목록·실패 표시를 대조한다. 근거 · FeedScreen.js:166–168,662 · FeedService.java:220
+
+### 결제와 월 구독
+
+- [ ] B01 판매 환경 분리 · 설정 누락·꺼짐·테스트·판매 상태에서 상품명, 가격, 기간, 자동결제 여부가 정확하다. 테스트 문구와 실제 채널이 일치한 경우만 주문을 허용한다.
+  - **부분 구현** · 상품 조회와 주문 경로가 있다. 화면의 테스트·판매 구분과 실제 결제 채널이 맞을 때만 주문되는지 보완한다. 근거 · PaymentController.java:30–42 · UpgradeScreen.js:405–412 · LAUNCH_GATE.md:19–20
+- [ ] B02 일회권 · 테스트 채널에서 성공·취소·금액/계정 불일치·중복 클릭·리디렉션 유실·웹훅 중복과 순서 역전을 검증한다. 주문 하나에 이용 기간이 한 번만 반영된다.
+  - **검증 대기** · 주문·검증·웹훅 구현. 테스트 결제사에서 금액 불일치, 응답 유실, 중복·역순 통지를 검증한다. 근거 · PaymentController.java:42–75 · PaymentService.java:115–237
+- [ ] B03 월 구독 · 최초 승인·갱신·말일·실패·재시작·해지 경합·탈퇴를 시험한다. 해지 후 잔여 기간 유지, 다음 청구 없음과 1회권 중복 방지를 확인한다.
+  - **검증 대기** · 구독 등록·활성화·해지 구현. 말일 갱신과 결제 실패, 해지·탈퇴 경합 및 기간 중복을 검증한다. 근거 · MonthlySubscriptionController.java:16–21 · MonthlySubscriptionService.java:51–99,132
+- [ ] B04 환불 운영 · 구독 해지와 환불을 분리한다. 주문 식별 → 접수 → 운영자 처리 → 결제사 결과 대조 → 잔여 기간 반영 → 회원 안내까지 확인한다. 부분 취소 지원 범위를 명시한다.
+  - **부분 구현** · 환불 통지 반영과 구독 해지는 있다. 환불 접수·부분 취소 기준·운영자 대조·회원 안내가 남았다. 근거 · PaymentService.java:43 · MonthlySubscriptionController.java:21 · admin/src/App.jsx:53–59
+- [ ] B05 결과 미확정 · 앱 종료·통신 단절·다른 계정 복귀 시 새 결제 없이 기존 주문을 재조회한다. 장기 미확정 건은 운영자가 찾아 처리할 수 있어야 한다.
+  - **부분 구현** · 재결제 전 상태 확인 구현. 장기 미확정 주문 조회와 계정 전환 후 복구를 마친다. 근거 · PaymentResultScreen.js:57 · UpgradeScreen.js:303–326 · PaymentController.java:65
+- [ ] B06 권한 일치 · 무료·PLUS·만료·환불 직후 검색 한도와 음성 접근을 화면과 서버에서 대조한다. 알레르기 확인은 공통으로 유지한다.
+  - **검증 대기** · 무료·PLUS 구분 구현. 만료와 환불 직후 검색·음성·공통 알레르기 확인을 서버와 화면에서 대조한다. 근거 · UpgradeScreen.js:412 · ChatScreen.js:560–566 · ChatRateLimitService.java:74,119
+
+### 음성·앱 배포
+
+- [ ] V01 음성 · 권한 거부, 마이크 분리, 중간 끊기, 재생 중 재발화, 전사 실패, 다른 회원 카드, 화면 이탈을 재현한다. 녹음 종료와 텍스트 복귀를 확인한다.
+  - **검증 대기** · 웹 음성 경로가 있다. 마이크 권한·분리·이탈·전사 실패와 녹음 종료를 기기에서 확인한다. 근거 · ChatScreen.js:442,560–566 · VoiceCookingController.java:38–91 · LAUNCH_GATE.md:21
+- [ ] V02 앱 배포 전 · iOS·Android 실기기에서 로그인 콜백·키보드·뒤로 가기·저장소·세션·화면 읽기를 점검한다. 지원하지 않는 웹 결제나 음성 진입을 노출하지 않는다.
+  - **검증 대기** · Android 설정 검사가 있다. 양 플랫폼 실기기에서 로그인부터 접근성, 지원하지 않는 진입점까지 확인한다. 근거 · .github/workflows/ci.yml:270 · ChatScreen.js:560–566
+
+## P1 · 먼저 완성할 사용자 경험
+
+### 건강정보와 검진
+
+- [ ] H01 선택형 첫 설정 · ‘피할 재료 등록 / 나중에’로 시작한다. 알레르기와 단순 기피를 설명하고, 미입력을 ‘없음’으로 채우지 않는다.
+  - **부분 구현** · 채팅 안내와 선택 입력이 있다. 첫 방문에서 알레르기·기피를 설명하고 등록과 건너뛰기를 선택하게 한다. 근거 · ChatScreen.js:152 · HealthScreen.js:286–295
+- [x] H02 알레르기 빠른 입력 · 빈 칸에서도 자주 쓰는 후보를 보여 준다. 초성·다른 표기·띄어쓰기 검색과 여러 개 선택, 잘못 선택한 항목 취소를 지원한다.
+  - **완료** · 대표·전체 후보, 초성·별칭·공백 검색, 다중 선택·삭제 지원. 검색어와 낱자는 저장하지 않으며 엔터도 자동 등록하지 않는다. 근거 · profileModel.js:14–18,122–145 · HealthProfileCard.js:54–82,128,188 · HealthScreen.js:146 · handoff.md:241–244
+- [ ] H03 약 이름 찾기 · 제품명·성분명으로 후보를 좁히고 표기·함량·출처를 확인한 뒤 선택한다. 동명이거나 검색이 실패하면 임의 확정하지 않고 직접 입력값을 유지한다.
+  - **부분 구현** · 고정 후보 7개와 직접 입력 지원. 제품·성분·함량·출처 확인과 검색 실패 시 원문 유지가 필요하다. 근거 · profileModel.js:50–57
+- [x] H04 저장 전 확인 · 선택한 항목, 아직 추가하지 않은 입력, 중복·개수 초과, 해석이 불확실한 항목을 구분한다. 두 창의 충돌·저장 실패·이동 취소에서 작성분이 사라지지 않는다.
+  - **완료** · 미추가·후보 밖 문구·제한·변경 표시, 충돌 시 추가분 병합과 삭제 재선택, 이탈 취소·오류 보존을 웹 기준으로 확인. 근거 · HealthScreen.js:90–116,146,216–265 · HealthProfileCard.js:157–193 · AppNavigator.js:232 · handoff.md:249,258
+- [ ] H05 건강 상태·제한·목표 · 카테고리·검색·직접 입력·일괄 선택을 지원한다. 목표와 강제 제한이 겹치면 제한을 유지하고 사용자가 고칠 수 있다.
+  - **부분 구현** · 다섯 범주별 편집 구현. 일괄 선택과 목표·제한 충돌 시 우선순위 설명 및 수정이 남았다. 근거 · profileModel.js:4–8,26–70 · HealthScreen.js:245–265
+- [x] H06 검진 입력 · 날짜 선택, 숫자 키패드, 단위와 오류 위치, 첫 오류 이동, 부분 입력을 점검한다. 입력하지 않은 값을 0으로 채우지 않는다.
+  - **완료** · 웹 날짜 선택·몸무게 범위 오류 시 첫 입력 초점 이동·체중만 저장을 확인했다. 숫자 키패드 설정과 단위 표시, 공백과 0 구분도 확인했다. 네이티브는 날짜 직접 입력이며 실기기 미검증이다. 근거 · HealthCheckupScreen.js:379–387,562–587 · checkupHistory.test.mjs:13–22
+- [x] H07 검진 이력 · 날짜별 조회와 이전 결과 비교, 같은 날 중복 안내를 추가한다. 과거 기록을 나중에 입력해도 최신 분석 기준일이 정확하다.
+  - **완료** · 날짜별 이력, 이전 검진 선택 및 비교, 같은 날 안내, 과거 자료 추가 후 최신 기준 유지 확인. 기존 중복일은 순번으로 구분한다. 구형 클라이언트의 등록 요청은 호환을 위해 중복일을 허용한다. 근거 · CheckupReport.js:59–149 · CheckupHistoryService.java:40–64
+- [x] H08 저장 결과 복구 · 응답 유실 직후 새로고침해도 제출 번호로 결과를 확인한다. 중복 기록이 생기지 않고 데이터가 없을 때와 읽지 못했을 때를 구분한다.
+  - **완료** · 모의 서버에서 저장 후 응답을 끊었다. 직접 확인과 같은 탭에서 웹 앱 재시작 모두 제출 번호를 조회했고 이력은 한 건씩만 늘었다. 이탈 경고가 있는 브라우저 기본 새로고침은 별도 미확인이다. 빈 이력과 잘못된 응답을 구분한다. 근거 · HealthCheckupScreen.js:152–214 · HealthCheckupMySqlIT.java:73–108
+- [ ] H09 개인화 투명성 · 답변에서 참고한 프로필 항목과 검진 기준일을 본인에게만 설명하고 수정으로 연결한다. 반영하지 못한 정보도 구분한다.
+  - **부분 구현** · 건강 주의와 최신 검진 원칙 안내가 있다. 답변별 실제 참고 항목·기준일·미반영 사유와 수정 연결이 남았다. 근거 · ChatScreen.js:140,302 · HealthCheckupScreen.js:420
+
+### 식사 기록과 내 레시피
+
+- [x] D01 직접 기록 · 빈 끼니에서 ‘직접 입력 / 내 레시피 / 추천받기’를 선택한다. 텍스트 한 줄만으로 AI 호출 없이 저장·재조회한다.
+  - **완료** · 빈 끼니에 직접 입력·내 레시피·최근 식사·추천 선택이 있다. AI 없이 저장·재조회 및 충돌 처리를 모의 웹에서 확인. 근거 · CalendarScreen.js:744–850 · MealLogController.java:53 · handoff.md:259
+- [ ] D02 기록 수정 · 메뉴·양·날짜·끼니를 수정한다. 이미 채워진 끼니는 교체 전 확인하며 기존 메뉴와 다른 끼니가 의도치 않게 사라지지 않는다.
+  - **부분 구현** · 채팅 교체 확인과 간식 수정은 완료. 일반 끼니의 메뉴·양·날짜·끼니 이동과 대상 충돌 보호가 남았다. 근거 · ChatScreen.js:1306–1310 · CalendarScreen.js:901–939 · MealLogController.java:53–93
+- [x] D03 간식 · 한 날짜에 두 개 이상 추가하고 하나만 수정·삭제한다. 이미 저장된 간식 묶음도 계속 읽을 수 있어야 한다.
+  - **완료** · 개별 추가·수정·삭제와 기존 묶음 호환. 한 건·마지막 건·묶음 삭제 후 같은 요청 재전송을 거절한다. 다른 회원·날짜 또는 새 요청으로 같은 간식 추가는 가능하다. 근거 · MealLogService.java:175–212,278–294 · MealLogMySqlIT.java:165–202
+- [x] D04 기록 재사용 · 저장한 레시피·최근 식사를 다른 날짜에 기록한다. 원본을 수정해도 과거 기록이 바뀌지 않는다.
+  - **완료** · 내 레시피 및 최근 최대 12개에서 복사한다. 끼니는 이름·알려진 열량, 간식은 이름만 옮긴다. 이탈 직후 저장은 재조회 때 반영될 수 있다. 근거 · CalendarScreen.js:716–833 · handoff.md:271–275
+- [ ] D05 통계 · 열량 미상과 0을 구분하고 인분 변경·삭제·월 경계 후 일/주/월 합계를 비교한다. AI 이용 횟수와 실제 식사 수를 구분한다.
+  - **부분 구현** · 축소 합의한 일·주·월 집계와 미상·0 구분은 완료. 원안의 인분 변경은 D02에 의존하며 AI 활동 일수와 호출 횟수도 구분해야 한다. 근거 · CalendarScreen.js:108–149,1057–1077 · handoff.md:277–281
+- [ ] D06 내 레시피 찾기 · 제목·재료 검색, 즐겨찾기, 최근 수정순과 작성 경로 필터를 제공한다. 더 보기 이전의 전체 저장본을 검색할 수 있다.
+  - **미착수** · 더 보기만 있다. 전체 저장본 대상 제목·재료 검색과 즐겨찾기·작성 경로·정렬을 추가한다. 근거 · MyRecipesScreen.js:456–473 · MyRecipeController.java:33–39
+- [ ] D07 작성·수정 · 빈 재료·순서·인분 오류를 해당 줄에 표시한다. 뒤로 가기와 저장 실패 시 복구하고 다른 창과 충돌하면 변경 전후를 보여 준다.
+  - **부분 구현** · 수정 충돌 시 최신본과 덮어쓰기를 선택한다. 줄별 오류·변경 비교와 이탈 시 초안 복구를 보완한다. 근거 · MyRecipesScreen.js:345–415,587–607
+- [ ] D08 저장 신뢰성 · 같은 카드 연타, 출처 없는 텍스트, 삭제된 원본, 공유 중 삭제를 시험한다. 내 레시피 저장과 식사 기록 성공 표시가 구분된다.
+  - **검증 대기** · 저장과 식사 기록 경로가 분리돼 있다. 연타·출처 누락·삭제·공유 경합을 한 시나리오로 확인한다. 근거 · ChatScreen.js:470–496,1377 · MyRecipesScreen.js:381–398
+- [ ] D09 다시 요리하기 · 예전 저장본 또는 수정한 레시피를 재사용할 때 현재 등록한 제한으로 다시 확인한다. 확인에 실패한 상태를 정상으로 표시하지 않는다.
+  - **부분 구현** · 등록 알레르기 재검사·버전 폐기·확인 불가 처리는 완료. 원안의 ‘등록한 제한’을 식단 제한까지 포함해 집계했다. 저염식 등 별도 제한 재확인은 남았다. 근거 · MyRecipesScreen.js:264–323 · MyRecipeAllergyCheckService.java:44–77 · handoff.md:206–209
+
+### 회원·채팅·운영
+
+- [ ] U01 첫 방문 · 소개에서 게스트 질문→로그인→원래 목표로 복귀한다. 동의나 닉네임 등록 때문에 공유·작성 중인 내용이 사라지지 않는다.
+  - **부분 구현** · 소개 질문을 주소에 넣지 않고 채팅 초안으로 전달한다. 로그인·동의·닉네임을 거치는 공유와 작성 복귀를 완성한다. 근거 · LandingPageScreen.web.js:148–189 · AppNavigator.js:595,704
+- [ ] U02 회원 관리 · 인증 메일 재요청 대기시간과 복구 안내를 제공한다. 이메일 비밀번호 변경, 연결 수단 해제, 전체 기기 로그아웃을 검토하고 마지막 로그인 수단은 보존한다.
+  - **부분 구현** · 인증 재요청과 수단 연결 지원. 대기시간 표시·비밀번호 변경·전체 로그아웃·마지막 수단을 보호하는 연결 해제를 검토한다. 근거 · EmailAuthForm.js:150 · AccountSettingsScreen.js:254 · LoginMethodController.java:61–159
+- [ ] U03 개인정보 관리 · 내 동의 내역·변경일과 철회 시 영향, 항목별 삭제와 내보내기 요청 경로를 제공한다. 건강 원문을 일반 문의에 복사하지 않는다.
+  - **부분 구현** · 현재 동의와 자료 요약이 있다. 변경 내역·철회 영향·선택 삭제와 내보내기 신청을 연결한다. 근거 · ConsentController.java:25–31 · UserAccountController.java:41 · AccountSettingsScreen.js:358–374
+- [ ] U04 채팅 복구 · 중단·429·네트워크 단절 후 마지막 질문을 편집해 재시도한다. 세션 이동 후 늦게 온 답이 다른 방에 나타나지 않는다.
+  - **부분 구현** · 방 이동 후 늦은 응답 차단은 확인. 요청 제한·통신 단절·중단 후 마지막 질문을 편집하고 한 번만 다시 보내게 한다. 근거 · ChatScreen.js:619,1520,1619 · handoff.md:220–222
+- [ ] U05 대화 기억 · 저장 제안의 의미와 실제 저장 항목을 표시한다. 사용자가 조리 경험·선호를 조회하고 취소할 수 있고 삭제 후 새 대화에 반영되지 않는다.
+  - **부분 구현** · 조리 피드백 확인이 있다. 저장된 기억을 보고 취소한 뒤 새 대화에서 빠지는지 확인할 관리 화면이 필요하다. 근거 · ChatController.java:162 · ChatScreen.js:1486
+- [ ] U06 검색·한도 · 게스트·무료·PLUS별 남은 사용량 또는 제한 사유와 다시 쓸 수 있는 시점을 보여 준다. 서버 오류 시 사용량 차감 여부를 검증한다.
+  - **부분 구현** · 한도와 PLUS 설명이 있다. 남은 횟수·재사용 시각을 보여주고 서버 오류 차감 기준을 확인한다. 근거 · ChatRateLimitService.java:74,119 · UpgradeScreen.js:405–412
+- [ ] U07 결제 내역 · 계정에서 상품·주문일·금액·상태·다음 결제일/만료일·영수증 또는 문의 경로를 확인한다. 해지 완료 후 새로고침해도 결과가 유지된다.
+  - **부분 구현** · 이용권 관리와 구독 상태가 있다. 주문별 금액·날짜·영수증·문의와 해지 후 상태 복원을 연결한다. 근거 · AccountSettingsScreen.js:326 · MonthlyPass.js:94–106 · PaymentController.java:30–75
+- [ ] U08 피드 사용성 · 내가 공유한 글과 남긴 댓글을 찾아 삭제한다. 신고 접수 여부와 차단 범위를 안내하고 비공개 메모를 공개 메모와 명확히 구분한다.
+  - **부분 구현** · 게시물·댓글 삭제와 차단이 있다. 내 활동 모아보기와 공개 메모 범위·신고 접수 표시가 남았다. 근거 · FeedScreen.js:642–688,706–846 · FeedController.java:70–138
+- [ ] U09 지원 · 계정·결제·오류 화면에서 문의처, 오류 참조번호, 장애 공지로 연결한다. 운영자는 최소 권한으로 회원·주문 상태와 처리 이력을 조회한다.
+  - **부분 구현** · 정책 링크와 관리자 화면이 있다. 오류 참조번호·공지·건별 회원 및 주문 문의 처리 이력을 연결한다. 근거 · AccountSettingsScreen.js:358 · admin/src/App.jsx:53–59
+- [ ] U10 관리자 · 지표 누락 시 숫자 대신 ‘조회 불가’와 재시도를 표시한다. 별도 관제 화면을 연결할지 대시보드로 통합할지 정하고 권한별 접근을 확인한다.
+  - **부분 구현** · 대시보드와 관제 API가 있다. 지표 누락 표시·재시도와 관제 화면 연결, 역할별 범위를 정한다. 근거 · admin/src/App.jsx:53–59 · admin/src/pages/Dashboard.jsx:11 · MonitorController.java:21
+- [ ] U11 접근성 · 작은 모바일 폭·태블릿·데스크톱에서 글자 확대, 다크 모드, 키보드만 사용, 모달 포커스 복귀, 로딩·빈 화면·오류 재시도를 확인한다.
+  - **부분 구현** · 건너뛰기와 읽기용 이름 일부 구현. 확대·다크 모드·키보드·모달 복귀·빈 화면과 실패를 기기별로 검증한다. 근거 · LandingPageScreen.web.js:165 · CalendarScreen.js:901–903,1006
+- [ ] U12 회귀 자동화 · 최소한 가입/동의, 건강 입력, 기록 수정, 저장, 신고, 주문 복구, 탈퇴를 테스트 계정 기반 웹 시나리오로 반복 가능하게 만든다.
+  - **미착수** · 단위·DB·빌드 작업은 있다. 가입부터 기록·신고·주문 복구·탈퇴까지 반복 가능한 웹 자동화가 남았다. 근거 · .github/workflows/ci.yml:25,45,211,237,270
+- [ ] U13 이용 지표 · 질문 원문 없이 첫 레시피 보기→저장→식사 기록→7일 내 재방문 비율, 입력 중 이탈과 저장 오류를 측정한다. 측정 대상과 보관 범위를 문서화한다.
+  - **부분 구현** · 활동 기록과 관리자 집계가 있다. 원문 없이 저장→기록→재방문 전환과 이탈·오류를 집계하고 보관 기준을 정한다. 근거 · ActivityLogController.java:33,43 · AdminDashboardController.java:35
+
+## P2 · 재방문과 커뮤니티 확장
+
+- [ ] C01 작성자 프로필 · 닉네임과 공개 공유본만 기본 표시한다. 가입 실명·이메일·건강정보·식단 기록은 노출하지 않는다. 차단·탈퇴 시 직접 링크 정책도 적용한다.
+  - **미착수** · 닉네임은 있다. 공개본만 모은 작성자 화면과 차단·탈퇴 시 직접 링크 정책이 필요하다. 근거 · FeedController.java:40–138 · NicknameScreen.js:96–104
+- [ ] C02 팔로워·팔로잉 · 팔로우/해제, 양쪽 목록·수, 팔로워 삭제와 공개 범위를 제공한다. 자기 자신·중복 요청·동시 요청을 처리하고 차단 시 관계를 정리한다.
+  - **미착수** · 차단 관계만 확인했다. 팔로우 양방향 목록·수·삭제·차단 시 정리와 중복 요청 처리가 필요하다. 근거 · FeedController.java:119–138
+- [ ] C03 팔로잉 탭 · 팔로우한 작성자의 최신 공개본만 시간순으로 보여 준다. 팔로우가 없으면 기존 최신 피드로 안내한다. 페이지 이동 사이 삭제·차단도 반영한다.
+  - **미착수** · 기존 최신·인기 탭에 C02 이후 팔로잉 목록을 추가한다. 빈 상태와 페이지 사이 차단 반영이 필요하다. 근거 · FeedScreen.js:642–688 · FeedController.java:46–58
+- [ ] C04 인기 게시글 추천 · 기존 7일 좋아요 순과 비교한다. 최근 고유 반응자 수, 시간 경과, 작성자 쏠림 완화를 실험한다. 취소·반복·자기 반응과 숨김·차단 글을 제외한다.
+  - **부분 구현** · 7일 좋아요 상위 30개와 자기 반응·차단 제외가 있다. 고유 반응자·시간 가중·작성자 다양성을 비교한다. 근거 · FeedService.java:215–220
+- [ ] C05 추천 실험 · 노출 대비 상세 열람·저장과 신고율·작성자 다양성을 함께 비교한다. 표본이 부족하면 기존 정렬을 유지한다. 민감한 프로필 정보는 공개 순위 계산에 쓰지 않는다.
+  - **미착수** · 정렬별 노출과 열람·저장·신고·다양성을 비교할 실험 및 중단 조건이 필요하다. 근거 · FeedController.java:46–58 · ActivityLogController.java:33–43
+- [ ] C06 커뮤니티 랭킹 · 게시글 인기와 구분해 주간 작성자 순위를 시범 제공한다. 공개 참여 선택, 동점 기준, 주간 초기화 시각, 삭제 후 재집계와 비정상 반응 제외를 확인한다.
+  - **미착수** · 현재 집계 대상은 글이다. 작성자 주간 순위는 참여 동의·동점·삭제·반복 반응 기준부터 정한다. 근거 · FeedService.java:215–220
+- [ ] C07 알림함 · 답글·팔로우·신고 처리·이용권 상태를 나눠 읽음과 수신 설정을 제공한다. 차단한 사람이나 삭제된 글의 본문을 노출하지 않는다.
+  - **미착수** · 댓글과 답글 경로가 있다. 통합 알림함·읽음·수신 설정과 차단 시 내용 제거가 남았다. 근거 · AppNavigator.js:96–116 · FeedController.java:88–138
+- [ ] C08 피드 탐색 · 요리명·재료·작성자 검색 및 북마크를 추가한다. 원저작자·출처와 단계 비공개 규칙이 저장 후에도 유지된다.
+  - **미착수** · 목록·상세·좋아요 외 요리명·재료·작성자 검색과 비공개 북마크를 추가한다. 근거 · FeedController.java:46–83
+- [ ] C09 운영 도구 · 반복 신고 대상, 처리 지연, 제재·해제와 이의제기 이력을 확인한다. 신고 수만으로 자동 처벌하지 않고 조치 사유와 권한을 남긴다.
+  - **부분 구현** · 신고 검토와 조치가 있다. 반복 대상·처리 지연·이의제기와 제재 해제 이력을 보완한다. 근거 · AdminModerationController.java:28–33 · admin/src/pages/Moderation.jsx:132,169,317
+- [ ] E01 생활 설정 · 조리 시간·인원·예산·도구·숙련도·기피 식재료를 선택 입력한다. 알레르기·식단 제한과 분리하고 미입력 항목을 강제하지 않는다.
+  - **미착수** · 건강 항목과 별도로 예산·도구·인원·시간·숙련도와 기피를 선택 입력할 구조가 필요하다. 근거 · profileModel.js:4–8
+- [ ] E02 주간 계획과 장보기 · 내 레시피로 주간 끼니를 배치하고 필요한 재료를 합친다. 계획과 실제 섭취를 분리하고 단위가 다른 재료는 임의로 합치지 않는다.
+  - **미착수** · 섭취 기록과 구분되는 계획표·장보기 목록과 단위 처리 규칙이 필요하다. 근거 · MealLogController.java:44–104
+- [ ] E03 알림 설정 · 식사 기록 알림을 사용자가 선택한다. 시간대·방해 금지·해제와 기기 권한 거부를 처리하고 잠금 화면에 건강 정보를 표시하지 않는다.
+  - **미착수** · 기록 알림의 선택·해제, 시간대와 잠금 화면 정책이 필요하다. 근거 · AppNavigator.js:96–116 · AccountSettingsScreen.js:326–374
+
+## P3 · 수요와 운영 여력을 확인한 뒤
+
+- [ ] M01 실시간 채팅 범위 · 우선 상호 동의한 회원 간 1대1 텍스트로 제한하는 안을 검토한다. 수신 거부·연령 정책·보관 기간·신고 열람 범위를 기능보다 먼저 정한다.
+  - **미착수** · 현재는 AI 대화다. 회원 간 메시지 수요와 수신 동의·연령·보관 정책을 먼저 정한다. 근거 · ChatController.java:76–180 · TermsScreen.js:53–56
+- [ ] M02 대화 전송 · 회원별 대화방, 전송 확인·읽음·안 읽은 수, 오프라인 재접속과 메시지 순서를 검증한다. 두 기기에서 재전송해도 한 번만 나타난다.
+  - **미착수** · AI 응답 스트리밍은 구현돼 있다. 회원 간 전송·읽음·오프라인 복구와 중복 방지는 별도 개발이다. 근거 · ChatController.java:96,175–180
+- [ ] M03 대화 보호 · 차단 즉시 양쪽 신규 전송을 중지한다. 제삼자 접근, 도배, 신고 증거 보관, 탈퇴 후 삭제, 알림 미리보기를 검증하기 전에는 공개하지 않는다.
+  - **미착수** · 피드 차단 외 회원 대화의 양방향 전송 제한과 신고·삭제·알림 정책이 필요하다. 근거 · FeedController.java:119–138
+- [ ] M04 검진표 사진 입력 · 보관·폐기 방식과 비용을 먼저 검토한다. 추출된 날짜·수치·단위를 원문과 대조해 사용자가 확정한 값만 저장한다. 읽지 못한 칸은 비운다.
+  - **미착수** · 현재 수동 입력이다. 사진 폐기 원칙과 원문 대조·사용자 확정을 먼저 설계한다. 근거 · HealthCheckupScreen.js:363–420 · HealthCheckupController.java:48
+- [ ] M05 복약·건강 변화 이력 · 필요성을 확인한 뒤 시작·중단·수정 이력을 도입한다. 과거 약과 현재 약의 구분, 정정·삭제와 추천 반영을 검증한다.
+  - **미착수** · 현재 목록 편집만 확인했다. 복약 시작·중단·정정 이력과 적용 시점 구분이 필요하다. 근거 · HealthProfileController.java:44–55 · profileModel.js:50–57
+- [ ] M06 플랫폼 확장 · 앱 내 구매 또는 추가 유료 상품은 웹 결제 성공률·환불 처리 부담·기기별 이용 수요를 확인한 뒤 결정한다.
+  - **미착수** · 웹 결제 운영 데이터가 쌓인 뒤 앱 결제와 추가 상품 도입을 판단한다. 근거 · UpgradeScreen.js:405–412 · PaymentController.java:30–75
+
+## 다시 확인할 때 쓸 시나리오
+
+| 흐름 | 준비 | 통과 기준 |
+|---|---|---|
+| 첫 사용자 | 게스트, 이메일 테스트 계정 | 소개→질문→로그인→동의→선택형 건강 입력→저장→재로그인 조회. 선택 입력을 건너뛰어도 경로 유지 |
+| 기록만 쓰는 사용자 | AI 서버를 사용하지 않는 환경 | 아침 직접 기록→수정→간식 두 개 중 하나 삭제→주·월 보기→다음 날 재사용 |
+| 건강 정보 교정 | 같은 계정 두 창 | 알레르기 동시 편집→충돌→복원, 검진 예시 체험→실제 입력→응답 유실 복구→기록 교정→분석 재조회 |
+| 게시자와 독자 | 회원 2명, 조치 가능·조회 전용 관리자 | 공유→답글→차단→관리자 신고 검토→숨김/복원→삭제. 인기·검색·직접 링크에서 확인 |
+| 결제와 계정 종료 | 외부 테스트 채널과 테스트 계정 | 주문→응답 유실→재조회→권한→환불 또는 구독 해지→탈퇴→갱신·개인자료 잔존 확인 |
+
+## 검증 기록과 한계
+
+- 12월 20일 추가 검증에서 MySQL 8.4.6 임시 인스턴스의 신규 DB와 기존 자료를 넣은 업그레이드 DB에 각각 CI와 같은 `*MySqlIT`를 실행했다. 두 실행 모두 실패·오류·건너뜀 0건이다. Flyway가 이 MySQL 버전에 대해 지원 범위 경고를 출력했다.
+- 같은 이메일의 동시 가입은 회원 한 명, 결제 확인과 웹훅 경합은 주문 한 번, 중복 공유·저장·검진 요청은 한 건만 반영됐다. 근거 · SocialLoginMySqlIT.java:141 · PaymentWebhookMySqlIT.java:157 · FeedMySqlIT.java:164 · UserRecipeMySqlIT.java:127 · HealthCheckupMySqlIT.java:73
+- Expo 웹 빌드와 Node 테스트 27건 통과. 모의 웹에서 검진 정정·삭제와 375px 폭, 부분 입력, 예시 차단·초안 복원, 응답 유실 후 같은 탭에서 앱 재시작을 확인했다. 검진 API와 다음 대화용 검진 정보 구성은 별도 MySQL 통합 테스트로 검증했다. 검진을 지워도 예전 대화는 유지된다.
+- 배포 시 Flyway V39·V40과 2026-12-20 동의 화면을 함께 적용한다. 기존 회원도 다시 동의해야 한다. 이번 작업에서는 배포하지 않았다.
+
+- 12월 20일 backend에서 최종 `mvn -q clean test` 성공. Surefire XML 169개에서 1,915건 중 1,914건 통과, RecipeAccuracyLiveTest 1건 건너뜀, 실패·오류 0건.
+- frontend에서 EXPO_NO_TELEMETRY=1 npx expo export --platform web --output-dir [임시 폴더], admin에서 npm run build -- --outDir [임시 폴더] 성공.
+- 최초 조사에서 모의 웹으로 보았던 예시 저장 가능·빈 끼니의 채팅 직행은 현 코드에서 수정됐다. 이번에는 76개 조건을 코드 및 이전 검증 기록과 대조했다. 이번 추가 검증은 검진 화면에 한정했고 나머지 화면의 클릭 시험은 반복하지 않았다.
+- 미실행 범위는 Redis, 실시간 LLM, 실기기, 실제 회원·메일·결제·피드·음성 연동과 배포·복원이다. 베타 기록은 docs/ops/LAUNCH_GATE.md:12–22,94–98 기준이다.
+
+## 부록 · API 대조표
+
+22개 컨트롤러에서 메서드와 경로가 서로 다른 API 109개를 확인했다. 헤더에 따라 달라지는 채팅 응답은 아래에 두 줄로 표시하고 한 번만 집계했다. 등록 경로 수로 운영 활성 여부를 판단하지 않는다.
+
+| 파일명 (.java) | 선언 행과 경로 |
+|---|---|
+| ActivityLogController | L33 POST /api/activities/log<br>L43 GET /api/activities |
+| AdminAuthController | L35 POST /api/admin/auth/login<br>L43 POST /api/admin/auth/password<br>L49 POST /api/admin/auth/totp/setup<br>L55 POST /api/admin/auth/totp/confirm<br>L62 POST /api/admin/auth/totp<br>L69 GET /api/admin/auth/me<br>L75 POST /api/admin/auth/logout |
+| AdminDashboardController | L27 GET /api/admin/dashboard/auth-check<br>L35 GET /api/admin/dashboard/stats |
+| AdminModerationController | L28 GET /api/admin/moderation/queue<br>L33 GET /api/admin/moderation/targets/{type}/{id}<br>L38 POST /api/admin/moderation/targets/{type}/{id}/actions |
+| AuthController | L65 POST /api/auth/google<br>L74 POST /api/auth/kakao<br>L84 POST /api/auth/naver<br>L94 POST /api/auth/apple<br>L104 GET /api/auth/kakao/callback<br>L115 GET /api/auth/kakao/authorize-url<br>L132 POST /api/auth/nonce<br>L141 POST /api/auth/refresh<br>L160 POST /api/auth/logout<br>L169 GET /api/users/me<br>L241 POST /api/auth/link/cancel |
+| ChatController | L76 GET /api/chat/sessions<br>L96 GET /api/chat/sessions/{sessionId}/messages<br>L124 PATCH /api/chat/sessions/{sessionId}<br>L148 DELETE /api/chat/sessions/{sessionId}<br>L162 POST /api/chat/sessions/{sessionId}/cooking-feedback/{messageId}/confirm<br>L175 POST /api/chat/message<br>L180 POST /api/chat/message<br>L256 POST /api/chat/cancel/{progressId}<br>L272 GET /api/chat/progress/{progressId}<br>L285 POST /api/chat/stt |
+| ConsentController | L25 GET /api/users/me/consents<br>L31 POST /api/users/me/consents |
+| EmailAuthController | L50 POST /api/auth/email/code<br>L63 POST /api/auth/email/signup<br>L78 POST /api/auth/email/login<br>L91 POST /api/auth/email/password-reset |
+| FeedController | L40 GET /api/feed/status<br>L46 GET /api/feed/posts<br>L53 GET /api/feed/posts/popular<br>L58 GET /api/feed/posts/{id}<br>L64 POST /api/feed/posts<br>L70 DELETE /api/feed/posts/{id}<br>L77 PUT /api/feed/posts/{id}/like<br>L83 DELETE /api/feed/posts/{id}/like<br>L88 GET /api/feed/posts/{id}/comments<br>L95 GET /api/feed/comments/{rootId}/replies<br>L101 POST /api/feed/posts/{id}/comments<br>L107 PATCH /api/feed/comments/{commentId}<br>L112 DELETE /api/feed/comments/{commentId}<br>L119 POST /api/feed/reports<br>L126 POST /api/feed/blocks<br>L132 GET /api/feed/blocks<br>L138 DELETE /api/feed/blocks/{blockId} |
+| HealthCheckupController | L50 POST /api/health-checkups<br>L102 GET /api/health-checkups<br>L108 PUT /api/health-checkups/{id}<br>L117 DELETE /api/health-checkups/{id}<br>L125 PUT /api/health-checkups/weight-goal<br>L157 GET /api/health-checkups/latest<br>L166 GET /api/health-checkups/submission<br>L182 GET /api/health-checkups/analysis |
+| HealthProfileController | L44 GET /api/users/me/health-profile<br>L55 PUT /api/users/me/health-profile<br>L72 PATCH /api/users/me/health-profile |
+| LoginMethodController | L61 GET /api/users/me/login-methods<br>L83 POST /api/users/me/kakao-web-auth<br>L105 POST /api/users/me/reauth/email<br>L122 POST /api/users/me/reauth/{provider}<br>L159 POST /api/users/me/login-methods/{provider} |
+| MealLogController | L44 GET /api/meallogs<br>L53 POST /api/meallogs<br>L62 DELETE /api/meallogs/{date}/{slot}<br>L72 POST /api/meallogs/{date}/snacks<br>L82 PATCH /api/meallogs/{date}/snacks/{index}<br>L93 DELETE /api/meallogs/{date}/snacks/{index}<br>L104 GET /api/meallogs/analysis/monthly |
+| MonitorController | L21 GET /api/monitor/stats |
+| MonthlySubscriptionController | L16 GET /api/payments/monthly<br>L17 POST /api/payments/monthly/setup<br>L18 POST /api/payments/monthly/activate<br>L21 POST /api/payments/monthly/cancel |
+| MyRecipeAllergyCheckController | L24 GET /api/my-recipes/{id}/allergy-check |
+| MyRecipeController | L33 GET /api/my-recipes<br>L39 GET /api/my-recipes/{id}<br>L45 POST /api/my-recipes/from-card<br>L51 POST /api/my-recipes<br>L57 PATCH /api/my-recipes/{id}<br>L62 DELETE /api/my-recipes/{id} |
+| NicknameController | L31 GET /api/users/me/nickname/check<br>L37 PUT /api/users/me/nickname |
+| PaymentController | L30 GET /api/payments/plus<br>L36 GET /api/payments/product<br>L42 POST /api/payments/orders<br>L50 POST /api/payments/verify<br>L65 POST /api/payments/reconcile<br>L75 POST /api/payments/webhook |
+| RecipeController | L35 GET /api/recipes |
+| UserAccountController | L41 GET /api/users/me/data-summary<br>L54 DELETE /api/users/me |
+| VoiceCookingController | L38 GET /api/voice-cooking/status<br>L43 POST /api/voice-cooking/prepare<br>L51 GET /api/voice-cooking/recipes/{cardId}<br>L56 POST /api/voice-cooking/recipes/{cardId}/turn<br>L65 POST /api/voice-cooking/recipes/{cardId}/turn<br>L74 POST /api/voice-cooking/transcriptions<br>L91 DELETE /api/voice-cooking/turns/{requestId} |
