@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, Text, View, Platform, useWindowDimensions } from 'react-native';
+import { Modal, SafeAreaView, StyleSheet, Text, View, Platform, useWindowDimensions } from 'react-native';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import axios from 'axios';
 import config from '../config';
 import { debugLog, describeError } from '../utils/logger';
 
+import { createGuestDraft } from '../utils/chatDrafts';
 import ChatScreen from '../screens/ChatScreen';
 import CalendarScreen from '../screens/CalendarScreen';
 import HealthScreen from '../screens/HealthScreen';
@@ -19,7 +20,8 @@ import PaymentResultScreen from '../screens/PaymentResultScreen';
 import AccountSettingsScreen from '../screens/AccountSettingsScreen';
 import PrivacyPolicyScreen from '../screens/PrivacyPolicyScreen';
 import TermsScreen from '../screens/TermsScreen';
-import ConsentScreen from '../screens/ConsentScreen';
+import ConsentScreen, { APP_DOCUMENT_VERSIONS } from '../screens/ConsentScreen';
+import { consentReady } from '../features/account/access';
 import { getConsents } from '../api/consents';
 import NotFoundScreen from '../screens/NotFoundScreen';
 
@@ -281,9 +283,29 @@ export default function AppNavigator() {
   const [nicknameReturn, setNicknameReturn] = useState(null); // { screen, data, cancelScreen, cancelData } | null
 
   // 가입 동의: 로그인하면 서버에 현재 문서 버전에 동의했는지 묻습니다. 동의 전에는 닉네임보다 먼저 동의 화면을 보여 줍니다.
-  // 묻지 못하면(네트워크 오류 등) 화면을 막지 않습니다. 서버가 건강 저장·대화를 403으로 막으므로 동의 없이 저장되지는 않습니다.
+  // 조회에 실패하면 정책·계정 관리·로그아웃을 계속 제공하고 나머지 화면은 재확인을 기다립니다.
   // 대신 동의 화면이 영영 안 뜨지 않도록 다시 묻습니다: 잠시 뒤 최대 2번, 화면을 옮길 때, 서버가 요청을 403으로 막을 때.
-  const [consentState, setConsentState] = useState(null); // { required, versions } | null
+  const sessionKey = JSON.stringify([requestGeneration, user?.id, isLoggedIn]);
+  // 약관을 열어도 현재 이메일 인증 단계와 동의 선택을 유지한다.
+  const [documentView, setDocumentView] = useState(null);
+  const lastDocument = useRef(null);
+  const openDocument = screen => {
+    if (screen !== 'privacy' && screen !== 'terms') return;
+    const view = { screen, owner: sessionKey, origin: currentScreen };
+    if (Platform.OS === 'web') {
+      writeHistory('push', { ...window.history.state, salusDocument: screen }, window.location.href);
+      lastDocument.current = { index: historyIdxRef.current, view };
+    }
+    setDocumentView(view);
+  };
+  const closeDocument = () => {
+    if (Platform.OS === 'web' && window.history.state?.salusDocument) window.history.back();
+    else setDocumentView(null);
+  };
+  const visibleDocument = documentView?.owner === sessionKey && documentView.origin === currentScreen
+    ? documentView.screen : null;
+  const [consentSnapshot, setConsentState] = useState(null);
+  const consentState = consentSnapshot?.owner === sessionKey ? consentSnapshot : null;
   const [consentFetchSeq, setConsentFetchSeq] = useState(0);
   const [consentFailed, setConsentFailed] = useState(false);
   const consentStateRef = useRef(null);
@@ -301,7 +323,12 @@ export default function AppNavigator() {
     getConsents(token)
       .then((response) => {
         if (cancelled) return;
-        setConsentState(response.data);
+        const data = response.data;
+        if (typeof data?.required !== 'boolean' || !data.versions ||
+            !Object.keys(APP_DOCUMENT_VERSIONS).every(key => typeof data.versions[key] === 'string')) {
+          throw new Error('Invalid consent status');
+        }
+        setConsentState({ owner: sessionKey, versions: data.versions, required: !consentReady(data, APP_DOCUMENT_VERSIONS) });
         setConsentFailed(false);
         consentRetryCountRef.current = 0;
       })
@@ -318,7 +345,7 @@ export default function AppNavigator() {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [isLoggedIn, token, consentFetchSeq]);
+  }, [isLoggedIn, token, sessionKey, consentFetchSeq]);
 
   // 동의 여부를 모르는 동안 서버가 403으로 막으면(동의 필요 등) 동의 상태를 다시 묻습니다.
   useEffect(() => {
@@ -327,7 +354,10 @@ export default function AppNavigator() {
       error => {
         // 동의 조회 자체의 403은 제외합니다(다시 물어도 같은 응답이라 계속 반복됨).
         const url = String(error?.config?.url || '');
-        if (error?.response?.status === 403 && consentStateRef.current === null && !url.includes('/consents')) {
+        const needsConsent = error?.response?.data?.message?.includes?.('동의가 필요해요');
+        if (error?.response?.status === 403 && (consentStateRef.current === null || needsConsent)
+            && !url.includes('/consents')) {
+          if (needsConsent) setConsentState(null);
           setConsentFetchSeq(seq => seq + 1);
         }
         return Promise.reject(error);
@@ -347,12 +377,21 @@ export default function AppNavigator() {
   const hasSession = isLoggedIn && Boolean(token);
 
   // 공용 상태 관리 (게스트 또는 API 동기화 기반)
-  const [messages, setMessages] = useState([
-    { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
-  ]);
   const accountScope = useMemo(() => ({ requestGeneration }), [isLoggedIn, user?.id, requestGeneration]);
+  // 편집 중인 레시피는 현재 로그인 세션의 메모리에만 보관한다.
+  const guestDraft = useMemo(() => isLoggedIn ? null : createGuestDraft(requestGeneration),
+    [isLoggedIn, requestGeneration]);
+  const recipeDrafts = useMemo(() => new Map(), [accountScope]);
   const currentAccountScope = useRef(accountScope);
   currentAccountScope.current = accountScope;
+  // 렌더 단계부터 이전 계정의 메시지를 숨기고, 이전 요청이 늦게 끝나도 새 계정에는 쓰지 않는다.
+  const [chatCache, setChatCache] = useState(() => ({ owner: accountScope, data: [] }));
+  const messages = chatCache.owner === accountScope ? chatCache.data : [];
+  const setMessages = useMemo(() => update => setChatCache(previous => {
+    if (currentAccountScope.current !== accountScope) return previous;
+    const before = previous.owner === accountScope ? previous.data : [];
+    return { owner: accountScope, data: typeof update === 'function' ? update(before) : update };
+  }), [accountScope]);
   const [healthCache, setHealthCache] = useState(() => ({ owner: accountScope, data: createEmptyHealthProfile() }));
   const healthProfile = healthCache.owner === accountScope ? healthCache.data : createEmptyHealthProfile();
   const setHealthProfile = data => {
@@ -388,6 +427,11 @@ export default function AppNavigator() {
       historyPathRef.current = window.location.pathname;
 
       const syncPath = event => {
+        if (event) {
+          const last = lastDocument.current;
+          setDocumentView(last && last.index === event.state?.salusIdx &&
+            last.view.screen === event.state?.salusDocument ? last.view : null);
+        }
         // 브라우저 뒤로/앞으로 가기로 편집 중인 화면을 떠나려 하면, 같은 거리만큼 되돌아가 두고 먼저 묻습니다.
         // "나가기"를 고르면 원래 가려던 기록으로 다시 이동합니다. 방문 기록은 지우지 않습니다.
         let nextIdx = event?.state?.salusIdx;
@@ -505,12 +549,10 @@ export default function AppNavigator() {
   // 알레르기 정보가 이전 사용자나 게스트 채팅으로 섞이면 추천 결과와 개인정보 보호가 동시에 깨질 수 있습니다.
   // 토큰은 조건에 넣지 않습니다. 같은 사용자의 토큰 자동 갱신만으로 보던 대화 화면이 비워지면 채팅 화면이 기억하는 대화방과 어긋납니다(ChatScreen과 같은 기준).
   useEffect(() => {
-    setMessages([
-      { id: 1, text: '안녕하세요! 건강한 식탁을 위한 Salus입니다.\n알레르기나 건강 정보를 알려주시면 더 안전한 레시피를 추천해드려요.', sender: 'ai' }
-    ]);
+    setChatCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: [] });
     setHealthCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: createEmptyHealthProfile() });
     setMealCache(previous => previous.owner === accountScope ? previous : { owner: accountScope, data: {}, writeVersion: 0 });
-    setChatPrompt(null);
+    setChatPrompt(previous => previous?.owner === accountScope ? previous : null);
     // 계정이 바뀌면(로그아웃·세션 만료 포함) 이전 계정의 이탈 확인창도 닫습니다.
     setPendingLeave(null);
   }, [accountScope]);
@@ -561,7 +603,7 @@ export default function AppNavigator() {
       document.activeElement?.blur?.();
     }
     if (screen === 'chat' && typeof data?.prompt === 'string' && data.prompt.trim()) {
-      setChatPrompt(data.prompt);
+      setChatPrompt({ owner: accountScope, text: data.prompt });
     }
     setFeedRoute(createFeedRoute(linkedPostId));
     setPaymentId(linkedPaymentId);
@@ -594,12 +636,12 @@ export default function AppNavigator() {
   // 동의 화면은 건너뛸 수 없습니다. 약관·처리방침을 읽는 화면과 소개·결제 결과 화면에서만 잠시 비켜 줍니다.
   // 계정과 개인정보 화면도 비켜 줍니다: 동의하지 않는 기존 회원도 저장된 데이터를 보고 탈퇴할 수 있어야 합니다.
   const CONSENT_PROMPT_EXCLUDED = ['login', 'payment-result', 'about', 'privacy', 'terms', 'not-found', 'account-settings'];
-  const shouldPromptConsent = isLoggedIn && !!consentState?.required && !CONSENT_PROMPT_EXCLUDED.includes(currentScreen);
+  const shouldPromptConsent = isLoggedIn && consentState?.required !== false && !CONSENT_PROMPT_EXCLUDED.includes(currentScreen);
 
 
   // 채팅 화면. 공통 상단 메뉴 안에서는 다른 탭을 보는 동안에도 숨겨 둔 채 유지해 대화·입력·기다리는 답을 잃지 않습니다.
   const renderChat = (active) => (
-    <ChatScreen
+    <ChatScreen key={sessionKey}
       messages={messages}
       setMessages={setMessages}
       healthProfile={healthProfile}
@@ -613,8 +655,9 @@ export default function AppNavigator() {
       onCloseSidebar={() => setIsSidebarOpen(false)}
       newChatRequested={newChatRequested}
       onNewChatHandled={() => setNewChatRequested(false)}
-      pendingPrompt={chatPrompt}
-      onPromptHandled={() => setChatPrompt(null)}
+      guestDraft={guestDraft}
+      pendingPrompt={chatPrompt?.owner === accountScope ? chatPrompt.text : null}
+      onPromptHandled={() => setChatPrompt(previous => previous === chatPrompt ? null : previous)}
       active={active}
       webMode={true}
     />
@@ -625,9 +668,12 @@ export default function AppNavigator() {
     if (shouldPromptConsent) {
       return (
         <ConsentScreen
-          versions={consentState.versions}
-          onAgreed={() => setConsentState({ ...consentState, required: false })}
-          onOpenDocument={(screen) => handleNavigate(screen)}
+          key={sessionKey}
+          versions={consentState?.versions}
+          failed={!consentState && consentFailed}
+          onRetry={() => { setConsentFailed(false); setConsentFetchSeq(n => n + 1); }}
+          onAgreed={() => setConsentState(previous => previous?.owner === sessionKey ? { ...previous, required: false } : previous)}
+          onOpenDocument={openDocument}
           onOpenAccount={() => handleNavigate('account-settings')}
           onLogout={handleLogout}
         />
@@ -645,7 +691,7 @@ export default function AppNavigator() {
           return <NicknameScreen mode="edit" onDone={afterSave} onSkip={afterCancel} />;
         }
       case 'payment-result':
-        return <PaymentResultScreen key={paymentId || ''} paymentId={paymentId} onNavigate={handleNavigate} />;
+        return <PaymentResultScreen key={sessionKey + (paymentId || '')} paymentId={paymentId} onNavigate={handleNavigate} />;
       case 'about':
         return <LandingPageScreen onNavigate={handleNavigate} />;
       case 'privacy':
@@ -657,9 +703,9 @@ export default function AppNavigator() {
       case 'chat':
         return renderChat(true);
       case 'my-recipes':
-        return <MyRecipesScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
+        return <MyRecipesScreen key={sessionKey} drafts={recipeDrafts} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'feed':
-        return <FeedScreen key={feedRoute.entryPostId || 'feed-list'} initialPostId={feedPostId}
+        return <FeedScreen key={sessionKey + (feedRoute.entryPostId || 'feed-list')} initialPostId={feedPostId}
           onBack={() => handleNavigate('my-recipes')}
           onCloseLinkedPost={() => {
             // 상세를 닫아도 피드를 다시 마운트하지 않아 완료 메시지와 목록 상태가 이어집니다.
@@ -668,21 +714,24 @@ export default function AppNavigator() {
           }}
           webMode={true} />;
       case 'calendar':
-        return <CalendarScreen mealData={mealData} mealWriteVersion={mealWriteVersion} onMealsLoaded={onMealsLoaded} onMealChanged={onMealSaved}
+        return <CalendarScreen key={sessionKey} mealData={mealData} mealWriteVersion={mealWriteVersion} onMealsLoaded={onMealsLoaded} onMealChanged={onMealSaved}
           isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'health':
-        return <HealthScreen healthProfile={healthProfile} setHealthProfile={setHealthProfile} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} registerLeaveGuard={registerLeaveGuard} onSaveSettled={handleSaveSettled} webMode={true} />;
+        return <HealthScreen key={sessionKey} healthProfile={healthProfile} setHealthProfile={setHealthProfile} isSidebarOpen={isSidebarOpen} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} registerLeaveGuard={registerLeaveGuard} onSaveSettled={handleSaveSettled} webMode={true} />;
       case 'health-checkup':
-        return <HealthCheckupScreen key={requestGeneration} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} registerLeaveGuard={registerLeaveGuard} onSaveSettled={handleSaveSettled} webMode={true} />;
+        return <HealthCheckupScreen key={sessionKey} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} registerLeaveGuard={registerLeaveGuard} onSaveSettled={handleSaveSettled} webMode={true} />;
       case 'account-settings':
-        return <AccountSettingsScreen onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
+        return <AccountSettingsScreen key={sessionKey} onOpenDocument={openDocument} onToggleSidebar={() => setIsSidebarOpen(true)} onNavigate={handleNavigate} webMode={true} />;
       case 'login':
-        return <LoginScreen
+        return <LoginScreen guestDraft={guestDraft}
           destinationLabel={loginReturn?.screen === 'payment-result' ? '결제 결과' : WEB_SCREEN_TITLES[loginReturn?.screen]?.[0]}
-          onLogin={() => handleNavigate(loginReturn?.screen || 'chat', loginReturn, { replace: true })}
+          onLogin={text => {
+            if (text) setChatPrompt({ owner: accountScope, text });
+            handleNavigate(loginReturn?.screen || 'chat', loginReturn, { replace: true });
+          }}
           onGuest={() => handleNavigate('chat', null, { replace: true })}
-          onOpenPrivacy={() => handleNavigate('privacy')}
-          onOpenTerms={() => handleNavigate('terms')} />;
+          onOpenPrivacy={() => openDocument('privacy')}
+          onOpenTerms={() => openDocument('terms')} />;
       case 'upgrade':
         return (
           <UpgradeScreen
@@ -703,7 +752,7 @@ export default function AppNavigator() {
   // 게스트가 로그인이나 약관을 확인하고 돌아올 때 입력과 대화를 그대로 이어갑니다.
   // 로그인 성공이나 계정 변경 시에는 위 인증 상태 효과에서 기존 채팅을 초기화합니다.
   const keepGuestChat = chatWasOpened && !isLoggedIn && GUEST_SIGN_IN_SCREENS.includes(currentScreen);
-  const keepChatMounted = canRenderScreen && !shouldPromptConsent && (shouldUseWebShell || keepGuestChat);
+  const keepChatMounted = canRenderScreen && (!isLoggedIn || consentState?.required === false) && (shouldUseWebShell || keepGuestChat);
   const chatVisible = keepChatMounted && shouldUseWebShell && currentScreen === 'chat';
   const screenContent = canRenderScreen && !chatVisible ? renderScreen() : null;
 
@@ -729,18 +778,29 @@ export default function AppNavigator() {
               handleNavigate('chat', null, { force: true }); setIsSidebarOpen(false); setNewChatRequested(true);
             })}
           >
-            {keepChatMounted ? (
-              <View style={styles.screens}>
+            {/* 동의 재조회가 끝나도 계정 화면은 같은 위치에 유지해 입력과 조회 상태를 보존한다. */}
+            <View style={styles.screens}>
+              {keepChatMounted && (
                 <View style={[styles.screenLayer, !chatVisible && styles.hiddenLayer]} aria-hidden={!chatVisible}>
                   {renderChat(chatVisible)}
                 </View>
-                {shouldUseWebShell && !chatVisible && <View style={styles.screenLayer}>{screenContent}</View>}
-              </View>
-            ) : screenContent}
+              )}
+              {shouldUseWebShell && !chatVisible && <View style={styles.screenLayer}>{screenContent}</View>}
+            </View>
           </AppShell>
         </View>
       )}
       {!shouldUseWebShell && screenContent}
+
+      {!!visibleDocument && (
+        <Modal visible onRequestClose={closeDocument} animationType="slide">
+          <SafeAreaView style={styles.container}>
+            {visibleDocument === 'privacy'
+              ? <PrivacyPolicyScreen onBack={closeDocument} />
+              : <TermsScreen onBack={closeDocument} />}
+          </SafeAreaView>
+        </Modal>
+      )}
 
       <AppModal visible={Boolean(pendingLeave)} onClose={() => setPendingLeave(null)}
         title={pendingLeave?.waiting ? '건강 정보를 저장하는 중이에요' : '저장하지 않은 건강 정보가 있어요'}

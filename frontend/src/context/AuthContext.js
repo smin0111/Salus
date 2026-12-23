@@ -29,7 +29,6 @@ export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [token, setToken] = useState(null);
     const [loading, setLoading] = useState(true); // 저장된 로그인 정보를 먼저 복원해야 하므로 초기에는 로딩 상태로 둡니다.
-    const processedResponse = useRef(null); // 같은 OAuth 응답을 반복 처리하면 로그인 API가 중복 호출될 수 있어 마지막 처리값을 기억합니다.
     // "로그인 만료" 알림을 여러 API 실패마다 반복해서 띄우지 않기 위한 표시값입니다.
     const sessionExpiredNotified = useRef(false);
     // 인터셉터는 한 번만 등록되므로 최신 토큰은 state가 아니라 ref에서 읽습니다.
@@ -55,7 +54,7 @@ export const AuthProvider = ({ children }) => {
     // 계정 연결 대기 상태: 서버가 LINK_REQUIRED로 준 연결 요청 ID와, 그 로그인 흐름에서 만든 flowNonce.
     // 메모리에만 두고 URL(딥링크)로는 받지 않습니다.
     const pendingLinkRef = useRef(null);
-    // 계정 설정에서 "인증 값만" 받는 중인지 표시합니다. 이 동안 구글·네이버 응답을 자동 로그인으로 처리하지 않습니다.
+    // 계정 설정에서 "인증 값만" 받는 중인지 표시합니다. 동시에 여러 인증 창을 열지 않습니다.
     const credentialModeRef = useRef(false);
     // 네이버 로그인 후 앱(salus:// 스킴)으로 돌아올 주소
     const naverRedirectUri = AuthSession.makeRedirectUri({
@@ -134,7 +133,7 @@ export const AuthProvider = ({ children }) => {
     });
 
     // 네이버는 인가 코드(code) 방식으로 요청하고, 코드를 백엔드에 보내 토큰으로 교환합니다.
-    const [naverRequest, naverResponse, naverPromptAsync] = AuthSession.useAuthRequest(
+    const [naverRequest, , naverPromptAsync] = AuthSession.useAuthRequest(
         {
             clientId: NAVER_CLIENT_ID,
             responseType: AuthSession.ResponseType.Code,
@@ -193,24 +192,6 @@ export const AuthProvider = ({ children }) => {
         }
     }, [googleResponse]);
 
-    // 네이버 인증 응답에 새 인가 코드가 들어오면 state를 검증한 뒤 백엔드 로그인으로 넘깁니다.
-    useEffect(() => {
-        if (credentialModeRef.current) {
-            return; // 계정 설정의 인증 값 요청: acquireProviderCredential이 직접 처리합니다.
-        }
-        if (
-            naverResponse?.type === 'success' &&
-            naverResponse.params?.code &&
-            processedResponse.current !== naverResponse.params.code
-        ) {
-            if (!isValidNaverOAuthState(naverResponse.params.state)) {
-                return;
-            }
-            processedResponse.current = naverResponse.params.code;
-            handleNaverAuthentication(naverResponse.params.code, naverResponse.params.state, true);
-        }
-    }, [naverResponse, naverRequest]);
-
     // 로그인 응답(access token, refresh token, 사용자 정보)을 메모리와 저장소에 반영합니다.
     // keepLoggedIn이 true일 때만 안전 저장소에 보관합니다. 공용 기기나 일회성 로그인에서는 세션을 남기지 않습니다.
     const applySession = async (session, keepLoggedIn) => {
@@ -257,11 +238,13 @@ export const AuthProvider = ({ children }) => {
         axios.post(`${config.API_BASE_URL}/auth/email/code`, { email, purpose });
 
     const emailSignup = async ({ email, code, password, name }, keepLoggedIn = true) => {
+        void cancelPendingLink();
         const response = await axios.post(`${config.API_BASE_URL}/auth/email/signup`, { email, code, password, name });
         return applySession(response.data, keepLoggedIn);
     };
 
     const emailLogin = async (email, password, keepLoggedIn = true) => {
+        void cancelPendingLink();
         const response = await axios.post(`${config.API_BASE_URL}/auth/email/login`, { email, password });
         return applySession(response.data, keepLoggedIn);
     };
@@ -336,33 +319,27 @@ export const AuthProvider = ({ children }) => {
     };
 
     // 같은 이메일로 가입된 기존 계정이 있을 때 안내합니다. 기존 로그인 수단으로 로그인하면 서버가 연결합니다.
-    const promptAccountLink = (providers, pendingProvider, keepLoggedIn) => {
+    const promptAccountLink = async (providers, pendingProvider, keepLoggedIn) => {
         const names = providers.map(providerLabel).join(', ');
         const message = `이미 ${names} 계정으로 가입된 이메일입니다. ${names}(으)로 로그인하면 ${providerLabel(pendingProvider)} 로그인도 연결됩니다.`;
         const loginable = providers.filter((provider) => LINKABLE_PROVIDERS.includes(provider));
 
         if (loginable.length === 0) {
-            pendingLinkRef.current = null;
+            void cancelPendingLink();
             alert(message);
             return;
         }
-        // 웹(react-native-web)의 Alert는 버튼을 지원하지 않아 브라우저 확인 창을 씁니다.
-        if (Platform.OS === 'web') {
-            const target = loginable[0];
-            if (window.confirm(`${message}\n\n${providerLabel(target)}로 로그인할까요?`)) {
-                login(target.toLowerCase(), keepLoggedIn);
-            } else {
-                cancelPendingLink();
-            }
-            return;
-        }
-        Alert.alert('계정 연결', message, [
-            ...loginable.map((provider) => ({
-                text: `${providerLabel(provider)}로 로그인`,
-                onPress: () => login(provider.toLowerCase(), keepLoggedIn),
-            })),
-            { text: '취소', style: 'cancel', onPress: cancelPendingLink },
-        ]);
+        const target = Platform.OS === 'web'
+            ? (window.confirm(`${message}\n\n${providerLabel(loginable[0])}로 로그인할까요?`) ? loginable[0] : null)
+            : await new Promise(resolve => Alert.alert('계정 연결', message, [
+                ...loginable.slice(0, Platform.OS === 'android' ? 2 : loginable.length).map(provider => ({
+                    text: `${providerLabel(provider)}로 로그인`, onPress: () => resolve(provider),
+                })),
+                { text: '취소', style: 'cancel', onPress: () => resolve(null) },
+            ], { cancelable: true, onDismiss: () => resolve(null) }));
+        if (target) return login(target.toLowerCase(), keepLoggedIn);
+        await cancelPendingLink();
+        return false;
     };
 
     // 모든 소셜 로그인 요청을 보내는 곳입니다. 연결 대기 중이면 연결 요청 ID와 그 흐름의 flowNonce를 함께 보냅니다.
@@ -387,7 +364,7 @@ export const AuthProvider = ({ children }) => {
             if (error?.response?.status === 409 && data?.error === 'LINK_REQUIRED' && !pending) {
                 if (data.linkRequestId) {
                     pendingLinkRef.current = { linkRequestId: data.linkRequestId, flowNonce };
-                    promptAccountLink(data.providers || [], provider.toUpperCase(), keepLoggedIn);
+                    return promptAccountLink(data.providers || [], provider.toUpperCase(), keepLoggedIn);
                 } else {
                     alert(data.message);
                 }
@@ -611,9 +588,10 @@ export const AuthProvider = ({ children }) => {
     };
 
     // 계정 설정용: 로그인하지 않고 제공자 인증 값만 받아 돌려줍니다. 사용자가 취소하면 null입니다.
-    // 네이버는 응답이 오면 자동 로그인하는 effect가 있으므로, 받은 값을 "처리됨"으로 먼저 표시해 그 effect가 건너뛰게 합니다.
+    // 네이버 응답은 prompt 반환값으로만 처리해 로그인과 계정 확인 요청이 중복되지 않게 한다.
     const acquireProviderCredential = async (provider, generation) => {
         if (!isCurrentSession(generation)) return null;
+        if (credentialModeRef.current) return null;
         credentialModeRef.current = true;
         try {
             if (provider === 'google') {
@@ -624,7 +602,6 @@ export const AuthProvider = ({ children }) => {
                 const result = await naverPromptAsync();
                 const code = result?.type === 'success' ? result.params?.code : null;
                 if (!code) return null;
-                processedResponse.current = code;
                 if (!isValidNaverOAuthState(result.params.state)) return null;
                 return { code, state: result.params.state, redirectUri: naverRedirectUri };
             }
@@ -651,10 +628,7 @@ export const AuthProvider = ({ children }) => {
             }
             return null;
         } finally {
-            // 응답 effect가 이번 응답을 본 뒤에 풀어야 하므로 다음 틱에 해제합니다(이미 "처리됨" 표시도 남겨 둠).
-            setTimeout(() => {
-                credentialModeRef.current = false;
-            }, 0);
+            credentialModeRef.current = false;
         }
     };
 
@@ -689,9 +663,9 @@ export const AuthProvider = ({ children }) => {
     };
 
     // 재인증: 이 회원의 로그인 수단을 서버가 확인하면 identity_confirmed_at이 담긴 새 토큰으로 바꿉니다(다른 회원으로는 바뀌지 않음).
-    const reauthenticate = async (provider, generation) => {
+    const reauthenticate = async (provider, generation, password) => {
         try {
-            const credential = await acquireProviderCredential(provider, generation);
+            const credential = provider === 'email' ? { password } : await acquireProviderCredential(provider, generation);
             if (!credential || !isCurrentSession(generation)) return null;
             const previousRefreshToken = refreshTokenRef.current;
             const response = await axios.post(`${config.API_BASE_URL}/users/me/reauth/${provider}`, credential,
@@ -719,6 +693,7 @@ export const AuthProvider = ({ children }) => {
             const response = await axios.post(`${config.API_BASE_URL}/users/me/login-methods/${provider}`, credential,
                 { _salusAuthGeneration: generation });
             if (!isCurrentSession(generation)) return { ok: false };
+            if (!Array.isArray(response.data)) throw new Error();
             return { ok: true, methods: response.data };
         } catch (error) {
             if (!isCurrentSession(generation)) return { ok: false };
@@ -738,6 +713,16 @@ export const AuthProvider = ({ children }) => {
 
     // 화면 컴포넌트는 provider 이름만 넘기고, 실제 OAuth 흐름은 Context가 책임집니다.
     const login = async (socialType, keepLoggedIn = true) => {
+        const pending = pendingLinkRef.current;
+        try {
+            return await startSocialLogin(socialType, keepLoggedIn);
+        } finally {
+            // 연결 확인 창을 닫거나 제공자 인증이 실패하면 다음 일반 로그인에 요청을 넘기지 않는다.
+            if (pending && pendingLinkRef.current === pending) void cancelPendingLink();
+        }
+    };
+
+    const startSocialLogin = async (socialType, keepLoggedIn) => {
         if (socialType === 'google') {
             const credential = await runGoogleAuth();
             if (!credential) return false;
@@ -763,7 +748,6 @@ export const AuthProvider = ({ children }) => {
 
             const result = await naverPromptAsync();
             if (result?.type === 'success' && result.params?.code) {
-                processedResponse.current = result.params.code;
                 if (!isValidNaverOAuthState(result.params.state)) {
                     return false;
                 }
@@ -900,6 +884,7 @@ export const AuthProvider = ({ children }) => {
                 const generation = originalRequest?._salusAuthGeneration;
 
                 // 로그인·갱신 API의 401은 "로그인 실패"이고, 기존 세션 만료와 의미가 다릅니다.
+                if (error.response?.data?.error === 'REAUTH_REQUIRED') return Promise.reject(error);
                 if (status !== 401 || !sentAuthorization || !tokenRef.current || isAuthRequest(requestUrl)
                     || generation !== sessionGeneration.current) {
                     return Promise.reject(error);
@@ -941,7 +926,7 @@ export const AuthProvider = ({ children }) => {
             isLoggedIn, user, token, login, logout, refreshUser, applyUser, loading,
             requestGeneration: sessionGeneration.current,
             isCurrentSession,
-            getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation, acquireDeletionCredential,
+            getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation, acquireDeletionCredential, acquireProviderCredential,
             requestEmailCode, emailSignup, emailLogin, resetPassword,
         }}>
             {children}
@@ -976,7 +961,7 @@ const PROVIDER_LABELS = { GOOGLE: '구글', KAKAO: '카카오', NAVER: '네이�
 const providerLabel = (provider) => PROVIDER_LABELS[provider] || provider;
 
 // 연결 안내에서 바로 로그인 버튼을 보여 줄 수 있는 수단(Apple은 기능 스위치가 켜졌을 때만)
-const LINKABLE_PROVIDERS = ['GOOGLE', 'KAKAO', 'NAVER', ...(config.APPLE_LOGIN_ENABLED ? ['APPLE'] : [])];
+const LINKABLE_PROVIDERS = ['GOOGLE', 'KAKAO', 'NAVER', ...(config.APPLE_LOGIN_ENABLED && Platform.OS === 'ios' ? ['APPLE'] : [])];
 
 // 서버 안내 문구를 그대로 보여 줄 로그인 오류 코드
 const USER_FACING_AUTH_ERRORS = new Set([

@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
+import { passwordIssue, remainingMethods } from '../features/account/access';
+import { readSummary } from '../features/account/privacy';
+import PrivacyControls from '../components/PrivacyControls';
 import config from '../config';
 import { colors } from '../theme/colors';
 import { personalPage } from '../theme/personalPage';
@@ -11,17 +14,17 @@ import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
 import { logError } from '../utils/logger';
 
-// "저장된 내 데이터" 목록: [서버 응답 필드 이름, 화면에 표시할 이름, 0이면 숨김]
+// "저장된 내 데이터" 목록: [서버 응답 필드 이름, 화면에 표시할 이름, 0이면 숨김, 관리 화면]
 // 서버 응답 예: { healthProfiles: 1, mealLogs: 12, ... } (GET /api/users/me/data-summary)
 // 예전 커뮤니티 항목은 화면과 API를 없앴으므로 남은 기록이 있을 때만 보여 줍니다(탈퇴하면 함께 지워짐).
 const SUMMARY_LABELS = [
-    ['healthProfiles', '건강정보'],
-    ['healthCheckups', '건강검진'],
-    ['mealLogs', '식단 기록'],
-    ['userRecipes', '내 레시피'],
+    ['healthProfiles', '건강정보', false, 'health'],
+    ['healthCheckups', '건강검진', false, 'health-checkup'],
+    ['mealLogs', '식단 기록', false, 'calendar'],
+    ['userRecipes', '내 레시피', false, 'my-recipes'],
     ['recommendations', '추천 기록'],
     ['activityLogs', '이용 기록'],
-    ['chatSessions', '대화방'],
+    ['chatSessions', '대화방', false, 'chat'],
     ['chatMessages', '대화 메시지'],
     ['payments', '결제 기록', true],
     ['communityPosts', '예전 커뮤니티 글', true],
@@ -34,12 +37,19 @@ const SUMMARY_LABELS = [
  * 계정과 개인정보 화면입니다.
  * 멤버십 등급 안내, 저장된 개인 데이터 개수 요약, 개인정보 처리 원칙/고지 문구, 계정 삭제 기능을 제공합니다.
  */
-export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, webMode = false }) {
+export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onOpenDocument = onNavigate, webMode = false }) {
     const { user, token, logout, getLoginMethods, addLoginMethod, reauthenticate, hasRecentIdentityConfirmation,
-        acquireDeletionCredential, requestGeneration, isCurrentSession } = useAuth();
+        acquireDeletionCredential, acquireProviderCredential, requestGeneration, isCurrentSession } = useAuth();
     const [loginMethods, setLoginMethods] = useState([]);
     const [loginMethodsStatus, setLoginMethodsStatus] = useState('loading');
-    const [linkingProvider, setLinkingProvider] = useState(null);
+    const [action, setAction] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const inFlight = useRef(false);
+    const [actionError, setActionError] = useState('');
+    const [current, setCurrent] = useState('');
+    const [replacement, setReplacement] = useState('');
+    const [confirmation, setConfirmation] = useState('');
+    const summarySeq = useRef(0);
     const [summary, setSummary] = useState(null);
     const [loading, setLoading] = useState(Boolean(token));
     const [deleting, setDeleting] = useState(false);
@@ -58,24 +68,31 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
     // 내 데이터 종류별 개수를 불러옵니다. 로그인 만료 오류는 AuthContext가 처리하므로 조용히 넘어갑니다.
     const fetchSummary = async () => {
         if (!token) return;
+        const seq = ++summarySeq.current;
         setLoading(true);
+        setSummary(null);
         try {
             const response = await axios.get(`${config.API_BASE_URL}/users/me/data-summary`, {
+                _salusAuthGeneration: requestGeneration,
                 headers: { Authorization: `Bearer ${token}` }
             });
-            setSummary(response.data);
+            if (seq === summarySeq.current && isCurrentSession(requestGeneration)) {
+                setSummary(readSummary(response.data, SUMMARY_LABELS));
+            }
         } catch (error) {
             if (isAuthError(error)) return;
             logError('데이터 요약 조회 실패:', error);
         } finally {
-            setLoading(false);
+            if (seq === summarySeq.current) setLoading(false);
         }
     };
 
     const loadLoginMethods = async () => {
         setLoginMethodsStatus('loading');
         try {
-            setLoginMethods(await getLoginMethods());
+            const methods = await getLoginMethods();
+            if (!Array.isArray(methods) || !methods.every(m => typeof m?.provider === 'string')) throw new Error();
+            setLoginMethods(methods);
             setLoginMethodsStatus('ready');
         } catch (error) {
             if (!isAuthError(error)) {
@@ -90,38 +107,92 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
         }
     }, [token]);
 
-    // 로그인 수단 추가: 보안을 위해 최근 10분 안에 실제로 로그인했어야 합니다. 필요하면 먼저 재인증을 받습니다.
-    const connectLoginMethod = async (provider) => {
-        if (linkingProvider || !isCurrentSession(requestGeneration)) return;
-        let generation = requestGeneration;
-        setLinkingProvider(provider);
+    const resetAction = (next = null) => {
+        setAction(next);
+        setActionError('');
+        setCurrent('');
+        setReplacement('');
+        setConfirmation('');
+    };
+    const locked = busy || deleting || !!deletionMethods;
+    const proofs = remainingMethods(loginMethods, action?.target, REAUTH_CAPABLE_PROVIDERS);
+    const runAction = async (kind, target, method) => {
+        const active = () => isCurrentSession(requestGeneration);
+        if (!active() || locked || inFlight.current) return;
+        if (method === 'EMAIL' && !current) return setActionError('현재 비밀번호를 입력해 주세요.');
+        if (kind === 'password') {
+            const issue = passwordIssue(replacement, confirmation, user?.email || '');
+            if (issue || current === replacement) return setActionError(issue || '현재와 다른 비밀번호를 입력해 주세요.');
+        }
+        inFlight.current = true;
+        setBusy(true);
+        setActionError('');
         try {
-            if (!hasRecentIdentityConfirmation()) {
-                const reauthProvider = loginMethods.find((method) => REAUTH_CAPABLE_PROVIDERS.includes(method.provider))?.provider;
-                if (!reauthProvider) {
-                    showMessage('로그인 수단 추가',
-                        '보안을 위해 기존 로그인 수단으로 다시 확인해야 합니다. 현재 연결된 로그인 수단으로는 이 기기에서 재확인을 아직 지원하지 않아 추가할 수 없습니다.');
+            if (kind === 'connect') {
+                if (method) {
+                    const next = await reauthenticate(method.toLowerCase(), requestGeneration, current);
+                    if (next != null && isCurrentSession(next)) {
+                        resetAction();
+                        showMessage('본인 확인 완료', `${PROVIDER_NAMES[target]} 연결하기를 다시 눌러 주세요.`);
+                    }
                     return;
                 }
-                const confirmed = await askConfirm('다시 로그인',
-                    `보안을 위해 먼저 ${PROVIDER_NAMES[reauthProvider]}로 다시 로그인해 주세요.`,
-                    `${PROVIDER_NAMES[reauthProvider]}로 다시 로그인`);
-                if (!confirmed || !isCurrentSession(generation)) return;
-                generation = await reauthenticate(reauthProvider.toLowerCase(), generation);
-                if (generation == null) return;
+                const result = await addLoginMethod(target.toLowerCase(), requestGeneration);
+                if (!active()) return;
+                if (result.ok) {
+                    setLoginMethods(result.methods);
+                    resetAction();
+                    showMessage('연결 완료', `${PROVIDER_NAMES[target]} 로그인이 연결됐어요.`);
+                } else if (result.reauthRequired) resetAction({ kind, target });
+                return;
             }
-            const result = await addLoginMethod(provider.toLowerCase(), generation);
-            if (!isCurrentSession(generation)) return;
-            if (result.ok) {
-                setLoginMethods(result.methods);
-                showMessage('로그인 수단 추가', `${PROVIDER_NAMES[provider]} 로그인이 연결되었습니다.`);
-            } else if (result.reauthRequired) {
-                showMessage('로그인 수단 추가', '보안을 위해 다시 로그인한 뒤 시도해 주세요.');
-            }
+            let path = 'logout-all';
+            let body = {};
+            if (kind === 'password') {
+                path = 'password';
+                body = { currentPassword: current, newPassword: replacement };
+            } else if (kind === 'disconnect') {
+                path = `login-methods/${target}/disconnect`;
+                if (method === 'EMAIL') body = { password: current };
+                else {
+                    const proof = await acquireProviderCredential(method.toLowerCase(), requestGeneration);
+                    if (!active()) return;
+                    if (!proof) return setActionError('본인 확인을 마치지 못했어요.');
+                    body = { ...proof, provider: method };
+                }
+            } else if (kind !== 'logout') return;
+            if (!active()) return;
+            const response = await axios.post(`${config.API_BASE_URL}/users/me/${path}`, body,
+                { _salusAuthGeneration: requestGeneration });
+            if (!active()) return;
+            if (response.status !== 204) throw new Error();
+            resetAction();
+            void logout();
+            onNavigate('login', null, { replace: true });
+            showMessage('모든 기기에서 로그아웃했어요', '다시 로그인해 주세요.');
+        } catch (error) {
+            if (active()) setActionError(getErrorMessage(error, '처리 결과를 확인하지 못했어요. 다시 로그인해 확인해 주세요.'));
         } finally {
-            setLinkingProvider(null);
+            setCurrent('');
+            setReplacement('');
+            setConfirmation('');
+            setBusy(false);
+            inFlight.current = false;
         }
     };
+
+    const actionButton = (label, handler, key = label) => (
+        <TouchableOpacity key={key} accessibilityRole="button" disabled={locked}
+            style={[styles.outlineButton, locked && styles.disabledButton]} onPress={handler}>
+            <Text style={styles.outlineButtonText}>{label}</Text>
+        </TouchableOpacity>
+    );
+    const passwordField = (label, value, setter, fresh = false) => (
+        <TextInput secureTextEntry autoCapitalize="none" autoCorrect={false} editable={!locked}
+            autoComplete={fresh ? 'new-password' : 'current-password'} accessibilityLabel={label}
+            placeholder={label} placeholderTextColor={colors.textTertiary} value={value}
+            style={styles.deletionPasswordInput} onChangeText={text => { setter(text); setActionError(''); }} />
+    );
 
     // 웹에서는 Alert 버튼이 동작하지 않아 askConfirm(웹은 브라우저 확인 창)으로 묻습니다.
     // PLUS 기간이 남아 있으면 탈퇴와 함께 사라지고 환불되지 않는다는 점을 같이 알립니다.
@@ -134,7 +205,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
             `계정과 건강정보, 검진 결과, 식단 기록, 대화 기록, 저장한 레시피가 삭제되며 되돌릴 수 없어요.${plusNotice}\n\n계속할까요?`,
             '삭제'
         );
-        if (confirmed) deleteAccount();
+        if (confirmed && !inFlight.current) await deleteAccount();
     };
 
     // 서버에서 계정과 개인 데이터를 삭제한 뒤, 앱의 로그인 정보도 지우고 채팅 화면으로 이동합니다.
@@ -145,11 +216,12 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
         setDeletionError('');
         setDeleting(true);
         try {
-            await axios.delete(`${config.API_BASE_URL}/users/me`, {
+            const result = await axios.delete(`${config.API_BASE_URL}/users/me`, {
                 _salusAuthGeneration: requestGeneration,
                 ...(proof ? { data: proof } : {}),
             });
             if (!isCurrentSession(requestGeneration)) return;
+            if (result.status !== 200 || typeof result.data?.message !== 'string') throw new Error();
             setDeletionMethods(null);
             setDeletionPassword('');
             void logout();
@@ -159,11 +231,10 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
             if (!isCurrentSession(requestGeneration) || isAuthError(error)) return;
             const data = error?.response?.data;
             if (data?.error === 'REAUTH_REQUIRED') {
-                // 이어지는 소셜 재인증이 끝나면 인증 정보를 담은 새 요청을 보냅니다.
-                deleteRequestInFlight.current = false;
-                await startDeletionReauth(Array.isArray(data.methods) ? data.methods : []);
+                startDeletionReauth(Array.isArray(data.methods) ? data.methods : []);
                 return;
             }
+            if (data?.error !== 'REAUTH_FAILED') setDeletionMethods(null);
             if (data?.error === 'REAUTH_FAILED' || data?.error === 'PAYMENT_IN_PROGRESS') {
                 setDeletionError(getErrorMessage(error, '계정 삭제를 완료하지 못했어요.'));
             } else {
@@ -176,32 +247,37 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
         }
     };
 
-    // 비밀번호가 있으면 입력 칸을 보여 주고, 없으면 연결된 소셜 로그인으로 다시 확인한 값을 그대로 탈퇴 요청에 담습니다.
-    const startDeletionReauth = async (methods) => {
-        if (methods.includes('EMAIL')) {
-            setDeletionMethods(methods);
-            return;
-        }
-        const provider = methods.find((method) => PROVIDER_NAMES[method]);
-        if (!provider) {
-            showMessage('계정 삭제', '본인 확인에 쓸 수 있는 로그인 수단이 없어요. 다시 로그인한 뒤 바로 삭제해 주세요.');
-            return;
-        }
-        await deleteWithSocialProof(provider);
+    const startDeletionReauth = methods => {
+        const supported = methods.filter(m => m === 'EMAIL' || AVAILABLE_PROVIDERS.includes(m));
+        if (supported.length) setDeletionMethods(supported);
+        else setDeletionError('이 기기에서 본인 확인이 어려워요. 다시 로그인한 뒤 바로 삭제해 주세요.');
     };
 
-    const deleteWithSocialProof = async (provider) => {
-        const confirmed = await askConfirm('본인 확인',
-            `보안을 위해 ${PROVIDER_NAMES[provider]}로 다시 로그인하면 바로 삭제돼요.`,
-            `${PROVIDER_NAMES[provider]}로 확인`);
-        if (!confirmed || !isCurrentSession(requestGeneration)) return;
-        const credential = await acquireDeletionCredential(provider.toLowerCase(), requestGeneration);
-        if (!credential) return;
-        await deleteAccount({ provider, ...credential });
+    const deleteWithSocialProof = async provider => {
+        if (deleting || inFlight.current || deleteRequestInFlight.current) return;
+        inFlight.current = true;
+        setDeleting(true);
+        setDeletionPassword('');
+        setDeletionError('');
+        try {
+            const confirmed = await askConfirm('본인 확인',
+                `보안을 위해 ${PROVIDER_NAMES[provider]}로 다시 로그인하면 바로 삭제돼요.`,
+                '확인하고 삭제');
+            if (!confirmed || !isCurrentSession(requestGeneration)) return;
+            const credential = await acquireDeletionCredential(provider.toLowerCase(), requestGeneration);
+            if (!isCurrentSession(requestGeneration)) return;
+            if (!credential) return setDeletionError('본인 확인을 마치지 못했어요. 계정 삭제를 요청하지 않았어요.');
+            await deleteAccount({ ...credential, provider });
+        } catch {
+            setDeletionError('본인 확인을 마치지 못했어요.');
+        } finally {
+            inFlight.current = false;
+            setDeleting(false);
+        }
     };
 
     const submitDeletionPassword = async () => {
-        if (deleting || deleteRequestInFlight.current) return;
+        if (deleting || inFlight.current || deleteRequestInFlight.current) return;
         if (!deletionPassword) {
             setDeletionError('비밀번호를 입력해 주세요.');
             return;
@@ -253,12 +329,6 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
 
                 <View style={[personalPage.section, styles.section]}>
                     <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>로그인 수단</Text>
-                    {loginMethodsStatus === 'ready' && loginMethods.some(method => method.provider === 'EMAIL') && (
-                        <View style={styles.loginMethodRow}>
-                            <Text style={styles.loginMethodName}>이메일</Text>
-                            <Text style={styles.loginMethodLinked}>연결됨</Text>
-                        </View>
-                    )}
                     {loginMethodsStatus === 'loading' && (
                         <Text accessibilityLiveRegion="polite" style={styles.paragraph}>로그인 수단을 불러오는 중이에요.</Text>
                     )}
@@ -270,32 +340,52 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                             </TouchableOpacity>
                         </View>
                     )}
-                    {loginMethodsStatus === 'ready' && AVAILABLE_PROVIDERS.map((provider) => {
-                        const linked = loginMethods.some((method) => method.provider === provider);
+                    {!action && loginMethodsStatus === 'ready' && Array.from(new Set([
+                        ...loginMethods.map(m => m.provider), ...AVAILABLE_PROVIDERS,
+                    ])).map(provider => {
+                        const linked = loginMethods.some(m => m.provider === provider);
+                        const removable = provider !== 'EMAIL' && remainingMethods(loginMethods, provider, REAUTH_CAPABLE_PROVIDERS).length > 0;
                         return (
                             <View key={provider} style={styles.loginMethodRow}>
-                                <Text style={styles.loginMethodName}>{PROVIDER_NAMES[provider]}</Text>
-                                {linked ? (
-                                    <Text style={styles.loginMethodLinked}>연결됨</Text>
-                                ) : (
-                                    <TouchableOpacity
-                                        style={[styles.outlineButton, linkingProvider && styles.disabledButton]}
-                                        onPress={() => connectLoginMethod(provider)}
-                                        disabled={Boolean(linkingProvider)}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={`${PROVIDER_NAMES[provider]} 로그인 연결`}
-                                    >
-                                        <Text style={styles.outlineButtonText}>
-                                            {linkingProvider === provider ? '연결 중...' : '연결하기'}
-                                        </Text>
-                                    </TouchableOpacity>
-                                )}
+                                <Text style={styles.loginMethodName}>{PROVIDER_NAMES[provider] || provider}{linked ? ' · 연결됨' : ''}</Text>
+                                {provider === 'EMAIL'
+                                    ? actionButton('비밀번호 변경', () => resetAction({ kind: 'password' }))
+                                    : linked
+                                        ? removable && actionButton('연결 해제', () => resetAction({ kind: 'disconnect', target: provider }))
+                                        : actionButton('연결하기', () => hasRecentIdentityConfirmation()
+                                            ? runAction('connect', provider)
+                                            : resetAction({ kind: 'connect', target: provider }))}
                             </View>
                         );
                     })}
-                    <Text style={styles.loginMethodHint}>
-                        연결한 로그인 수단 중 어느 것으로 로그인해도 같은 계정과 알레르기·식단 기록을 사용합니다.
-                    </Text>
+                    {!action && <>
+                        <Text style={styles.loginMethodHint}>다른 로그인 수단으로 본인 확인이 가능할 때만 소셜 연결을 해제할 수 있어요.</Text>
+                        {actionButton('모든 기기 로그아웃', () => resetAction({ kind: 'logout' }))}
+                    </>}
+                    {action && <View style={styles.deletionReauth}>
+                        {action.kind === 'password' ? <>
+                            <Text style={styles.paragraph}>비밀번호를 변경하면 모든 기기에서 로그아웃돼요.</Text>
+                            {passwordField('현재 비밀번호', current, setCurrent)}
+                            {passwordField('새 비밀번호 (8자 이상)', replacement, setReplacement, true)}
+                            {passwordField('새 비밀번호 확인', confirmation, setConfirmation, true)}
+                            {actionButton('변경하고 로그아웃', () => runAction('password', null, 'EMAIL'))}
+                        </> : action.kind === 'logout' ? <>
+                            <Text style={styles.paragraph}>지금 사용하는 기기를 포함해 모든 기기에서 로그아웃할까요?</Text>
+                            {actionButton('로그아웃 확인', () => runAction('logout'))}
+                        </> : <>
+                            <Text style={styles.paragraph}>{action.kind === 'connect'
+                                ? `${PROVIDER_NAMES[action.target]} 연결 전에 본인을 확인해 주세요.`
+                                : `${PROVIDER_NAMES[action.target]}의 Salus 로그인 연결을 해제하면 모든 기기에서 로그아웃돼요. 제공자 앱의 권한은 별도로 관리해 주세요.`}</Text>
+                            {!proofs.length && <Text style={styles.paragraph}>현재 기기에서 다시 로그인한 뒤 시도해 주세요.</Text>}
+                            {proofs.includes('EMAIL') && passwordField('현재 비밀번호', current, setCurrent)}
+                            {proofs.map(method => actionButton(
+                                `${method === 'EMAIL' ? '비밀번호' : PROVIDER_NAMES[method]}로 확인${action.kind === 'disconnect' ? '하고 연결 해제' : ''}`,
+                                () => runAction(action.kind, action.target, method), method))}
+                        </>}
+                        {actionButton('취소', () => resetAction())}
+                    </View>}
+                    {busy && <ActivityIndicator color={colors.primary} />}
+                    {!!actionError && <Text accessibilityRole="alert" style={styles.paragraph}>{actionError}</Text>}
                 </View>
 
                 <View style={[personalPage.section, styles.section]}>
@@ -331,6 +421,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
 
                 <View style={[personalPage.section, styles.section]}>
                     <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>저장된 내 데이터</Text>
+                    {summary && <Text style={styles.loginMethodHint}>화살표를 눌러 건강정보를 수정하거나 검진·식사·레시피·대화방을 개별 삭제할 수 있어요.</Text>}
                     {loading ? (
                         <View style={styles.loadingRow}>
                             <ActivityIndicator color={colors.primary} />
@@ -338,12 +429,21 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                         </View>
                     ) : summary ? (
                         <View style={styles.summaryList}>
-                            {SUMMARY_LABELS.filter(([key, , hideWhenZero]) => !hideWhenZero || (summary?.[key] ?? 0) > 0).map(([key, label]) => (
-                                <View key={key} style={styles.summaryItem}>
-                                    <Text style={styles.summaryLabel}>{label}</Text>
-                                    <Text style={styles.summaryValue}>{summary?.[key] ?? 0}</Text>
-                                </View>
-                            ))}
+                            {SUMMARY_LABELS.filter(([key, , hideWhenZero]) => !hideWhenZero || summary[key] > 0)
+                                .map(([key, label, , screen]) => screen ? (
+                                    <TouchableOpacity key={key} accessibilityRole="button"
+                                        accessibilityLabel={label + ' ' + summary[key] + '건 관리'}
+                                        style={[styles.summaryItem, { minHeight: 44 }]} onPress={() => onNavigate(screen)}>
+                                        <Text style={styles.summaryLabel}>{label}</Text>
+                                        <Text style={styles.summaryValue}>{summary[key]}</Text>
+                                        <Ionicons name="chevron-forward" size={15} color={colors.primary} />
+                                    </TouchableOpacity>
+                                ) : (
+                                    <View key={key} style={styles.summaryItem}>
+                                        <Text style={styles.summaryLabel}>{label}</Text>
+                                        <Text style={styles.summaryValue}>{summary[key]}</Text>
+                                    </View>
+                                ))}
                         </View>
                     ) : (
                         <View>
@@ -355,64 +455,37 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                     )}
                 </View>
 
-                <View style={[personalPage.section, styles.section]}>
-                    <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>개인정보와 이용 안내</Text>
-                    <Text style={styles.paragraph}>
-                        건강정보와 검진 수치는 맞춤 식단 추천에 쓰이는 민감정보예요. 추천은 참고용이며 의료 진단이나 치료를 대체하지 않아요.
-                    </Text>
-                    <TouchableOpacity
-                        style={styles.policyLink}
-                        onPress={() => onNavigate('privacy')}
-                        accessibilityRole="link"
-                    >
-                        <Ionicons name="document-text-outline" size={16} color={colors.primary} />
-                        <Text style={styles.policyLinkText}>개인정보 처리방침 보기</Text>
-                        <Ionicons name="chevron-forward" size={14} color={colors.primary} />
-                    </TouchableOpacity>
-                </View>
+                <PrivacyControls onOpenDocument={onOpenDocument} />
 
                 <View style={[personalPage.section, styles.section]}>
                     <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>회원탈퇴</Text>
-                    <Text style={styles.paragraph}>계정과 개인 데이터를 삭제하면 되돌릴 수 없어요.</Text>
-                    <TouchableOpacity
-                        style={[styles.deleteButton, deleting && styles.disabledButton]}
+                    <Text style={styles.paragraph}>계정과 개인 데이터를 삭제하면 되돌릴 수 없어요. 결제 기록은 계정과 연결을 끊고 보관해요.</Text>
+                    <Text style={styles.loginMethodHint}>공유 댓글은 내용만 지워요. 백업은 14일이 지난 뒤 다음 백업 때 지워요.</Text>
+                    {!deletionMethods && <TouchableOpacity
+                        style={[styles.deleteButton, (locked || action) && styles.disabledButton]}
                         onPress={confirmDeleteAccount}
-                        disabled={deleting}
+                        disabled={locked || !!action}
                         accessibilityRole="button"
                     >
                         <Ionicons name="person-remove-outline" size={18} color={colors.error} />
                         <Text style={styles.deleteButtonText}>{deleting ? '삭제 중...' : '계정 및 개인 데이터 삭제'}</Text>
-                    </TouchableOpacity>
+                    </TouchableOpacity>}
                     {!!deletionError && <Text accessibilityRole="alert" style={styles.paragraph}>{deletionError}</Text>}
                     {deletionMethods && (
                         <View style={styles.deletionReauth}>
-                            <Text style={styles.paragraph}>보안을 위해 비밀번호를 다시 입력하면 바로 삭제돼요.</Text>
-                            <TextInput
-                                style={styles.deletionPasswordInput}
-                                value={deletionPassword}
-                                onChangeText={(value) => {
-                                    setDeletionPassword(value);
-                                    setDeletionError('');
-                                }}
-                                editable={!deleting}
-                                placeholder="비밀번호"
-                                placeholderTextColor={colors.textTertiary}
-                                secureTextEntry
-                                autoCapitalize="none"
-                                autoComplete="current-password"
-                                textContentType="password"
-                                onSubmitEditing={submitDeletionPassword}
-                                accessibilityLabel="탈퇴 확인 비밀번호"
-                            />
-                            <View style={styles.deletionReauthActions}>
-                                <TouchableOpacity
-                                    style={[styles.deleteButton, styles.deletionReauthButton, deleting && styles.disabledButton]}
-                                    onPress={submitDeletionPassword}
-                                    disabled={deleting}
-                                    accessibilityRole="button"
-                                >
-                                    <Text style={styles.deleteButtonText}>확인하고 삭제</Text>
+                            <Text style={styles.paragraph}>본인 확인을 마치면 계정이 바로 삭제돼요.</Text>
+                            {deletionMethods.includes('EMAIL') && <>
+                                <TextInput style={styles.deletionPasswordInput} value={deletionPassword}
+                                    onChangeText={value => { setDeletionPassword(value); setDeletionError(''); }}
+                                    editable={!deleting} placeholder="비밀번호" placeholderTextColor={colors.textTertiary}
+                                    secureTextEntry autoCapitalize="none" autoComplete="current-password"
+                                    textContentType="password" accessibilityLabel="탈퇴 확인 비밀번호" />
+                                <TouchableOpacity style={[styles.deleteButton, deleting && styles.disabledButton]}
+                                    onPress={submitDeletionPassword} disabled={deleting} accessibilityRole="button">
+                                    <Text style={styles.deleteButtonText}>비밀번호 확인하고 삭제</Text>
                                 </TouchableOpacity>
+                            </>}
+                            <View style={styles.deletionReauthActions}>
                                 <TouchableOpacity
                                     style={styles.deletionCancelButton}
                                     onPress={() => { setDeletionMethods(null); setDeletionPassword(''); setDeletionError(''); }}
@@ -422,7 +495,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                                     <Text style={styles.deletionCancelText}>취소</Text>
                                 </TouchableOpacity>
                             </View>
-                            {deletionMethods.filter((method) => PROVIDER_NAMES[method]).map((provider) => (
+                            {deletionMethods.filter(method => AVAILABLE_PROVIDERS.includes(method)).map((provider) => (
                                 <TouchableOpacity
                                     key={provider}
                                     style={styles.policyLink}
@@ -430,7 +503,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
                                     disabled={deleting}
                                     accessibilityRole="button"
                                 >
-                                    <Text style={styles.policyLinkText}>{PROVIDER_NAMES[provider]}로 대신 확인</Text>
+                                    <Text style={styles.policyLinkText}>{PROVIDER_NAMES[provider]}로 확인하고 삭제</Text>
                                 </TouchableOpacity>
                             ))}
                         </View>
@@ -442,14 +515,14 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, web
 }
 
 // 계정 설정의 로그인 수단 목록. Apple은 기능 스위치가 켜진 iOS에서만 보여 줍니다.
-const PROVIDER_NAMES = { GOOGLE: '구글', KAKAO: '카카오', NAVER: '네이버', APPLE: 'Apple' };
+const PROVIDER_NAMES = { EMAIL: '이메일', GOOGLE: '구글', KAKAO: '카카오', NAVER: '네이버', APPLE: 'Apple' };
 const AVAILABLE_PROVIDERS = ['KAKAO', 'NAVER', 'GOOGLE', ...(config.APPLE_LOGIN_ENABLED && Platform.OS === 'ios' ? ['APPLE'] : [])];
 // 서버가 이번 요청에서 계정을 확인할 수 있는 수단(재인증에 쓸 수 있음).
 // 구글은 앱에서만 서버 nonce가 담긴 ID token을 받을 수 있고, 카카오는 서버 콜백 후 앱 주소로 돌아와야 해서 둘 다 웹에서는 제외합니다.
 const REAUTH_CAPABLE_PROVIDERS = [
     'NAVER',
     ...(Platform.OS !== 'web' ? ['GOOGLE', 'KAKAO'] : []),
-    ...(config.APPLE_LOGIN_ENABLED ? ['APPLE'] : []),
+    ...(config.APPLE_LOGIN_ENABLED && Platform.OS === 'ios' ? ['APPLE'] : []),
 ];
 
 // 웹(react-native-web)의 Alert는 버튼을 지원하지 않아 브라우저 대화상자를 씁니다.

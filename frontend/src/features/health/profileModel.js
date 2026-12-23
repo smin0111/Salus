@@ -146,3 +146,11 @@ export const searchSuggestions = (section, rawQuery, existing = []) => {
     .sort((left, right) => left.rank - right.rank || left.index - right.index)
     .map(entry => entry.item);
 };
+
+export const readProfileResponse = data => {
+  const complete = PROFILE_SECTIONS.every(section => (
+    Array.isArray(data?.[section.key]) && data[section.key].every(item => typeof item === 'string' && item.trim().length > 0)
+  ));
+  if (!complete) throw new Error('건강 정보 응답을 확인하지 못했어요. 다시 불러온 뒤 시도해 주세요.');
+  return Object.fromEntries(PROFILE_SECTIONS.map(({ key }) => [key, data[key]]));
+};

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { agreeConsents } from '../api/consents';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import { Button, Card } from '../components/common';
+import { consentReady } from '../features/account/access';
 import { colors } from '../theme/colors';
 import { TERMS_VERSION } from './TermsScreen';
 import { PRIVACY_VERSION } from './PrivacyPolicyScreen';
@@ -32,9 +33,10 @@ const ITEMS = [
  * versions는 서버가 요구하는 현재 버전입니다. 앱에 담긴 문서 버전(APP_DOCUMENT_VERSIONS)과 다르면 오래된 문서에 동의하게 되므로
  * 동의를 받지 않고 새로 고침·업데이트를 안내합니다. 같으면 앱의 버전으로 동의합니다.
  */
-export default function ConsentScreen({ versions, onAgreed, onOpenDocument, onOpenAccount, onLogout }) {
+export default function ConsentScreen({ versions, failed, onRetry, onAgreed, onOpenDocument, onOpenAccount, onLogout }) {
   const { token } = useAuth();
   const [checked, setChecked] = useState({});
+  const submitting = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const allChecked = ITEMS.every(item => checked[item.key]);
@@ -44,15 +46,22 @@ export default function ConsentScreen({ versions, onAgreed, onOpenDocument, onOp
   const toggleAll = () => setChecked(allChecked ? {} : Object.fromEntries(ITEMS.map(item => [item.key, true])));
 
   const submit = async () => {
+    if (!allChecked || saving || submitting.current || !versions || outdated) return;
+    submitting.current = true;
     setSaving(true);
     setError('');
     try {
-      await agreeConsents(APP_DOCUMENT_VERSIONS, true, token);
+      const { data } = await agreeConsents(APP_DOCUMENT_VERSIONS, checked.age === true, token);
+      if (!consentReady(data, APP_DOCUMENT_VERSIONS)) {
+        setError('동의 결과를 확인하지 못했어요. 다시 확인해 주세요.');
+        return;
+      }
       if (onAgreed) onAgreed();
     } catch (e) {
       if (isAuthError(e)) return;
       setError(getApiErrorMessage(e, '동의를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.'));
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
@@ -60,6 +69,14 @@ export default function ConsentScreen({ versions, onAgreed, onOpenDocument, onOp
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
+        {!versions ? <>
+          <Text style={styles.title} accessibilityRole="header">{failed ? '동의 내역을 불러오지 못했어요' : '동의 내역을 확인하고 있어요'}</Text>
+          {failed && <Button label="다시 확인" onPress={onRetry} />}
+          <Button label="이용약관" variant="ghost" onPress={() => onOpenDocument('terms')} />
+          <Button label="개인정보 처리방침" variant="ghost" onPress={() => onOpenDocument('privacy')} />
+          <Button label="저장된 내 데이터 보기·계정 삭제" variant="secondary" onPress={onOpenAccount} />
+          <Button label="로그아웃" variant="ghost" onPress={onLogout} />
+        </> : <>
         <Text style={styles.title} accessibilityRole="header">시작하기 전에 확인해 주세요</Text>
         <Text style={styles.lead}>
           SALUS는 알레르기와 건강 정보를 다루는 서비스예요. 아래 항목에 모두 동의해야 로그인 기능을 쓸 수 있어요.
@@ -93,6 +110,7 @@ export default function ConsentScreen({ versions, onAgreed, onOpenDocument, onOp
           )}
         </Card>
         <Text style={styles.footnote}>약관과 처리방침은 베타용이며, 내용이 바뀌면 다시 동의를 여쭤봐요.</Text>
+        </>}
       </ScrollView>
     </SafeAreaView>
   );

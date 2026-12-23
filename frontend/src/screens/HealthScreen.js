@@ -12,18 +12,11 @@ import {
   MAX_PROFILE_ITEMS,
   hasLooseJamo,
   normalizeHealthProfile,
+  readProfileResponse,
   PROFILE_SECTIONS,
 } from '../features/health/profileModel';
 import { personalPage } from '../theme/personalPage';
 import { color, size, spacing, typography } from '../theme/tokens';
-
-const readProfileResponse = data => {
-  const complete = PROFILE_SECTIONS.every(section => (
-    Array.isArray(data?.[section.key]) && data[section.key].every(item => typeof item === 'string')
-  ));
-  if (!complete) throw new Error('건강 정보 응답을 확인하지 못했어요. 다시 불러온 뒤 시도해 주세요.');
-  return Object.fromEntries(PROFILE_SECTIONS.map(({ key }) => [key, data[key]]));
-};
 
 /**
  * 항목별 임시 목록을 편집하고, 저장할 때 바뀐 항목과 편집 시작 당시 값을 보냅니다.

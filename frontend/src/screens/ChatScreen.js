@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { dayStamp } from '../features/meals/editModel';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, KeyboardAvoidingView, Platform, SafeAreaView, ActivityIndicator, Modal, ScrollView, Pressable, Alert, Switch, Animated, Dimensions, Linking, Share, useWindowDimensions } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,6 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { debugLog, describeError } from '../utils/logger';
 import { getGuestSearchId } from '../utils/guestSearchId';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
+import { saveCardOnce } from '../features/recipes/cardSave';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
 import VoiceCookingDialog from '../components/VoiceCookingDialog';
@@ -473,7 +475,7 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                             <TouchableOpacity
                                 style={[styles.addToPlanButton, item.isRecipeSaved && styles.addToPlanButtonSaved]}
                                 onPress={() => saveToMyRecipes(item, recipe.cardId)}
-                                disabled={item.isRecipeSaved || savingRecipeId === item.id}
+                                disabled={item.isRecipeSaved || savingRecipeId != null}
                                 accessibilityRole="button"
                                 accessibilityLabel={item.isRecipeSaved ? '내 레시피에 저장됨' : '내 레시피에 저장'}
                             >
@@ -538,11 +540,11 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
  */
 // active: 다른 탭을 보는 동안에도 대화·입력·기다리는 답을 잃지 않도록 부모가 이 화면을 숨겨 둔 채 유지합니다. 숨겨진 동안에는 덮는 창을 띄우지 않습니다.
 // pendingPrompt: 다른 화면(식사 기록 등)이 넘긴 질문. 보내지는 않고 새 대화 입력창에 채워 사용자가 고쳐 보낼 수 있게 합니다.
-export default function ChatScreen({ messages, setMessages, healthProfile, onMealSaved, isSidebarOpen, desktopHistoryOpen = true, onCollapseDesktopHistory, onToggleSidebar, onLoginPress, onNavigate, onCloseSidebar, newChatRequested = false, onNewChatHandled, pendingPrompt = null, onPromptHandled, active = true, webMode = false }) {
+export default function ChatScreen({ messages, setMessages, healthProfile, onMealSaved, isSidebarOpen, desktopHistoryOpen = true, onCollapseDesktopHistory, onToggleSidebar, onLoginPress, onNavigate, onCloseSidebar, newChatRequested = false, onNewChatHandled, guestDraft, pendingPrompt = null, onPromptHandled, active = true, webMode = false }) {
     const { width } = useWindowDimensions();
     const wide = width >= 768;
     const compactChat = width - (wide && desktopHistoryOpen ? 260 : 0) < 600;
-    const { isLoggedIn, user, token, loading: authLoading, requestGeneration } = useAuth();
+    const { isLoggedIn, user, token, loading: authLoading, requestGeneration, isCurrentSession } = useAuth();
     const [voiceCookingAvailable, setVoiceCookingAvailable] = useState(false);
     const [voiceMode, setVoiceMode] = useState(null);
     const [voiceDraft, setVoiceDraft] = useState('');
@@ -577,6 +579,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const [composer, setComposer] = useState(createChatComposer);
     const { sessionId: chatSessionId } = composer;
     const inputText = composer.drafts.get(chatSessionId) ?? '';
+    useLayoutEffect(() => {
+        if (!isLoggedIn && !authLoading) guestDraft?.update(inputText);
+    }, [inputText, guestDraft, isLoggedIn, authLoading]);
     const writeDraft = (sessionId, change) => setComposer(current => updateChatDraft(current, sessionId, change));
     const setInputText = change => writeDraft(chatSessionId, change);
     const setChatSessionId = sessionId => setComposer(current => ({ ...current, sessionId }));
@@ -640,6 +645,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     // 복사 상태
     const [copiedMessageId, setCopiedMessageId] = useState(null);
     // 내 레시피에 저장 중인 메시지(버튼 연타 방지). 서버도 같은 카드는 한 번만 저장합니다.
+    const savingCard = useRef(null);
     const [savingRecipeId, setSavingRecipeId] = useState(null);
 
     // 기기에서 사용할 수 있는 음성 목록 중 가장 좋은 한국어 음성을 한 번 찾아 둡니다.
@@ -701,16 +707,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         setLoadingSessionId(null);
         Speech.stop();
 
-        if (isLoggedIn) {
-            setMessages([initialGreeting]);
-            if (token) {
-                fetchChatSessions();
-            }
-        } else {
-            setChatSessions([]);
-            setSessionsStatus('loading');
-            setMessages([initialGreeting]);
-        }
+        setChatSessions([]);
+        setSessionsStatus('loading');
+        setMessages([initialGreeting]);
     }, [isLoggedIn, user?.id, requestGeneration]);
 
     // 컴포넌트 마운트 및 토큰 준비 시 세션 목록 복원
@@ -718,7 +717,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         if (isLoggedIn && token) {
             fetchChatSessions();
         }
-    }, [isLoggedIn, token]);
+    }, [isLoggedIn, token, user?.id, requestGeneration]);
 
     // 내 대화 세션 목록을 불러옵니다. 실패해도 채팅은 계속 쓸 수 있고, 사이드바에 다시 시도를 보여 줍니다.
     // 다른 사용자로 바뀐 뒤 늦게 온 응답은 버립니다.
@@ -730,7 +729,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 headers: { Authorization: `Bearer ${token}` }
             });
             if (fetchEpoch !== authEpochRef.current) return;
-            setChatSessions(Array.isArray(response.data) ? response.data : []);
+            if (!Array.isArray(response.data)) throw new Error('Invalid session list');
+            setChatSessions(response.data);
             setSessionsStatus('ready');
         } catch (error) {
             if (fetchEpoch !== authEpochRef.current) return;
@@ -952,15 +952,6 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         };
         voiceSignal?.addEventListener('abort', stopVoiceRequest, { once: true });
         startProgressPolling(active);
-
-        // AI 사용 활동 기록
-        if (isLoggedIn) {
-            axios.post(
-                `${config.API_BASE_URL}/activities/log`,
-                { isAi: true },
-                { headers: token ? { Authorization: `Bearer ${token}` } : {}, _salusAuthGeneration: requestGeneration }
-            ).catch(e => debugLog('AI activity log failed:', describeError(e)));
-        }
 
         try {
             // AI 컨텍스트에는 최근 대화와 건강 프로필만 압축해서 보냅니다.
@@ -1269,8 +1260,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         // toISOString()은 UTC라 한국 시간 오전 9시 이전에 저장하면 전날로 기록됐습니다(2026-10-31 로컬 확인).
         const dateKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
 
-        // 서버는 같은 날짜·끼니에 기록이 있으면 묻지 않고 바꿉니다. 처음 누르면 기존 기록을 확인하고,
-        // 다른 메뉴가 있거나 확인하지 못했으면 알리고 한 번 더 눌러야 저장합니다(확인 실패를 "빈 끼니"로 보지 않음).
+        // 확인을 누른 뒤에도 서버가 날짜의 ID와 버전을 다시 대조한다.
+        let expectedDay = mealReplaceNotice?.day ?? null;
         if (!mealReplaceNotice) {
             const check = {};
             mealSaveRequest.current = check;
@@ -1291,9 +1282,15 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 if (sameDay.length > 1) throw new Error('duplicate meal log date');
                 // 서버는 빈 끼니도 null로 담아 보냅니다(생략 설정 없음). 필드가 아예 없으면 읽지 못한 응답으로 봅니다.
                 if (sameDay[0] && !Object.prototype.hasOwnProperty.call(sameDay[0], targetMealType)) throw new Error('missing meal field');
+                expectedDay = dayStamp(sameDay[0]);
+                if (sameDay[0] && !expectedDay) throw new Error('missing day version');
                 const value = sameDay[0]?.[targetMealType];
                 if (value != null && typeof value !== 'string') throw new Error('unexpected meal value');
-                existing = typeof value === 'string' && value.trim() ? value.trim() : null;
+                const day = sameDay[0];
+                const details = typeof day?.mealDetails === 'string' ? JSON.parse(day.mealDetails) : day?.mealDetails;
+                if (details != null && (typeof details !== 'object' || Array.isArray(details))) throw new Error('unexpected details');
+                existing = value?.trim() || (details?.[targetMealType] != null || day?.[targetMealType + 'Calories'] != null
+                    || day?.[targetMealType + 'Servings'] != null ? '기존 기록' : null);
             } catch (error) {
                 checkFailed = true;
             }
@@ -1303,11 +1300,11 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             if (latestRequestGeneration.current !== requestGeneration) return;
             const slotLabel = targetMealType === 'breakfast' ? '아침' : targetMealType === 'lunch' ? '점심' : '저녁';
             if (checkFailed) {
-                setMealReplaceNotice(`기존 ${slotLabel} 기록을 확인하지 못했어요. 이미 기록이 있으면 이 메뉴로 바뀌어요. 그래도 저장할까요?`);
+                setMealSaveError(`기존 ${slotLabel} 기록을 확인하지 못해 저장하지 않았어요. 다시 시도해 주세요.`);
                 return;
             }
-            if (existing && existing !== menuName) {
-                setMealReplaceNotice(`이 날 ${slotLabel}에는 이미 ‘${existing}’이(가) 기록돼 있어요. 이 메뉴로 바꿔서 저장할까요?`);
+            if (existing) {
+                setMealReplaceNotice({ day: expectedDay, text: `${slotLabel} 기록 ‘${existing}’을 바꿀까요? 기존 인분과 상세도 교체돼요.` });
                 return;
             }
         }
@@ -1336,7 +1333,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
 
 
             const payload = {
-                recordDate: dateKey,
+                recordDate: dateKey, checkDay: true, expectedDay,
                 [targetMealType]: menuName,
                 [`${targetMealType}Calories`]: calories,
                 [`isAi${targetMealType.charAt(0).toUpperCase() + targetMealType.slice(1)}`]: true,
@@ -1359,6 +1356,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 [dateKey]: {
                     ...(prev[dateKey] || {}),
                     [targetMealType]: menuName,
+                    [targetMealType + 'Servings']: null,
                     [`${targetMealType}Calories`]: calories,
                     [`isAi${targetMealType.charAt(0).toUpperCase() + targetMealType.slice(1)}`]: true,
                     mealDetails: {
@@ -1374,6 +1372,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
 
         } catch (error) {
             if (mealSaveRequest.current === request && latestRequestGeneration.current === requestGeneration) {
+                setMealReplaceNotice(null);
                 setMealSaveError(getErrorMessage(error, '식사를 저장하지 못했어요. 다시 시도해 주세요.'));
             }
         } finally {
@@ -1386,10 +1385,13 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
 
     // 채팅 카드를 내 레시피로 저장합니다. 레시피 내용은 보내지 않고 서버가 발급한 cardId만 보냅니다.
     const saveToMyRecipes = async (message, cardId) => {
-        if (!cardId || savingRecipeId) return;
+        if (!cardId || savingCard.current) return;
+        const view = chatViewRef.current;
+        const stillHere = () => view === chatViewRef.current && isCurrentSession(requestGeneration);
         setSavingRecipeId(message.id);
         try {
-            const response = await saveMyRecipeFromCard(cardId, token);
+            const response = await saveCardOnce(savingCard, cardId, id => saveMyRecipeFromCard(id, token));
+            if (!response || !stillHere()) return;
             setMessages(prev => prev.map(item => (item.id === message.id ? { ...item, isRecipeSaved: true } : item)));
             // 웹은 버튼이 '내 레시피에 저장됨'으로 바뀌는 것으로 알립니다(react-native-web의 Alert는 아무것도 띄우지 않음).
             if (Platform.OS !== 'web') {
@@ -1398,7 +1400,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                     : '내 레시피에 저장했어요. 내 입맛대로 고쳐 보세요.');
             }
         } catch (error) {
-            if (isAuthError(error)) return;
+            if (!stillHere() || isAuthError(error)) return;
             const message = getErrorMessage(error, '내 레시피에 저장하지 못했어요.');
             if (Platform.OS === 'web') {
                 window.alert(message);
@@ -1505,10 +1507,11 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     // 다른 화면이 넘긴 질문은 새 대화 입력창에 채웁니다. 답을 기다리는 중이면 그 답을 버리지 않고 입력창에만 채웁니다.
     useEffect(() => {
         if (!pendingPrompt) return;
-        if (!loading) startNewChat();
+        // 로그인 직후 빈 입력창을 복원할 때는 세션 목록을 다시 요청하지 않는다.
+        if (!loading && (!isEmptyChat || chatSessionId != null || loadingSessionId != null)) startNewChat();
         writeDraft(loading ? chatSessionId : null, pendingPrompt);
         onPromptHandled?.();
-        if (Platform.OS === 'web') setTimeout(() => inputRef.current?.focus?.(), 0);
+        if (active && Platform.OS === 'web') setTimeout(() => inputRef.current?.focus?.(), 0);
     }, [pendingPrompt]);
 
     const renderHistory = (overlay = false) => (
@@ -1762,7 +1765,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                             ))}
                         </View>
 
-                        {!!mealReplaceNotice && <Text accessibilityRole="alert" style={styles.mealReplaceNotice}>{mealReplaceNotice}</Text>}
+                        {!!mealReplaceNotice && <Text accessibilityRole="alert" style={styles.mealReplaceNotice}>{mealReplaceNotice.text}</Text>}
                         {mealSaveError && <Text accessibilityRole="alert" style={styles.mealSaveError}>{mealSaveError}</Text>}
                         <View style={styles.modalActions}>
                             <TouchableOpacity accessibilityRole="button" disabled={mealSaving} onPress={() => setModalVisible(false)} style={styles.cancelButton}>

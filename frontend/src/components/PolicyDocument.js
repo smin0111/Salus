@@ -10,19 +10,19 @@ import { colors } from '../theme/colors';
  * 개인정보 처리방침·이용약관처럼 절(section)과 항목으로 된 정책 문서 화면입니다.
  * 베타 문서라 상단에 법률 검토 전이라는 안내를 둡니다. 정식 출시 전에 다시 검토합니다.
  */
-export default function PolicyDocument({ title, lead, sections, onNavigate }) {
+export default function PolicyDocument({ title, lead, sections, onNavigate, onBack }) {
     return (
         <ScrollView style={styles.container} contentContainerStyle={styles.content}>
             <View style={styles.inner}>
                 <View style={styles.header}>
                     <Pressable
-                        accessibilityRole="link"
-                        accessibilityLabel="서비스 소개로 돌아가기"
-                        onPress={() => onNavigate('about')}
+                        accessibilityRole={onBack ? 'button' : 'link'}
+                        accessibilityLabel={onBack ? '문서 닫고 돌아가기' : '서비스 소개로 돌아가기'}
+                        onPress={onBack || (() => onNavigate('about'))}
                         style={({ hovered, focused }) => [styles.back, (hovered || focused) && styles.backActive]}
                     >
                         <Ionicons name="chevron-back" size={16} color={colors.textTertiary} />
-                        <Text style={styles.backText}>서비스 소개</Text>
+                        <Text style={styles.backText}>{onBack ? '돌아가기' : '서비스 소개'}</Text>
                     </Pressable>
                     <ServiceBrand />
                 </View>

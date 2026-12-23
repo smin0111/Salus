@@ -81,13 +81,14 @@ const TERMS_SECTIONS = [
 /**
  * 서비스 이용약관 화면입니다(베타).
  */
-export default function TermsScreen({ onNavigate }) {
+export default function TermsScreen({ onNavigate, onBack }) {
     return (
         <PolicyDocument
             title="서비스 이용약관"
             lead="SALUS를 쓰기 전에 알아 두셔야 할 조건입니다. SALUS는 의료 진단이나 치료를 제공하지 않습니다."
             sections={TERMS_SECTIONS}
             onNavigate={onNavigate}
+            onBack={onBack}
         />
     );
 }

@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  knownCalorie, aiFieldFor, MAIN_MEAL_SLOTS, aiFlagOf, mealCountsOf, summarizeMeals,
+  calorieTextOf, snackTextOf, mealTextOf, aiTextOf, calorieNoteOf, calorieLabelOf, activityUsageText,
+} from '../features/meals/summary';
 import { useAuth } from '../context/AuthContext';
 import { addSnackItem, deleteMealSlot, deleteSnackItem, getActivities, getMealLogs, getMonthlyMealAnalysis, saveMealLog, updateSnackItem } from '../api/meals';
 import { getMyRecipes } from '../api/myRecipes';
@@ -18,6 +22,8 @@ import {
   Skeleton,
   Tabs,
 } from '../components/common';
+import MealEditor from '../components/meals/MealEditor';
+import { startMealEdit, dayStamp } from '../features/meals/editModel';
 import { personalPage } from '../theme/personalPage';
 import { color, radius, spacing, typography } from '../theme/tokens';
 
@@ -79,13 +85,6 @@ const snackNames = value => {
     .map(name => name.trim());
 };
 
-// null·빈 값·숫자가 아닌 값은 "모름"입니다. 0은 기록된 값으로 봅니다.
-// 숫자이거나 숫자만 적힌 글자일 때만 기록값입니다("  "·true처럼 Number()로 0·1이 되는 값은 모름).
-const knownCalorie = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0)
-  || (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()));
-
-const aiFieldFor = slot => `isAi${slot.charAt(0).toUpperCase()}${slot.slice(1)}`;
-
 // 형식뿐 아니라 실제 달력 날짜인지(2026-02-31 같은 값 제외)도 확인합니다.
 const validDate = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -103,69 +102,6 @@ const readableActivityList = data => readableDatedList(data, 'activityDate')
   && data.every(item => item.hasAiInteraction == null || typeof item.hasAiInteraction === 'boolean');
 const UNREADABLE_RESPONSE = { response: { status: 'unreadable' } };
 
-// 일·주·월 집계를 같은 기준으로 셉니다.
-// 끼니: 아침·점심·저녁 중 이름이 있는 칸. 간식: 항목 수(열량을 저장하지 않아 열량 합계에서는 뺌).
-// 열량: 값을 아는 끼니만 더하고(0kcal도 아는 값), 모르는 끼니는 0으로 더하지 않고 따로 셉니다.
-// AI 추천 저장: 실제 기록이 있는 끼니 중 isAi* 가 true인 것(카드의 'AI 추천' 표시와 같은 기준).
-// 끼니 이름이 문자열이 아니거나(unreadableSlots) AI 여부가 true/false/없음이 아니면 '확인 불가'로 따로 셉니다.
-const MAIN_MEAL_SLOTS = ['breakfast', 'lunch', 'dinner'];
-const aiFlagOf = (record, slot) => {
-  const value = record?.[aiFieldFor(slot)];
-  return value === true ? 'ai' : value == null || value === false ? 'direct' : 'unknown';
-};
-const mealCountsOf = meal => {
-  const record = meal || {};
-  const meals = MAIN_MEAL_SLOTS.filter(slot => typeof record[slot] === 'string' && record[slot].trim());
-  const known = meals.filter(slot => knownCalorie(record[`${slot}Calories`]));
-  const snacks = Array.isArray(record.snackItems) ? record.snackItems.length : Array.isArray(record.snacks) ? record.snacks.length : 0;
-  return {
-    meals: meals.length,
-    mealUnknown: Array.isArray(record.unreadableSlots) ? record.unreadableSlots.length : 0,
-    aiUnknown: meals.filter(slot => aiFlagOf(record, slot) === 'unknown').length,
-    snacks,
-    snackUnknown: record.snackUnreadable ? 1 : 0,
-    knownCount: known.length,
-    kcal: known.reduce((sum, slot) => sum + Number(record[`${slot}Calories`]), 0),
-    unknown: meals.length - known.length,
-    ai: meals.filter(slot => aiFlagOf(record, slot) === 'ai').length,
-  };
-};
-const summarizeMeals = (records, dateKeys) => dateKeys.reduce((total, key) => {
-  const counts = mealCountsOf(records[key]);
-  return {
-    days: total.days + (counts.meals || counts.mealUnknown || counts.snacks || counts.snackUnknown ? 1 : 0),
-    meals: total.meals + counts.meals,
-    mealUnknown: total.mealUnknown + counts.mealUnknown,
-    aiUnknown: total.aiUnknown + counts.aiUnknown,
-    snacks: total.snacks + counts.snacks,
-    snackUnknown: total.snackUnknown + counts.snackUnknown,
-    knownCount: total.knownCount + counts.knownCount,
-    kcal: total.kcal + counts.kcal,
-    unknown: total.unknown + counts.unknown,
-    ai: total.ai + counts.ai,
-  };
-}, { days: 0, meals: 0, mealUnknown: 0, aiUnknown: 0, snacks: 0, snackUnknown: 0, knownCount: 0, kcal: 0, unknown: 0, ai: 0 });
-const calorieTextOf = summary => (summary.knownCount
-  ? `${summary.kcal.toLocaleString()} kcal`
-  : summary.meals ? '열량 미상' : summary.mealUnknown ? '확인 불가' : summary.snacks || summary.snackUnknown ? '간식만 기록 · 열량 미상' : '기록 없음');
-// 읽지 못한 간식이 있으면 간식 수는 확정하지 않습니다(읽은 항목 수만 따로 보여 줌).
-const snackTextOf = summary => (summary.snackUnknown
-  ? `확인 불가${summary.snacks ? `(읽은 항목 ${summary.snacks}개)` : ''}`
-  : `${summary.snacks}개`);
-const mealTextOf = summary => (summary.mealUnknown
-  ? `확인 불가${summary.meals ? `(읽은 끼니 ${summary.meals}개)` : ''}`
-  : `${summary.meals}개`);
-// AI 추천·직접 기록 구분은 읽지 못한 끼니나 AI 여부가 있으면 확정하지 않습니다.
-const aiTextOf = summary => (summary.mealUnknown || summary.aiUnknown
-  ? `AI 추천·직접 기록 구분 확인 불가(확인된 AI 추천 ${summary.ai}개)`
-  : `AI 추천으로 저장한 끼니 ${summary.ai}개 · 직접 기록한 끼니 ${summary.meals - summary.ai}개`);
-const calorieNoteOf = summary => [
-  summary.mealUnknown ? `읽지 못한 끼니 ${summary.mealUnknown}개는 합계에 없어요` : '',
-  summary.knownCount && summary.unknown ? `열량을 모르는 끼니 ${summary.unknown}개는 빼고 더했어요` : '',
-  summary.snacks && (summary.meals || summary.knownCount) ? `간식 ${summary.snacks}개는 열량을 저장하지 않아 합계에 없어요` : '',
-  summary.snackUnknown ? `간식 기록을 읽지 못한 날이 ${summary.snackUnknown}일 있어 간식 수를 확정하지 않았어요` : '',
-].filter(Boolean).join(' · ');
-
 // 서버 제한과 같습니다(MealLogService: 끼니 이름 255자, 열량 0~5000kcal).
 const MEAL_NAME_MAX = 255;
 const MEAL_CALORIE_MAX = 5000;
@@ -179,6 +115,12 @@ const unreadableMealSlot = (log, slot) => (log[slot] != null && typeof log[slot]
 const toMealRecord = log => {
   const details = parseStoredJson(log.mealDetails);
   return {
+    id: log.id,
+    version: log.version,
+    breakfastServings: log.breakfastServings,
+    lunchServings: log.lunchServings,
+    dinnerServings: log.dinnerServings,
+    detailsUnreadable: log.mealDetails != null && (!details || typeof details !== 'object' || Array.isArray(details)),
     breakfast: mealNameOf(log.breakfast),
     lunch: mealNameOf(log.lunch),
     dinner: mealNameOf(log.dinner),
@@ -227,6 +169,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
   const [mealError, setMealError] = useState(null);
   const [activityError, setActivityError] = useState(null);
   const [expandedMeal, setExpandedMeal] = useState(null);
+  const [mealEdit, setMealEdit] = useState(null);
   const [mealDeletion, setMealDeletion] = useState(null);
   const deletionRequest = useRef(null);
   // 빈 끼니 기록하기: { date, slot, generation, mode: 'choose'|'direct'|'recipe', name, calories, pending, error, conflict, recipes }
@@ -290,6 +233,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     const changed = slot === 'snacks'
       ? { snacks: savedRecord.snacks, snackItems: savedRecord.snackItems, snackRaw: savedRecord.snackRaw, snackUnreadable: savedRecord.snackUnreadable }
       : {
+        [slot + 'Servings']: savedRecord[slot + 'Servings'],
         [slot]: savedRecord[slot], [`${slot}Calories`]: savedRecord[`${slot}Calories`], [aiFieldFor(slot)]: savedRecord[aiFieldFor(slot)],
         unreadableSlots: [...(previous.unreadableSlots || []).filter(item => item !== slot), ...savedRecord.unreadableSlots.filter(item => item === slot)],
       };
@@ -382,12 +326,11 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     (_, index) => formatDate(new Date(summaryMonth.getFullYear(), summaryMonth.getMonth(), index + 1)));
   const monthSummary = summarizeMeals(mealData, monthKeys);
   const recordedDays = monthSummary.days;
-  // AI 활동은 날짜별 여부만 있어(채팅을 쓴 날) 횟수가 아니라 일수로 셉니다. 불러오는 중·실패면 숫자를 확정하지 않습니다.
+  // 기존 AI 활동 일수와 서버가 접수한 채팅 요청 횟수를 구분합니다.
   const aiActivityText = keys => {
     if (activityError) return 'AI 활동 기록 확인 불가';
     if (activityLoading) return 'AI 활동 기록 불러오는 중…';
-    if (keys.some(key => activityData[key] && activityData[key].hasAiInteraction == null)) return 'AI 활동 기록 확인 불가';
-    return `AI 활동 기록 ${keys.filter(key => activityData[key]?.hasAiInteraction === true).length}일`;
+    return activityUsageText(activitySnapshot?.userId === user?.id ? activitySnapshot?.records : null, keys);
   };
   const analysisKey = isLoggedIn && user?.id != null ? `${user.id}/${displayedMonthKey}/${mealWriteVersion}` : null;
   const visibleAnalysis = monthlyAnalysis?.key === analysisKey ? monthlyAnalysis : null;
@@ -420,6 +363,25 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     setMealDeletion(current => current?.pending ? current : null);
   };
 
+  const finishEdit = (body, result) => {
+    if (!screenMounted.current || !isCurrentSession(requestGeneration)) return;
+    for (const key of [body.fromDate, body.toDate]) {
+      dateSyncSeq.current[key] = (dateSyncSeq.current[key] || 0) + 1;
+    }
+    onMealChanged(records => {
+      const next = { ...records };
+      if (result.source) next[body.fromDate] = toMealRecord(result.source);
+      else delete next[body.fromDate];
+      next[body.toDate] = toMealRecord(result.destination);
+      return next;
+    });
+    const date = new Date(body.toDate + 'T12:00:00');
+    setMealEdit(null);
+    chooseDate(date);
+    setDisplayMonth(date);
+    if (view === 'today' && !sameDate(date, new Date())) setView('week');
+  };
+
   const confirmMealDeletion = async selection => {
     if (!token || deletionRequest.current || !isCurrentSession(selection.generation)) return;
     if (selection.slot === 'snacks' && snackBusy(selection.date, 'clear')) {
@@ -429,7 +391,12 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     deletionRequest.current = selection;
     setMealDeletion({ ...selection, pending: true, error: null });
     try {
-      await deleteMealSlot(selection.date, selection.slot, token, selection.generation);
+      if (!selection.day) {
+        setMealDeletion({ ...selection, pending: false, error: '삭제할 기록을 다시 불러와 주세요.' });
+        loadMeals();
+        return;
+      }
+      await deleteMealSlot(selection.date, selection.slot, token, selection.generation, selection.day);
       if (!isCurrentSession(selection.generation)) return;
       syncMealDate(selection.date, selection.generation, records => {
         const previous = records[selection.date];
@@ -437,6 +404,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
         const mealDetails = { ...previous.mealDetails };
         delete mealDetails[selection.slot];
         const cleared = selection.slot === 'snacks' ? { snacks: [], snackItems: [], snackRaw: null, snackUnreadable: false } : {
+          [selection.slot + 'Servings']: null,
           [selection.slot]: null,
           [`${selection.slot}Calories`]: null,
           [aiFieldFor(selection.slot)]: false,
@@ -447,8 +415,11 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
       setMealDeletion(current => current?.date === selection.date && current?.slot === selection.slot ? null : current);
     } catch (error) {
       if (!isCurrentSession(selection.generation)) return;
+      const stale = error?.response?.status === 409;
+      if (stale) loadMeals();
       setMealDeletion(current => current?.date === selection.date && current?.slot === selection.slot ? {
-        ...selection, pending: false, error: getApiErrorMessage(error, '기록을 삭제하지 못했어요. 다시 시도해 주세요.'),
+        ...selection, pending: false, stale,
+        error: stale ? '기록이 바뀌었어요. 취소 후 최신 기록을 확인하고 다시 선택해 주세요.' : getApiErrorMessage(error, '기록을 삭제하지 못했어요. 다시 시도해 주세요.'),
       } : current);
     } finally {
       if (deletionRequest.current === selection) deletionRequest.current = null;
@@ -549,14 +520,15 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
         finish(fresh);
         return;
       }
-      const body = { recordDate: entry.date };
+      if (fresh && (!dayStamp(fresh) || !Object.prototype.hasOwnProperty.call(fresh, entry.slot))) { unreadable(); return; }
+      const body = { recordDate: entry.date, checkDay: true, expectedDay: dayStamp(fresh) };
       { // 끼니(아침·점심·저녁)
         const details = parseStoredJson(fresh?.mealDetails);
         const hasDetail = !!details && typeof details === 'object' && details[entry.slot] != null;
         const existing = typeof fresh?.[entry.slot] === 'string' ? fresh[entry.slot].trim() : '';
         const occupied = !!(existing || hasDetail || fresh?.[`${entry.slot}Calories`] != null);
         // 확인받은 내용(이름·열량·상세)이 다시 읽은 내용과 같을 때만 바꿉니다. 그사이 또 바뀌었으면 최신 내용으로 다시 묻습니다.
-        const signature = JSON.stringify([fresh?.[entry.slot] ?? null, fresh?.[`${entry.slot}Calories`] ?? null, hasDetail ? details[entry.slot] : null]);
+        const signature = JSON.stringify([dayStamp(fresh), fresh?.[entry.slot] ?? null, fresh?.[`${entry.slot}Calories`] ?? null, hasDetail ? details[entry.slot] : null]);
         if (occupied && (!replace || replace !== signature)) {
           patchEntry(key, { pending: false, conflict: { existing, signature } });
           return;
@@ -690,10 +662,10 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     <View style={styles.periodSummary} accessibilityLabel={`${title} 요약`}>
       <Text style={styles.periodTitle}>{title}</Text>
       <Text style={styles.periodLine}>기록한 날 {summary.days}일 · 끼니 {mealTextOf(summary)} · 간식 {snackTextOf(summary)}</Text>
-      <Text style={styles.periodLine}>기록된 열량: {calorieTextOf(summary)}</Text>
+      <Text style={styles.periodLine}>{calorieLabelOf(summary)} · {calorieTextOf(summary)}</Text>
       {!!calorieNoteOf(summary) && <Text style={styles.metricNote}>{calorieNoteOf(summary)}</Text>}
       <Text style={styles.periodLine}>{aiTextOf(summary)}</Text>
-      <Text style={styles.metricNote}>{aiActivityText(keys)} (채팅 등 AI를 쓴 날 수예요)</Text>
+      <Text style={styles.metricNote}>{aiActivityText(keys)}</Text>
       {!!mealError && <Text style={styles.metricNote}>식사 기록을 갱신하지 못해 마지막으로 불러온 기록 기준이에요.</Text>}
     </View>
   );
@@ -891,6 +863,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
           <View style={styles.mealCopy}>
             <View style={styles.mealTitleRow}>
               <Text style={styles.mealTitle}>{slot.label}</Text>
+              {Number.isFinite(selectedMeal[slot.id + 'Servings']) && <Text style={styles.metricNote}>{selectedMeal[slot.id + 'Servings']}인분</Text>}
               {!!content && slot.id !== 'snacks' && aiFlagOf(selectedMeal, slot.id) === 'ai' && <Chip label="AI 추천" tone="brand" />}
             </View>
             {slot.id === 'snacks' && selectedMeal.snackItems?.length ? (
@@ -917,6 +890,11 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
             : <Text style={styles.calorieUnknown}>열량 미상</Text>)}
         </View>
         <View style={styles.mealActions}>
+          {!!content && slot.id !== 'snacks' && !deletion && !entry && (
+            <Button variant="secondary" size="sm" label="수정·이동" accessibilityLabel={slot.label + ' 수정·이동'}
+              disabled={loading || !!mealError || !!mealDeletion?.pending}
+              onPress={() => setMealEdit(startMealEdit(mealData, selectedKey, slot.id))} />
+          )}
           {!!fullText && (
             <Button variant="ghost" size="sm" label={expanded ? '레시피 접기' : '레시피 보기'}
               onPress={() => setExpandedMeal(expanded ? null : slot.id)} accessibilityState={{ expanded }} />
@@ -930,7 +908,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
             <Button variant="ghost" size="sm" label={slot.id === 'snacks' ? '간식 모두 삭제' : '기록 삭제'}
               accessibilityLabel={`${slot.label} 기록 삭제`}
               disabled={mealDeletion?.generation === requestGeneration && mealDeletion?.pending}
-              onPress={() => setMealDeletion({ date: selectedKey, slot: slot.id, generation: requestGeneration })} />
+              onPress={() => setMealDeletion({ date: selectedKey, slot: slot.id, day: dayStamp(selectedMeal), generation: requestGeneration })} />
           )}
         </View>
         {deletion && (
@@ -941,7 +919,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
             <View style={styles.confirmActions}>
               <Button variant="secondary" size="sm" label="취소" disabled={deletion.pending} onPress={() => setMealDeletion(null)} />
               <Button variant="danger" size="sm" label={deletion.pending ? '삭제 중' : '삭제'}
-                disabled={deletion.pending} onPress={() => confirmMealDeletion(deletion)} />
+                disabled={deletion.pending || deletion.stale} onPress={() => confirmMealDeletion(deletion)} />
             </View>
           </View>
         )}
@@ -959,6 +937,8 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
 
   return (
     <View style={styles.container}>
+      {mealEdit && <MealEditor initial={mealEdit} onClose={() => setMealEdit(null)}
+        onSaved={finishEdit} onReload={() => { setMealEdit(null); loadMeals(); }} />}
       {!webMode && (
         <View style={styles.mobileHeader}>
           <IconButton icon="menu" label="보조 메뉴 열기" onPress={onToggleSidebar} />
@@ -1068,7 +1048,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
               </View>
               <View style={styles.daySummary}>
                 <View style={styles.metric}>
-                  <Text style={styles.metricLabel}>기록된 열량</Text>
+                  <Text style={styles.metricLabel}>{calorieLabelOf(daySummary)}</Text>
                   <Text style={styles.metricValue}>{calorieTextOf(daySummary)}</Text>
                   {!!calorieNoteOf(daySummary) && <Text style={styles.metricNote}>{calorieNoteOf(daySummary)}</Text>}
                 </View>
@@ -1077,6 +1057,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
                   <Text style={styles.metricValue}>끼니 {mealTextOf(daySummary)} · 간식 {snackTextOf(daySummary)}</Text>
                 </View>
               </View>
+              <Text style={styles.metricNote}>{aiActivityText([selectedKey])}</Text>
               {MEAL_SLOTS.map(renderMealSlot)}
             </Card>
 
@@ -1084,6 +1065,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
               <SectionHeader title={`${summaryMonth.getMonth() + 1}월 식사 요약`}
                 description="식사 기록을 돌아보는 참고 정보예요. 의료 진단을 대신하지 않아요." />
               {renderPeriodSummary(`${summaryMonth.getFullYear()}년 ${summaryMonth.getMonth() + 1}월`, monthSummary, monthKeys)}
+              <Text style={styles.metricNote}>채팅 요청은 로그인 후 서버가 접수한 건수예요. 재시도와 접수 후 중단·실패도 포함해요.</Text>
               {visibleAnalysis?.text ? (
                 <Card style={styles.monthlyComment}>
                   <Text style={personalPage.sectionTitle}>AI 코멘트</Text>

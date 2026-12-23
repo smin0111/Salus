@@ -4,11 +4,12 @@ import { ActivityIndicator, Alert, Linking, Platform, Pressable, SafeAreaView, S
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import * as Crypto from 'expo-crypto';
-import { createMyRecipe, deleteMyRecipe, getMyRecipe, getMyRecipeAllergyCheck, getMyRecipes, updateMyRecipe } from '../api/myRecipes';
+import { createMyRecipe, deleteMyRecipe, getMyRecipe, getMyRecipeAllergyCheck, getMyRecipes, setRecipeFavorite, updateMyRecipe } from '../api/myRecipes';
 import { getFeedStatus, shareToFeed } from '../api/feed';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import { readFeedShareAttempt, saveFeedShareAttempt } from '../utils/feedShareAttempt';
-import { Button, Card, EmptyState, ErrorState, Input, MedicalNotice, Toast } from '../components/common';
+import { Button, Card, Chip, IconButton, SearchInput, EmptyState, ErrorState, Input, MedicalNotice, Toast } from '../components/common';
+import { changesAgainst, dietReviewLines, emptyForm, formFromDetail, prepareRecipe, readAllergyCheck, readRecipe } from '../features/recipes/editor';
 import { colors } from '../theme/colors';
 
 // 레시피가 어디서 왔는지 보여 주는 문구입니다(AI가 만든 레시피는 검증되지 않았다는 점을 알립니다).
@@ -36,31 +37,6 @@ export const originLabel = (recipe) => (recipe?.originType === 'MANUAL'
 
 const formatDate = (value) => (typeof value === 'string' ? value.slice(0, 10) : '');
 
-// 한 줄에 하나씩 쓴 재료·단계를 목록으로 바꿉니다(빈 줄은 뺌).
-const toLines = (text) => (text || '').split('\n').map(line => line.trim()).filter(Boolean);
-const toNumber = (text) => {
-  const trimmed = String(text ?? '').trim();
-  if (!trimmed) return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) ? Math.round(value) : NaN;
-};
-
-const emptyForm = () => ({
-  title: '', description: '', ingredients: '', steps: '', servings: '', cookingTime: '', caloriesPerServing: '', modificationNote: '',
-});
-
-const formFromDetail = (detail) => ({
-  title: detail.current?.title || '',
-  description: detail.current?.description || '',
-  ingredients: (detail.current?.ingredients || []).join('\n'),
-  steps: (detail.current?.steps || []).join('\n'),
-  servings: detail.current?.servings != null ? String(detail.current.servings) : '',
-  cookingTime: detail.current?.cookingTime != null ? String(detail.current.cookingTime) : '',
-  caloriesPerServing: detail.current?.caloriesPerServing != null ? String(detail.current.caloriesPerServing) : '',
-  modificationNote: detail.modificationNote || '',
-});
-
-// 원본과 비교해 더하거나 뺀 재료입니다(내가 무엇을 바꿨는지 보여 주기용).
 const ingredientChanges = (detail) => {
   const current = detail?.current?.ingredients || [];
   const original = detail?.original?.ingredients || [];
@@ -86,7 +62,27 @@ const confirmAction = (title, message, confirmLabel = '삭제') => new Promise(r
  * 채팅에서 저장한 레시피는 원본(저장 당시 내용)이 남고, 지금 버전과 수정 메모만 고칠 수 있습니다.
  * 레시피는 의료 조언이 아니며 알레르기 성분은 직접 확인해야 한다는 안내를 상세 화면에 보여 줍니다.
  */
-export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode = false }) {
+export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode = false, drafts: sessionDrafts }) {
+  const localDrafts = useRef(new Map());
+  const drafts = sessionDrafts || localDrafts.current;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const [query, setQuery] = useState('');
+  const [origin, setOrigin] = useState('');
+  const [favorites, setFavorites] = useState(false);
+  const [starring, setStarring] = useState(null);
+  const [errors, setErrors] = useState({});
+  const [opening, setOpening] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const listRequest = useRef(0);
+  const savingRef = useRef(false);
+  const starRef = useRef(false);
+  const deleteRef = useRef(false);
+  const formScroll = useRef(null);
+  const filtered = !!(query.trim() || origin || favorites);
   const { token, user } = useAuth();
   const [nicknameOpen, setNicknameOpen] = useState(false);
   const [mode, setMode] = useState('list'); // list | detail | edit | create
@@ -123,24 +119,63 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     setTimeout(() => setToast(''), 2500);
   };
 
-  const loadList = useCallback(async () => {
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await getMyRecipes(token);
-      setItems(response.data?.items || []);
-      setNextCursor(response.data?.nextCursor || null);
-    } catch (e) {
-      if (!isAuthError(e)) setError(e);
-    } finally {
-      setLoading(false);
+  const fetchPage = useCallback(async cursor => {
+    if (!token || !mounted.current) return;
+    const seq = ++listRequest.current;
+    if (cursor) setLoadingMore(true);
+    else {
+      setLoading(true);
+      setError(null);
+      setNextCursor(null);
     }
-  }, [token]);
+    try {
+      const { data } = await getMyRecipes(token, cursor, {
+        q: query.trim() || undefined, origin: origin || undefined, favorites: favorites || undefined,
+      });
+      if (seq !== listRequest.current) return;
+      if (!Array.isArray(data?.items) || data.items.some(item => !item?.id || typeof item.title !== 'string')) {
+        throw new Error('Unreadable recipe list');
+      }
+      setItems(prev => cursor ? [...new Map([...prev, ...data.items].map(item => [item.id, item])).values()] : data.items);
+      setNextCursor(data.nextCursor || null);
+    } catch (e) {
+      if (seq !== listRequest.current || isAuthError(e)) return;
+      if (cursor) showToast(getApiErrorMessage(e, '더 불러오지 못했어요.'));
+      else setError(e);
+    } finally {
+      if (seq === listRequest.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }, [token, query, origin, favorites]);
 
+  const loadList = () => fetchPage(null);
   useEffect(() => {
-    loadList();
-  }, [loadList]);
+    setLoading(true);
+    setNextCursor(null);
+    const timer = setTimeout(() => fetchPage(null), query.trim() ? 250 : 0);
+    return () => { clearTimeout(timer); listRequest.current++; };
+  }, [fetchPage]);
+
+  const toggleFavorite = async item => {
+    if (starRef.current) return;
+    starRef.current = true;
+    setStarring(item.id);
+    const seq = listRequest.current;
+    try {
+      await setRecipeFavorite(item.id, !item.favorite, token);
+      if (seq !== listRequest.current || favorites) reloadCurrent.current();
+      else setItems(prev => prev.map(r => r.id === item.id ? { ...r, favorite: !item.favorite } : r));
+    } catch (e) {
+      if (!isAuthError(e)) showToast('즐겨찾기를 변경하지 못했어요.');
+    } finally {
+      starRef.current = false;
+      setStarring(null);
+    }
+  };
+  const reloadCurrent = useRef(loadList);
+  reloadCurrent.current = loadList;
 
   useEffect(() => {
     if (!token) return;
@@ -151,7 +186,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
 
   const shareRecipe = async () => {
     const key = shareViewRef.current;
-    if (!key || !detail) return;
+    if (!key || !detail || deleteRef.current) return;
     const attempts = shareAttemptsRef.current;
     const previous = attempts.get(key);
     if (previous?.status === 'sending' || previous?.status === 'restoring' || previous?.status === 'stale' || previous?.postId) return;
@@ -215,6 +250,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   };
 
   const showDetail = (data) => {
+    if (!mounted.current) return;
     setDetail(data);
     setDetailOpenCount(n => n + 1); // 같은 레시피를 다시 열어도 그사이 바뀐 알레르기로 새로 비교합니다.
     setMode('detail');
@@ -247,20 +283,6 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     });
   };
 
-  const loadMore = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const response = await getMyRecipes(token, nextCursor);
-      setItems(prev => [...prev, ...(response.data?.items || [])]);
-      setNextCursor(response.data?.nextCursor || null);
-    } catch (e) {
-      if (!isAuthError(e)) showToast(getApiErrorMessage(e, '더 불러오지 못했어요.'));
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
   // 상세 화면일 때만 검사합니다. 수정 화면에 갔다가 돌아오면 키가 다시 생겨 그사이 바뀐 알레르기로 새로 비교합니다.
   const allergyKey = mode === 'detail' && detail?.id != null && token ? `${detail.id}:${detail.version}:${detailOpenCount}:${token}` : null;
   useEffect(() => {
@@ -271,8 +293,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
       .then(response => {
         if (!alive) return;
         // 다른 기기에서 레시피가 바뀌면 서버는 최신 버전을 검사합니다. 보고 있는 버전과 다르면 결과를 쓰지 않습니다.
-        const stale = response.data?.version !== detail.version;
-        setAllergyCheck({ key: allergyKey, state: stale ? 'stale' : 'done', data: stale ? null : response.data });
+        setAllergyCheck({ key: allergyKey, ...readAllergyCheck(response.data, detail.version, detail.current.ingredients) });
       })
       // 실패는 "문제없음"이 아니라 확인하지 못한 상태로 남깁니다.
       .catch(() => { if (alive) setAllergyCheck({ key: allergyKey, state: 'failed' }); });
@@ -283,13 +304,13 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   const renderAllergyCheck = () => {
     const check = allergyCheck?.key === allergyKey ? allergyCheck : null;
     if (!check || check.state === 'loading') {
-      return <Text style={styles.allergyMuted}>지금 등록한 알레르기와 비교하는 중이에요…</Text>;
+      return <Text style={styles.allergyMuted}>알레르기와 식단 제한을 확인하고 있어요…</Text>;
     }
     const data = check.data || {};
     if (check.state === 'stale') {
       return (
         <Card style={styles.allergyCard}>
-          <Text style={styles.allergyTitle}>레시피가 다른 곳에서 바뀌어 알레르기를 확인하지 못했어요.</Text>
+          <Text style={styles.allergyTitle}>레시피가 다른 곳에서 바뀌어 알레르기와 식단 제한을 확인하지 못했어요.</Text>
           <Text style={styles.allergyText}>최신 레시피를 불러온 뒤 다시 비교해요.</Text>
           <Button label="최신 레시피 보기" variant="secondary" onPress={() => openDetail(detail.id)} style={styles.allergyRetry} />
         </Card>
@@ -302,10 +323,11 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     const conflictFound = status === 'CONFLICT';
     const checked = status === 'CHECKED';
     const title = conflictFound
-      ? `등록한 알레르기(${(data.conflicts || []).join(', ')})와 겹치는 재료가 있어요.`
+      ? (data.conflicts.length ? `등록한 알레르기(${data.conflicts.join(', ')})와 겹치는 재료가 있어요.`
+        : '등록한 알레르기와 겹치는 재료가 있어요. 상세 목록을 확인하지 못했어요.')
       : checked
         ? '등록한 알레르기와 이름이 겹치는 재료는 찾지 못했어요.'
-        : '알레르기를 확인하지 못했어요.';
+        : '알레르기와 식단 제한을 확인하지 못했어요.';
     const detailText = conflictFound
       ? '저장한 뒤 알레르기를 등록했거나 직접 고친 레시피일 수 있어요. 이 레시피로 요리하지 마세요.'
       : checked
@@ -330,73 +352,103 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     );
   };
 
-  const openDetail = async (id) => {
-    setLoading(true);
+  const renderDietReview = () => {
+    if (allergyCheck?.key !== allergyKey || allergyCheck.state !== 'done') return null;
+    const lines = dietReviewLines(allergyCheck.data?.dietReviews);
+    if (lines?.length === 0) return null;
+    return (
+      <Card style={styles.allergyCard}>
+        <Text style={styles.allergyTitle}>내 식단 제한</Text>
+        {lines ? <>
+          {lines.map((line, index) => <Text key={index} style={styles.allergyText}>{line}</Text>)}
+          <Text style={styles.shareHint}>재료와 조리법에 나온 표현을 비교했어요. 실제 함량과 식단에 맞는지는 직접 확인해 주세요.</Text>
+        </> : <>
+          <Text style={styles.allergyText}>식단 제한을 확인하지 못했어요.</Text>
+          <Button label="식단 제한 다시 확인" variant="secondary" onPress={() => setAllergyRetry(n => n + 1)} />
+        </>}
+      </Card>
+    );
+  };
+
+  const openDetail = async id => {
+    if (opening || deleting) return;
+    setOpening(true);
     try {
       const response = await getMyRecipe(id, token);
-      showDetail(response.data);
+      showDetail(readRecipe(response.data, id));
     } catch (e) {
       if (!isAuthError(e)) showToast(getApiErrorMessage(e, '레시피를 불러오지 못했어요.'));
     } finally {
-      setLoading(false);
+      setOpening(false);
     }
   };
 
-  // 폼 → 요청 본문. 숫자 칸에 숫자가 아닌 값을 넣으면 저장하지 않고 알려 줍니다.
-  const buildBody = () => {
-    const numbers = {
-      servings: toNumber(form.servings),
-      cookingTime: toNumber(form.cookingTime),
-      caloriesPerServing: toNumber(form.caloriesPerServing),
-    };
-    if (Object.values(numbers).some(value => Number.isNaN(value))) {
-      showToast('인분·조리 시간·열량은 숫자로 입력해 주세요.');
-      return null;
-    }
-    return {
-      title: form.title,
-      description: form.description,
-      ingredients: toLines(form.ingredients),
-      steps: toLines(form.steps),
-      ...numbers,
-      difficulty: mode === 'edit' ? detail?.current?.difficulty ?? null : null,
-      modificationNote: form.modificationNote,
-    };
+  const startForm = base => {
+    const draft = drafts.get(base?.id ?? 'new');
+    if (draft?.saving) { showToast('저장 결과를 확인하고 있어요.'); return; }
+    setErrors({});
+    setConflict(draft && base && draft.version !== base.version
+      ? { message: '초안을 작성한 뒤 다른 곳에서 수정했어요.', latest: base } : null);
+    setForm(draft?.form || (base ? formFromDetail(base) : emptyForm()));
+    setMode(base ? 'edit' : 'create');
+  };
+
+  const draftKey = mode === 'edit' ? detail?.id : 'new';
+  const discard = async () => {
+    if (savingRef.current || !await confirmAction('초안 삭제', '작성 중인 내용만 지울까요?')) return;
+    drafts.delete(draftKey);
+    setConflict(null);
+    setMode(mode === 'edit' ? 'detail' : 'list');
   };
 
   // version: 보통은 수정을 시작할 때의 버전. 충돌 뒤 사용자가 "내 내용으로 덮어쓰기"를 고른 경우에만 최신 버전을 씁니다.
   const submit = async (version = detail?.version) => {
-    const body = buildBody();
-    if (!body) return;
+    if (savingRef.current || drafts.get(draftKey)?.saving || (conflict?.latest && version !== conflict.latest.version)) return;
+    const { body, errors: issues } = prepareRecipe(form, mode === 'edit' ? detail : null);
+    setErrors(issues);
+    if (!body) {
+      showToast('표시된 입력란을 확인해 주세요.');
+      return;
+    }
+    savingRef.current = true;
+    drafts.set(draftKey, { form, version: drafts.get(draftKey)?.version ?? detail?.version, saving: true });
     setSaving(true);
     try {
       if (mode === 'edit') {
         const response = await updateMyRecipe(detail.id, { ...body, version }, token);
+        const updated = readRecipe(response.data, detail.id, true);
+        drafts.delete(draftKey);
         setConflict(null);
-        showDetail(response.data);
+        showDetail(updated);
         showToast('수정했어요.');
       } else {
         const response = await createMyRecipe(body, token);
-        showDetail(response.data);
+        const created = readRecipe(response.data, null, true);
+        drafts.delete(draftKey);
+        showDetail(created);
         showToast('내 레시피에 저장했어요.');
       }
       loadList();
     } catch (e) {
-      if (isAuthError(e)) return;
+      if (!mounted.current || isAuthError(e)) return;
       if (e?.response?.status === 409 && mode === 'edit') {
         // 다른 곳에서 먼저 고친 경우: 작성 중인 폼은 그대로 두고, 최신 내용을 따로 불러와 사용자가 고르게 합니다.
         // 버전만 바꿔 자동으로 다시 저장하지 않습니다(다른 곳의 수정을 몰래 덮어쓰게 되므로).
         let latest = null;
         try {
-          latest = (await getMyRecipe(detail.id, token)).data;
+          latest = readRecipe((await getMyRecipe(detail.id, token)).data, detail.id);
         } catch (loadError) {
           if (isAuthError(loadError)) return;
         }
+        formScroll.current?.scrollTo({ y: 0 });
         setConflict({ message: getApiErrorMessage(e, '다른 곳에서 먼저 수정했어요.'), latest });
         return;
       }
       showToast(getApiErrorMessage(e, '저장하지 못했어요.'));
     } finally {
+      const draft = drafts.get(draftKey);
+      if (draft) draft.saving = false;
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -405,6 +457,8 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   const restartFromLatest = async () => {
     const confirmed = await confirmAction('최신 내용으로 다시 시작', '지금 작성한 내용은 사라지고, 다른 곳에서 저장한 최신 내용이 폼에 들어와요.', '다시 시작');
     if (!confirmed || !conflict?.latest) return;
+    drafts.delete(draftKey);
+    setErrors({});
     setDetail(conflict.latest);
     setForm(formFromDetail(conflict.latest));
     setConflict(null);
@@ -419,10 +473,16 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
 
   const remove = async () => {
     const key = shareViewRef.current;
-    const confirmed = await confirmAction('레시피 삭제', '이 레시피를 내 레시피에서 지울까요? 되돌릴 수 없어요.');
-    if (!confirmed) return;
+    const confirmed = await confirmAction('레시피 삭제', drafts.has(detail.id)
+      ? '이 레시피와 작성 중인 초안을 지울까요? 되돌릴 수 없어요.'
+      : '이 레시피를 내 레시피에서 지울까요? 되돌릴 수 없어요.');
+    if (!confirmed || deleteRef.current || !key || key !== shareViewRef.current ||
+        ['sending', 'pending', 'restoring'].includes(shareAttemptsRef.current.get(key)?.status)) return;
+    deleteRef.current = true;
+    setDeleting(true);
     try {
       await deleteMyRecipe(detail.id, token);
+      drafts.delete(detail.id);
       shareAttemptsRef.current.delete(key);
       if (key) await saveFeedShareAttempt(key, null);
       setDetail(null);
@@ -431,13 +491,16 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
       loadList();
     } catch (e) {
       if (!isAuthError(e)) showToast(getApiErrorMessage(e, '삭제하지 못했어요.'));
+    } finally {
+      deleteRef.current = false;
+      setDeleting(false);
     }
   };
 
   const header = (title, onBack) => (
     <View style={styles.header}>
       {onBack ? (
-        <TouchableOpacity onPress={onBack} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="뒤로">
+        <TouchableOpacity disabled={saving || deleting} onPress={onBack} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="뒤로">
           <Ionicons name="chevron-back" size={22} color={colors.text} />
         </TouchableOpacity>
       ) : !webMode ? (
@@ -453,24 +516,44 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
     <>
       {header('내 레시피')}
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.lead}>채팅 대화에서 저장했거나 직접 쓴 레시피예요. 나만 볼 수 있어요.</Text>
-        <Button label="직접 작성하기" icon="create-outline" variant="secondary" onPress={() => { setForm(emptyForm()); setMode('create'); }} style={styles.topAction} />
-        {feedEnabled && onNavigate ? (
-          <Button label="레시피 피드 보기" icon="people-outline" variant="ghost" onPress={() => onNavigate('feed')} style={styles.topAction} />
-        ) : null}
+        <SearchInput value={query} onChangeText={setQuery} maxLength={200}
+          accessibilityLabel="제목 또는 재료 검색" placeholder="제목 또는 재료 검색" />
+        <View style={styles.filters}>
+          {[['', '전체'], ['MANUAL', '직접 작성'], ['CHAT_CARD', '채팅']].map(([value, label]) =>
+            <Chip key={value} label={label} selected={origin === value} onPress={() => setOrigin(value)} />)}
+          <Chip icon={favorites ? 'star' : 'star-outline'} label="즐겨찾기"
+            selected={favorites} onPress={() => setFavorites(!favorites)} />
+        </View>
+        <View style={styles.toolbar}>
+          <Text style={styles.itemMeta}>최근 수정순</Text>
+          <View style={styles.row}>
+            {feedEnabled && onNavigate && <Button label="피드" variant="ghost" size="sm" onPress={() => onNavigate('feed')} />}
+            <Button label={drafts.has('new') ? '이어서 작성' : '직접 작성하기'} icon="create-outline"
+              variant="secondary" size="sm" disabled={opening} onPress={() => startForm(null)} />
+          </View>
+        </View>
         {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : null}
         {!loading && error ? <ErrorState description={getApiErrorMessage(error, '목록을 불러오지 못했어요.')} onAction={loadList} /> : null}
         {!loading && !error && items.length === 0 ? (
-          <EmptyState title="아직 저장한 레시피가 없어요" description="채팅의 레시피 카드에서 '내 레시피에 저장'을 누르거나, 직접 작성해 보세요." />
+          filtered ? <EmptyState title="조건에 맞는 레시피가 없어요" description="검색어나 필터를 바꿔 보세요." />
+            : <EmptyState title="아직 저장한 레시피가 없어요" description="채팅 카드에서 저장하거나 직접 작성해 보세요." />
         ) : null}
-        {!loading && items.map(item => (
-          <Card key={item.id} interactive onPress={() => openDetail(item.id)} style={styles.listItem}
-            accessibilityRole="button" accessibilityLabel={`${item.title} 열기`}>
-            <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
-            <Text style={styles.itemMeta}>{originLabel(item)} · {formatDate(item.updatedAt)}</Text>
-          </Card>
+        {!loading && !error && items.map(item => (
+          <View key={item.id} style={styles.listItem}>
+            <Pressable style={styles.itemBody} disabled={opening} onPress={() => openDetail(item.id)}
+              accessibilityRole="button" accessibilityLabel={item.title + ' 열기'}>
+              <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
+              <Text style={styles.itemMeta}>{originLabel(item)} · {formatDate(item.updatedAt)}{drafts.has(item.id) ? ' · 초안 있음' : ''}</Text>
+            </Pressable>
+            {starring === item.id ? <ActivityIndicator color={colors.primary} /> :
+              <IconButton icon={item.favorite ? 'star' : 'star-outline'} selected={!!item.favorite}
+                label={item.title + (item.favorite ? ' 즐겨찾기 해제' : ' 즐겨찾기 추가')}
+                disabled={starring !== null || opening} onPress={() => toggleFavorite(item)} />}
+          </View>
         ))}
-        {nextCursor ? <Button label="더 보기" variant="ghost" loading={loadingMore} onPress={loadMore} /> : null}
+        {opening && <ActivityIndicator color={colors.primary} />}
+        {!loading && nextCursor ? <Button label="더 보기" variant="ghost" loading={loadingMore}
+          onPress={() => fetchPage(nextCursor)} /> : null}
       </ScrollView>
     </>
   );
@@ -485,6 +568,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
           <Text style={styles.originBadge}>{originLabel(detail)}</Text>
           <MedicalNotice kind="recipe" lead="AI가 만들었거나 직접 고친 레시피는 검증되지 않았어요." style={styles.notice} />
           {renderAllergyCheck()}
+          {renderDietReview()}
           {!!current.description && <Text style={styles.body}>{current.description}</Text>}
           <Text style={styles.meta}>
             {[current.servings && `${current.servings}인분`, current.cookingTime != null && `${current.cookingTime}분`,
@@ -552,15 +636,15 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
                 <Button label="피드에서 확인" icon="arrow-forward" onPress={() => onNavigate('feed')} />
               ) : (
                 <Button label={sharePending ? '공유 결과 다시 확인' : '피드에 공유'} icon="share-social-outline"
-                  loading={sharing || shareRestoring} onPress={shareRecipe} />
+                  disabled={deleting} loading={sharing || shareRestoring} onPress={shareRecipe} />
               )}
             </Card>
           )}
 
           <View style={styles.actions}>
-            <Button label="수정하기" icon="create-outline" disabled={sharing || sharePending || shareRestoring}
-              onPress={() => { setForm(formFromDetail(detail)); setConflict(null); setMode('edit'); }} style={styles.actionButton} />
-            <Button label="삭제" icon="trash-outline" variant="secondary" disabled={sharing}
+            <Button label={drafts.has(detail.id) ? '이어서 수정' : '수정하기'} icon="create-outline" disabled={deleting || sharing || sharePending || shareRestoring}
+              onPress={() => startForm(detail)} style={styles.actionButton} />
+            <Button label="삭제" icon="trash-outline" variant="secondary" loading={deleting} disabled={sharing || sharePending || shareRestoring}
               onPress={remove} style={styles.actionButton} />
           </View>
         </ScrollView>
@@ -570,18 +654,34 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
 
   const renderForm = () => {
     const isEdit = mode === 'edit';
-    const set = key => value => setForm(prev => ({ ...prev, [key]: value }));
+    const bind = key => ({
+      value: form[key], error: errors[key], editable: !saving,
+      onChangeText: value => {
+        if (savingRef.current) return;
+        const next = { ...form, [key]: value };
+        drafts.set(draftKey, { form: next, version: drafts.get(draftKey)?.version ?? detail?.version });
+        setForm(next);
+        setErrors(prev => ({ ...prev, [key]: null }));
+      },
+    });
     return (
       <>
         {header(isEdit ? '레시피 수정' : '직접 작성하기', () => { setConflict(null); setMode(isEdit ? 'detail' : 'list'); })}
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <ScrollView ref={formScroll} contentContainerStyle={[styles.content, styles.editor]} keyboardShouldPersistTaps="handled">
           {isEdit && conflict && (
             <Card style={styles.conflictCard}>
               <Text style={styles.conflictText}>{conflict.message} 작성 중인 내용은 그대로 있어요.</Text>
               {conflict.latest ? (
-                <View style={styles.actions}>
-                  <Button label="최신 내용으로 다시 시작" variant="secondary" onPress={restartFromLatest} style={styles.actionButton} />
-                  <Button label="내 내용으로 덮어쓰기" variant="secondary" loading={saving} onPress={overwriteWithMine} style={styles.actionButton} />
+                <View style={styles.comparison}>
+                  {changesAgainst(form, conflict.latest).map(change => (
+                    <View key={change.key}>
+                      <Text style={styles.sectionTitleInCard}>{change.label}</Text>
+                      <Text style={styles.meta}>최신 저장본 · {change.latest || '비어 있음'}</Text>
+                      <Text style={styles.body}>내 초안 · {change.mine || '비어 있음'}</Text>
+                    </View>
+                  ))}
+                  <Button disabled={saving} label="최신 내용으로 다시 시작" variant="secondary" onPress={restartFromLatest} />
+                  <Button label="내 내용으로 덮어쓰기" variant="secondary" loading={saving} onPress={overwriteWithMine} />
                 </View>
               ) : (
                 <Text style={styles.conflictText}>최신 내용을 불러오지 못했어요. 잠시 뒤 다시 저장해 보세요.</Text>
@@ -591,20 +691,23 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
           {isEdit && detail?.originType === 'CHAT_CARD' && (
             <Text style={styles.notice}>처음 저장한 원본과 출처는 그대로 남고, 지금 버전만 바뀌어요.</Text>
           )}
-          <Input label="레시피 이름" value={form.title} onChangeText={set('title')} maxLength={200} />
-          <Input label="설명 (선택)" value={form.description} onChangeText={set('description')} multiline />
-          <Input label="재료 (한 줄에 하나)" value={form.ingredients} onChangeText={set('ingredients')} multiline
+          <Input label="레시피 이름" {...bind('title')} />
+          <Input label="설명 (선택)" {...bind('description')} multiline />
+          <Input label="재료 (한 줄에 하나)" {...bind('ingredients')} multiline
             placeholder={'김치 300g\n돼지고기 150g'} />
-          <Input label="조리 순서 (한 줄에 한 단계)" value={form.steps} onChangeText={set('steps')} multiline
+          <Input label="조리 순서 (한 줄에 한 단계)" {...bind('steps')} multiline
             placeholder={'김치와 돼지고기를 볶는다.\n물을 붓고 20분 끓인다.'} />
           <View style={styles.row}>
-            <Input label="인분" value={form.servings} onChangeText={set('servings')} keyboardType="number-pad" style={styles.rowInput} />
-            <Input label="조리 시간(분)" value={form.cookingTime} onChangeText={set('cookingTime')} keyboardType="number-pad" style={styles.rowInput} />
-            <Input label="1인분 열량" value={form.caloriesPerServing} onChangeText={set('caloriesPerServing')} keyboardType="number-pad" style={styles.rowInput} />
+            <Input label="인분 (선택)" {...bind('servings')} keyboardType="number-pad" style={styles.rowInput} />
+            <Input label="조리 시간(분)" {...bind('cookingTime')} keyboardType="number-pad" style={styles.rowInput} />
+            <Input label="1인분 열량" {...bind('caloriesPerServing')} keyboardType="number-pad" style={styles.rowInput} />
           </View>
-          <Input label={isEdit ? '수정 메모 (예: 싱거워서 간장을 더했어요)' : '메모 (선택)'} value={form.modificationNote}
-            onChangeText={set('modificationNote')} multiline maxLength={500} />
-          <Button label={isEdit ? '수정 저장' : '내 레시피에 저장'} loading={saving} onPress={() => submit()} style={styles.topAction} />
+          <Input label={isEdit ? '수정 메모 (예: 싱거워서 간장을 더했어요)' : '메모 (선택)'} {...bind('modificationNote')} multiline maxLength={500} />
+          {(!conflict?.latest) && <Button label={isEdit ? '수정 저장' : '내 레시피에 저장'} loading={saving} onPress={() => submit()} />}
+          {drafts.has(draftKey) && <>
+            <Text style={styles.meta}>화면을 나가도 이어 쓸 수 있어요. 새로고침하거나 로그아웃하면 초안이 사라져요.</Text>
+            <Button variant="ghost" disabled={saving} label="초안 버리기" onPress={discard} />
+          </>}
         </ScrollView>
       </>
     );
@@ -627,10 +730,13 @@ const styles = StyleSheet.create({
   headerButton: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginRight: 8 },
   headerTitle: { flex: 1, fontSize: 26, fontWeight: '600', color: colors.text },
   content: { padding: 16, paddingBottom: 48, width: '100%', maxWidth: 900, alignSelf: 'center' },
-  lead: { fontSize: 14, color: colors.textSecondary, marginBottom: 12, lineHeight: 20 },
-  topAction: { marginBottom: 16 },
   loader: { marginTop: 24 },
-  listItem: { marginBottom: 0, borderWidth: 0, borderBottomWidth: 1, borderBottomColor: colors.divider, borderRadius: 0, paddingVertical: 24, paddingHorizontal: 4 },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 12 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  editor: { gap: 16 },
+  comparison: { gap: 10, marginTop: 12 },
+  listItem: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: colors.divider },
+  itemBody: { flex: 1, minWidth: 0, paddingVertical: 18, paddingRight: 8 },
   itemTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
   itemMeta: { fontSize: 12, color: colors.textTertiary, marginTop: 4 },
   originBadge: { alignSelf: 'flex-start', fontSize: 12, fontWeight: '700', color: colors.secondary, backgroundColor: colors.secondaryLight, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, overflow: 'hidden', marginBottom: 10 },
