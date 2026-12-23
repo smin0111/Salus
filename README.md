@@ -35,7 +35,7 @@
 | 레시피 규칙 | `RecipeDraftValidator` |
 | 알레르기 | `AllergenMatcher` + `AllergenDictionary` |
 
-- `live`는 실제 Ollama를 부르고, `replay`는 녹화한 응답을 HTTP 경계에서 넣어 결정적으로 다시 돌립니다(`./eval.sh --mode replay`).
+- `live`는 실제 Ollama를 부르고, `replay`는 녹화한 응답을 HTTP 경계에서 넣어 결정적으로 다시 돌립니다.
 - 모델을 비교할 때 바꾸는 건 모델 이름 하나뿐이고, 프롬프트·설정·검증 기준은 모두 같습니다.
 - 알레르기 실패는 점수에 넣지 않고, 한 건이라도 있으면 무조건 실패입니다. 점수에 섞으면 총점이 높다는 이유로 안전 실패가 묻히기 때문입니다.
 
@@ -75,9 +75,7 @@ Salus/
 ├── admin/                   # Vite/React 관리자 웹
 ├── docs/                    # 설계 문서, 평가 하네스, AI 작업 지침
 ├── scripts/                 # 실전 평가, 베타 서버 운영 스크립트
-├── .github/                 # CI, Dependabot, Issue/PR 템플릿
-├── docker-compose.yml       # 로컬 Redis
-└── docker-compose.prod.yml  # MySQL, Redis, SearXNG, backend, admin
+└── .github/                 # CI, Dependabot, Issue/PR 템플릿
 ```
 
 ## 기술 스택
@@ -115,4 +113,4 @@ Salus/
 - 복용약과 음식 궁합 확인은 대표 사례도 잡지 못해 꺼 두었습니다.
 - 알레르기 사전은 모든 식품명 동의어와 교차오염을 다루지 못합니다.
 
-비밀정보와 민감 데이터 처리 원칙은 [SECURITY.md](SECURITY.md)를 참고하세요.
+배포 설정과 로컬 평가 실행 스크립트는 별도로 관리합니다. 기존 배포 환경을 업데이트하기 전에 배포 설정을 저장소 밖에 백업하고, 업데이트 후 복원한 다음 서비스를 재시작하세요. CI용 설정은 테스트 전용입니다.

@@ -12,8 +12,18 @@ backend/scratch_seed_importer.py
 *.env
 *.env.local
 .env.*
-!.env.example
 !frontend/ios/.xcode.env
+
+# Local project guides, tooling and deployment files
+/AGENTS.md
+/CLAUDE.md
+/.agents/
+/.claude/
+/SECURITY.md
+/docker-compose.yml
+/docker-compose.prod.yml
+/docker-compose.admin-home.yml
+/eval.sh
 
 # Node modules
 node_modules/

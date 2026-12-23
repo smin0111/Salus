@@ -66,7 +66,7 @@ jobs:
     env:
       SALUS_IT_MYSQL_URL: jdbc:mysql://127.0.0.1:13306/salus_it
       SALUS_IT_MYSQL_PASSWORD: salus-ci-only
-      # 운영(docker-compose.prod.yml TZ)과 같이 JVM 시간대를 DB 연결(serverTimezone=Asia/Seoul)과 맞춥니다.
+      # 운영과 같이 JVM 시간대를 DB 연결(serverTimezone=Asia/Seoul)과 맞춥니다.
       # 러너 기본값(UTC)이면 JDBC로 직접 넣은 시각과 Hibernate가 읽는 시각이 9시간 어긋납니다.
       TZ: Asia/Seoul
     steps:
@@ -174,7 +174,14 @@ jobs:
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/salus-switch.XXXXXX")"
           staged_volume=
-          C() { docker compose -p salus-ci-switch --env-file ../.env.example -f ../docker-compose.prod.yml "$@"; }
+          export CI_DB_PASSWORD="$(openssl rand -hex 24)"
+          export CI_ROOT_PASSWORD="$(openssl rand -hex 24)"
+          touch "$work/ci.env"
+          # Run the recovery script against an isolated test stack at its expected relative path.
+          mkdir -p "$work/scripts/beta"
+          cp ../scripts/beta/{docker-deadline,stage-mysql-restore}.sh "$work/scripts/beta/"
+          cp ../.github/ci/stack.yml "$work/docker-compose.prod.yml"
+          C() { docker compose -p salus-ci-switch --env-file "$work/ci.env" -f "$work/docker-compose.prod.yml" "$@"; }
           cleanup() {
             C down --volumes >/dev/null 2>&1 || true
             if [ -n "$staged_volume" ]; then docker volume rm "$staged_volume" >/dev/null 2>&1 || true; fi
@@ -192,7 +199,7 @@ jobs:
           shopt -s nullglob
           archives=("$BACKUP_DIR"/*.sql.gz.enc)
           test "${#archives[@]}" -eq 1
-          stage_result="$(bash ../scripts/beta/stage-mysql-restore.sh "${archives[0]}" ../.env.example "$expected_version")"
+          stage_result="$(bash "$work/scripts/beta/stage-mysql-restore.sh" "${archives[0]}" "$work/ci.env" "$expected_version")"
           staged_volume="$(printf '%s\n' "$stage_result" | sed -nE 's/^SALUS_MYSQL_VOLUME=(salus-restore-[0-9a-f]{16}_salus-mysql-data)$/\1/p')"
           test -n "$staged_volume"
 
@@ -309,12 +316,13 @@ jobs:
       - name: 저장소 체크아웃
         uses: actions/checkout@v4
 
-      - name: 운영 Docker Compose 설정 검증
-        if: ${{ hashFiles('.env.example') != '' && hashFiles('docker-compose.prod.yml') != '' }}
+      - name: CI 컨테이너 기능 설정 검증
         run: |
           set -euo pipefail
+          export CI_DB_PASSWORD="$(openssl rand -hex 24)"
+          export CI_ROOT_PASSWORD="$(openssl rand -hex 24)"
           feature_flags() {
-            docker compose --env-file .env.example -f docker-compose.prod.yml config --format json \
+            docker compose -p salus-ci-flags -f .github/ci/stack.yml config --format json \
               | jq -r '.services.backend.environment | [.SALUS_RECIPE_CONTINUITY_ENABLED, .FEED_ENABLED] | join(" ")'
           }
           test "$(feature_flags)" = 'false false'
@@ -342,7 +350,8 @@ jobs:
           set -euo pipefail
           docker run --rm --entrypoint sh salus-web:ci -c 'test "$(id -u)" != "0"'
           docker run --rm salus-web:ci nginx -t
-          export WEB_PORT=18082 BACKEND_PORT=18080 ADMIN_PORT=18081
+          export CI_DB_PASSWORD="$(openssl rand -hex 24)"
+          export CI_ROOT_PASSWORD="$(openssl rand -hex 24)"
           export JWT_SECRET="$(openssl rand -hex 48)"
           export FEED_ENABLED=true
           # 격리된 CI에서 미등록 주문의 웹훅 수신만 확인합니다.
@@ -362,7 +371,7 @@ jobs:
             admin:
               image: salus-admin:ci
           YAML
-          C() { docker compose -p "salus-ci-startup-$GITHUB_RUN_ID" --env-file .env.example -f docker-compose.prod.yml -f "$override" "$@"; }
+          C() { docker compose -p "salus-ci-startup-$GITHUB_RUN_ID" -f .github/ci/stack.yml -f "$override" "$@"; }
           cleanup() {
             result="$?"
             if [ "$result" -ne 0 ]; then C logs --tail 100 mysql redis backend web admin || true; fi
