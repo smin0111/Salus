@@ -9,6 +9,7 @@ import com.salus.healthytable.domain.User;
 import com.salus.healthytable.domain.RetiredSnackRequest;
 import com.salus.healthytable.repository.RetiredSnackRequestRepository;
 import com.salus.healthytable.dto.MealLogDTO;
+import com.salus.healthytable.dto.MealEditRequest;
 import com.salus.healthytable.dto.MealSnackDto;
 import com.salus.healthytable.repository.MealLogRepository;
 import com.salus.healthytable.repository.UserRepository;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -68,6 +70,8 @@ public class MealLogService {
         // 채팅 저장 트랜잭션이 먼저 조회했어도, 여기서는 직전에 커밋된 식단을 잠그고 읽습니다.
         Optional<MealLog> existingLog = mealLogRepository.findByUserAndRecordDate(user, dto.getRecordDate());
 
+        if (dto.isCheckDay()) verifyDay(existingLog.orElse(null), dto.getExpectedDay());
+
         MealLog mealLog;
         if (existingLog.isPresent()) {
             mealLog = existingLog.get();
@@ -78,19 +82,13 @@ public class MealLogService {
         }
 
         if (dto.getBreakfast() != null) {
-            mealLog.setBreakfast(dto.getBreakfast());
-            mealLog.setBreakfastCalories(dto.getBreakfastCalories());
-            mealLog.setIsAiBreakfast(Boolean.TRUE.equals(dto.getIsAiBreakfast()));
+            writeMeal(mealLog, "breakfast", new Meal(dto.getBreakfast(), dto.getBreakfastCalories(), Boolean.TRUE.equals(dto.getIsAiBreakfast()), null));
         }
         if (dto.getLunch() != null) {
-            mealLog.setLunch(dto.getLunch());
-            mealLog.setLunchCalories(dto.getLunchCalories());
-            mealLog.setIsAiLunch(Boolean.TRUE.equals(dto.getIsAiLunch()));
+            writeMeal(mealLog, "lunch", new Meal(dto.getLunch(), dto.getLunchCalories(), Boolean.TRUE.equals(dto.getIsAiLunch()), null));
         }
         if (dto.getDinner() != null) {
-            mealLog.setDinner(dto.getDinner());
-            mealLog.setDinnerCalories(dto.getDinnerCalories());
-            mealLog.setIsAiDinner(Boolean.TRUE.equals(dto.getIsAiDinner()));
+            writeMeal(mealLog, "dinner", new Meal(dto.getDinner(), dto.getDinnerCalories(), Boolean.TRUE.equals(dto.getIsAiDinner()), null));
         }
         if (dto.getSnacks() != null) {
             // 간식은 항목 단위 API로 추가·수정합니다. 이미 간식이 있는 날을 통째로 덮어쓰면
@@ -142,38 +140,154 @@ public class MealLogService {
         return mealLogRepository.save(mealLog);
     }
 
+    public record EditResult(MealLog source, MealLog destination) {}
+
+    private record Meal(String name, Integer calories, Boolean ai, BigDecimal servings) {
+        boolean occupied() {
+            return name != null || calories != null || Boolean.TRUE.equals(ai) || servings != null;
+        }
+    }
+
+    private Meal readMeal(MealLog day, String slot) {
+        return switch (slot) {
+            case "breakfast" -> new Meal(day.getBreakfast(), day.getBreakfastCalories(), day.getIsAiBreakfast(), day.getBreakfastServings());
+            case "lunch" -> new Meal(day.getLunch(), day.getLunchCalories(), day.getIsAiLunch(), day.getLunchServings());
+            case "dinner" -> new Meal(day.getDinner(), day.getDinnerCalories(), day.getIsAiDinner(), day.getDinnerServings());
+            default -> throw new IllegalArgumentException("아침, 점심, 저녁 중에서 선택해 주세요.");
+        };
+    }
+
+    private void writeMeal(MealLog day, String slot, Meal meal) {
+        switch (slot) {
+            case "breakfast" -> {
+                day.setBreakfast(meal.name());
+                day.setBreakfastCalories(meal.calories());
+                day.setIsAiBreakfast(meal.ai());
+                day.setBreakfastServings(meal.servings());
+            }
+            case "lunch" -> {
+                day.setLunch(meal.name());
+                day.setLunchCalories(meal.calories());
+                day.setIsAiLunch(meal.ai());
+                day.setLunchServings(meal.servings());
+            }
+            case "dinner" -> {
+                day.setDinner(meal.name());
+                day.setDinnerCalories(meal.calories());
+                day.setIsAiDinner(meal.ai());
+                day.setDinnerServings(meal.servings());
+            }
+            default -> throw new IllegalArgumentException("끼니를 확인해 주세요.");
+        }
+        day.setDailyStats(null);
+    }
+
+    private void verifyDay(MealLog day, MealEditRequest.Day expected) {
+        if (day == null && expected == null) return;
+        if (day == null || expected == null || !day.getId().equals(expected.id())
+                || expected.version() == null || day.getVersion() != expected.version()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "식사 기록이 변경됐어요. 새로 불러온 뒤 확인해 주세요.");
+        }
+    }
+
+    private ObjectNode editDetails(MealLog day) {
+        JsonNode value = storedJson(day.getMealDetails());
+        if (value == null || value.isNull()) return OBJECT_MAPPER.createObjectNode();
+        if (value instanceof ObjectNode details) return details;
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "기존 식사 상세를 확인할 수 없어요.");
+    }
+
+    // 회원 잠금 안에서 출발일과 도착일을 검증한다. 이동을 삭제와 추가 요청으로 나누지 않는다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public EditResult editMeal(User user, MealEditRequest request) {
+        if (request == null || request.fromDate() == null || request.toDate() == null
+                || request.fromSlot() == null || request.toSlot() == null || request.name() == null
+                || request.source() == null || request.toDate().getYear() < 1000 || request.toDate().getYear() > 9999) {
+            throw new IllegalArgumentException("식사와 날짜를 확인해 주세요.");
+        }
+        String name = normalizeMealName(request.name(), "메뉴");
+        BigDecimal servings = request.servings();
+        if (servings != null && (servings.signum() <= 0 || servings.compareTo(new BigDecimal("999.99")) > 0
+                || servings.stripTrailingZeros().scale() > 2)) {
+            throw new IllegalArgumentException("인분은 0보다 크고 소수 둘째 자리까지 입력해 주세요.");
+        }
+        BigDecimal kcal = request.calories();
+        if (kcal != null && (kcal.signum() < 0 || kcal.compareTo(BigDecimal.valueOf(MAX_MEAL_CALORIES)) > 0
+                || kcal.stripTrailingZeros().scale() > 0)) {
+            throw new IllegalArgumentException("열량은 0~5000 사이의 정수로 입력해 주세요.");
+        }
+        lockMember(user);
+        MealLog from = mealLogRepository.findByUserAndRecordDate(user, request.fromDate()).orElse(null);
+        verifyDay(from, request.source());
+        String origin = request.fromSlot(), target = request.toSlot();
+        Meal original = readMeal(from, origin);
+        if (original.name() == null || original.name().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "원래 식사 기록을 확인할 수 없어요.");
+        }
+        boolean sameDay = request.fromDate().equals(request.toDate());
+        boolean sameSlot = sameDay && origin.equals(target);
+        MealLog to = sameDay ? from : mealLogRepository.findByUserAndRecordDate(user, request.toDate()).orElse(null);
+        verifyDay(to, request.destination());
+        if (to == null) {
+            to = new MealLog();
+            to.setUser(user);
+            to.setRecordDate(request.toDate());
+        }
+        ObjectNode before = editDetails(from);
+        ObjectNode after = sameDay ? before : editDetails(to);
+        Meal existing = readMeal(to, target);
+        if (!sameSlot && !request.replace() && (existing.occupied() || after.hasNonNull(target))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이동할 끼니에 기록이 있어요. 교체 여부를 확인해 주세요.");
+        }
+        boolean renamed = !name.equals(normalizeMealName(original.name(), "메뉴"));
+        if (renamed && !request.detachRecipe() && (Boolean.TRUE.equals(original.ai()) || before.hasNonNull(origin))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "메뉴를 바꾸면 기존 레시피 연결이 해제돼요.");
+        }
+        JsonNode detail = before.remove(origin);
+        if (renamed || detail == null || detail.isNull()) after.remove(target);
+        else after.set(target, detail);
+        String encoded = after.isEmpty() ? null : after.toString();
+        if (encoded != null && encoded.length() > MAX_JSON_FIELD_LENGTH) {
+            throw new IllegalArgumentException("이동할 날짜의 식단 상세 정보가 너무 커요.");
+        }
+        if (!sameSlot) writeMeal(from, origin, new Meal(null, null, false, null));
+        writeMeal(to, target, new Meal(name, kcal == null ? null : kcal.intValueExact(),
+                renamed ? Boolean.FALSE : original.ai(), servings));
+        to.setMealDetails(encoded);
+        if (!sameDay) {
+            from.setMealDetails(before.isEmpty() ? null : before.toString());
+            if (!readMeal(from, "breakfast").occupied() && !readMeal(from, "lunch").occupied()
+                    && !readMeal(from, "dinner").occupied() && before.isEmpty() && emptyJson(storedJson(from.getSnacks()))) {
+                mealLogRepository.delete(from);
+                from = null;
+            }
+        }
+        mealLogRepository.saveAndFlush(to);
+        return new EditResult(sameDay ? null : from, to);
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteMeal(User user, LocalDate date, String slot) {
+        deleteMeal(user, date, slot, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void deleteMeal(User user, LocalDate date, String slot, MealEditRequest.Day expected) {
         if (!MEAL_SLOTS.contains(slot)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "삭제할 끼니를 확인해 주세요.");
         }
         lockMember(user);
-        mealLogRepository.findByUserAndRecordDate(user, date).ifPresent(log -> {
+        Optional<MealLog> current = mealLogRepository.findByUserAndRecordDate(user, date);
+        if (expected != null) verifyDay(current.orElse(null), expected);
+        current.ifPresent(log -> {
             JsonNode details = storedJson(log.getMealDetails());
             boolean removedDetails = details instanceof ObjectNode fields && fields.remove(slot) != null;
             if (removedDetails) log.setMealDetails(details.isEmpty() ? null : details.toString());
 
             switch (slot) {
-                case "breakfast" -> {
-                    if (!removedDetails && log.getBreakfast() == null && log.getBreakfastCalories() == null
-                            && !Boolean.TRUE.equals(log.getIsAiBreakfast())) return;
-                    log.setBreakfast(null);
-                    log.setBreakfastCalories(null);
-                    log.setIsAiBreakfast(false);
-                }
-                case "lunch" -> {
-                    if (!removedDetails && log.getLunch() == null && log.getLunchCalories() == null
-                            && !Boolean.TRUE.equals(log.getIsAiLunch())) return;
-                    log.setLunch(null);
-                    log.setLunchCalories(null);
-                    log.setIsAiLunch(false);
-                }
-                case "dinner" -> {
-                    if (!removedDetails && log.getDinner() == null && log.getDinnerCalories() == null
-                            && !Boolean.TRUE.equals(log.getIsAiDinner())) return;
-                    log.setDinner(null);
-                    log.setDinnerCalories(null);
-                    log.setIsAiDinner(false);
+                case "breakfast", "lunch", "dinner" -> {
+                    if (!removedDetails && !readMeal(log, slot).occupied()) return;
+                    writeMeal(log, slot, new Meal(null, null, false, null));
                 }
                 case "snacks" -> {
                     JsonNode snacks = storedJson(log.getSnacks());

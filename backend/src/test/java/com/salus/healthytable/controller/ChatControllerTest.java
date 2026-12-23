@@ -8,6 +8,7 @@ import com.salus.healthytable.exception.GlobalExceptionHandler;
 import com.salus.healthytable.repository.ChatMessageRepository;
 import com.salus.healthytable.repository.ChatSessionRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
+import com.salus.healthytable.service.ActivityLogService;
 import com.salus.healthytable.service.ChatRateLimitService;
 import com.salus.healthytable.service.ChatRecipeCardService;
 import com.salus.healthytable.service.ChatService;
@@ -57,6 +58,7 @@ class ChatControllerTest {
     private final ChatMessageRepository chatMessageRepository = mock(ChatMessageRepository.class);
     private final RecipeWorkSessionService recipeWorkSessionService = mock(RecipeWorkSessionService.class);
     private final ChatService chatService = mock(ChatService.class);
+    private final ActivityLogService activityLogService = mock(ActivityLogService.class);
     private final ChatRateLimitService chatRateLimitService = mock(ChatRateLimitService.class);
     private final InterruptedRequestMerger interruptedRequestMerger = mock(InterruptedRequestMerger.class);
     private final ChatRecipeCardService chatRecipeCardService = mock(ChatRecipeCardService.class);
@@ -67,6 +69,7 @@ class ChatControllerTest {
             chatMessageRepository,
             recipeWorkSessionService,
             chatService,
+            activityLogService,
             chatRateLimitService,
             interruptedRequestMerger,
             chatRecipeCardService);
@@ -160,7 +163,7 @@ class ChatControllerTest {
         request.setMessage("김치찌개 레시피 알려줘");
 
         assertThat(controller.chat(request, new MockHttpServletRequest()).block().getReply()).isEqualTo("plain answer");
-        verifyNoInteractions(interruptedRequestMerger);
+        verifyNoInteractions(interruptedRequestMerger, activityLogService);
     }
 
     // 멈춘 뒤 "아니야"만 보내면 합치기 LLM과 채팅 처리를 거치지 않고 바로 취소 답을 줍니다.
@@ -191,6 +194,19 @@ class ChatControllerTest {
 
     // 가입 동의가 없는 로그인 사용자는 대화를 처리하지 않습니다. 게스트는 확인하지 않습니다.
     @Test
+    void streamCountsAcceptedRequestOnceEvenIfGenerationFails() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("감자전 만들기");
+        when(authenticatedUserProvider.getCurrentUserId()).thenReturn(Optional.of(7L));
+        when(chatService.processChat(eq(Optional.of(7L)), same(request), any()))
+                .thenReturn(Mono.error(new IllegalStateException("mock failure")));
+        var events = controller.streamChat(request, new MockHttpServletRequest()).getBody()
+                .collectList().block(java.time.Duration.ofSeconds(3));
+        assertThat(events).anyMatch(event -> "error".equals(event.event()));
+        verify(activityLogService).recordChatRequest(7L);
+    }
+
+    @Test
     void chatRequiresConsentForLoggedInUserOnly() {
         ChatDto.Request request = new ChatDto.Request();
         request.setMessage("김치찌개 레시피");
@@ -200,7 +216,7 @@ class ChatControllerTest {
 
         assertThatThrownBy(() -> controller.chat(request, new MockHttpServletRequest()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        verifyNoInteractions(chatService, chatRateLimitService);
+        verifyNoInteractions(chatService, chatRateLimitService, activityLogService);
     }
 
     // 메시지가 없으면 서비스 호출 전에 거부해야 합니다.
@@ -303,6 +319,7 @@ class ChatControllerTest {
         assertThat(request.getHealthProfile().getMedications()).containsExactly("혈압약");
         assertThat(response).isNotNull();
         assertThat(response.getReply()).isEqualTo("좋아요.");
+        verify(activityLogService).recordChatRequest(1L);
         verify(chatRateLimitService).checkAllowed(Optional.of(1L), servletRequest);
         verify(chatService).processChat(eq(Optional.of(1L)), same(request));
     }

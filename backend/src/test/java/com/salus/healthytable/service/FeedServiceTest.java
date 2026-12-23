@@ -97,7 +97,7 @@ class FeedServiceTest {
     }
 
     private FeedPost shareAndCapture(MyRecipeDto.Detail detail, String note) {
-        when(userRecipeService.get(1L, detail.id())).thenReturn(detail);
+        when(userRecipeService.forShare(1L, detail.id())).thenReturn(detail);
         service.share(1L, new FeedDto.ShareRequest(detail.id(), note, REQUEST_ID));
         return inserted;
     }
@@ -144,7 +144,7 @@ class FeedServiceTest {
     // 남의 레시피(UserRecipeService가 404)나 닉네임 없음(428)이면 저장하지 않습니다.
     @Test
     void shareRejectsOthersRecipeAndMissingNickname() {
-        when(userRecipeService.get(1L, 9L)).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "없음"));
+        when(userRecipeService.forShare(1L, 9L)).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "없음"));
         assertThatThrownBy(() -> service.share(1L, new FeedDto.ShareRequest(9L, null, null)))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));

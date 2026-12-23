@@ -6,6 +6,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 /**
@@ -29,6 +30,16 @@ public class MealLog {
 
     @Column(name = "record_date", nullable = false)
     private LocalDate recordDate;
+
+    @Version
+    private long version;
+
+    @Column(name = "breakfast_servings", precision = 5, scale = 2)
+    private BigDecimal breakfastServings;
+    @Column(name = "lunch_servings", precision = 5, scale = 2)
+    private BigDecimal lunchServings;
+    @Column(name = "dinner_servings", precision = 5, scale = 2)
+    private BigDecimal dinnerServings;
 
     private String breakfast;
     private String lunch;

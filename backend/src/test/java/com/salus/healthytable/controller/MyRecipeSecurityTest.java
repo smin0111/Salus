@@ -73,6 +73,7 @@ class MyRecipeSecurityTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"version\":0}"))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(delete("/api/my-recipes/1")).andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/api/my-recipes/1/favorite?value=true")).andExpect(status().isUnauthorized());
         verifyNoInteractions(userRecipeService);
     }
 }

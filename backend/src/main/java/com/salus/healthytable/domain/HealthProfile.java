@@ -26,23 +26,23 @@ public class HealthProfile {
     private Long userId;
 
     // 알레르기 목록. 레시피 생성 시 이 값이 채팅 메시지 속 요청보다 우선 적용됩니다.
-    @Convert(converter = JsonStringListConverter.class)
+    @Convert(converter = HealthProfileListConverter.class)
     @Column(columnDefinition = "JSON")
     private List<String> allergies;
 
-    @Convert(converter = JsonStringListConverter.class)
+    @Convert(converter = HealthProfileListConverter.class)
     @Column(name = "chronic_conditions", columnDefinition = "JSON")
     private List<String> chronicConditions;
 
-    @Convert(converter = JsonStringListConverter.class)
+    @Convert(converter = HealthProfileListConverter.class)
     @Column(name = "dietary_restrictions", columnDefinition = "JSON")
     private List<String> dietaryRestrictions;
 
-    @Convert(converter = JsonStringListConverter.class)
+    @Convert(converter = HealthProfileListConverter.class)
     @Column(columnDefinition = "JSON")
     private List<String> medications;
 
-    @Convert(converter = JsonStringListConverter.class)
+    @Convert(converter = HealthProfileListConverter.class)
     @Column(columnDefinition = "JSON")
     private List<String> goals;
 }

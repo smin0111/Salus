@@ -16,6 +16,8 @@ import java.util.Optional;
 @Repository
 public interface LinkRequestRepository extends JpaRepository<LinkRequest, Long> {
 
+    void deleteByTargetUserId(Long targetUserId);
+
     // 같은 요청으로 연결·취소가 동시에 들어와도 하나만 처리되도록 행을 잠그고 읽습니다.
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from LinkRequest r where r.tokenHash = :tokenHash")

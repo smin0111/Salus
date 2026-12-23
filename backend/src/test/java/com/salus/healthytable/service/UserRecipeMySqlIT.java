@@ -3,6 +3,7 @@ package com.salus.healthytable.service;
 import com.salus.healthytable.config.TimeConfig;
 import com.salus.healthytable.domain.ChatSession;
 import com.salus.healthytable.dto.ChatDto;
+import com.salus.healthytable.domain.UserRecipeOrigin;
 import com.salus.healthytable.dto.MyRecipeDto;
 import com.salus.healthytable.repository.ChatSessionRepository;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -171,6 +172,8 @@ class UserRecipeMySqlIT {
         jdbc.update("DELETE FROM chat_sessions WHERE id = ?", session.getId());
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chat_recipe_cards", Long.class)).isZero();
+        assertThatThrownBy(() -> userRecipeService.saveFromCard(userId, new MyRecipeDto.FromCardRequest(cardId)))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
         Map<String, Object> after = jdbc.queryForMap("SELECT source_card_id, original_snapshot, sources_json FROM user_recipes");
         assertThat(after.get("source_card_id")).isNull();
         assertThat(String.valueOf(after.get("original_snapshot"))).isEqualTo(String.valueOf(before.get("original_snapshot")));
@@ -229,6 +232,40 @@ class UserRecipeMySqlIT {
     }
 
     // 수정 시각이 같은 레시피가 여러 개여도 커서로 넘기면 빠짐·중복 없이 모두 나옵니다. 남의 레시피는 섞이지 않습니다.
+    @Test
+    void searchAndFavoritesRespectOwnershipCursorAndContentVersions() {
+        var request = new MyRecipeDto.CreateRequest("수프", "메모", List.of("감자 50%", "Salt"),
+                List.of("양파와 섞기"), 1, null, null, null, null);
+        var saved = userRecipeService.create(userId, request);
+        userRecipeService.create(otherUserId, request);
+        userRecipeService.create(userId, new MyRecipeDto.CreateRequest("감자전", null,
+                List.of("물"), List.of("굽기"), 1, null, null, null, null));
+        userRecipeService.saveFromCard(userId, new MyRecipeDto.FromCardRequest(savedCard(newSession(userId), "된장찌개")));
+        var first = userRecipeService.list(userId, null, 1, " 감자 ", UserRecipeOrigin.MANUAL, false);
+        assertThat(first.items()).extracting(MyRecipeDto.Summary::title).containsExactly("감자전");
+        assertThat(first.nextCursor()).isNotNull();
+        var last = userRecipeService.list(userId, first.nextCursor(), 1, "감자", UserRecipeOrigin.MANUAL, false);
+        assertThat(last.items()).extracting(MyRecipeDto.Summary::id).containsExactly(saved.id());
+        assertThat(last.nextCursor()).isNull();
+        assertThat(userRecipeService.list(userId, null, 10, "%", null, false).items()).hasSize(1);
+        assertThat(userRecipeService.list(userId, null, 10, "양파", UserRecipeOrigin.MANUAL, false).items()).isEmpty();
+        assertThat(userRecipeService.list(userId, null, 10, "", UserRecipeOrigin.CHAT_CARD, false).items()).hasSize(1);
+        assertThatThrownBy(() -> userRecipeService.favorite(otherUserId, saved.id(), true))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        userRecipeService.favorite(userId, saved.id(), true);
+        userRecipeService.favorite(userId, saved.id(), true);
+        var favorites = userRecipeService.list(userId, null, 10, "salt", null, true);
+        assertThat(favorites.items()).extracting(MyRecipeDto.Summary::id).containsExactly(saved.id());
+        assertThat(favorites.items().get(0).favorite()).isTrue();
+        assertThat(userRecipeService.get(userId, saved.id()).version()).isEqualTo(saved.version());
+        userRecipeService.update(userId, saved.id(), new MyRecipeDto.UpdateRequest("수프", null,
+                List.of("후추"), List.of("끓이기"), 1, null, null, null, null, saved.version()));
+        assertThat(userRecipeService.list(userId, null, 10, "salt", null, true).items()).isEmpty();
+        assertThat(userRecipeService.list(userId, null, 10, "후추", null, true).items()).hasSize(1);
+        userRecipeService.favorite(userId, saved.id(), false);
+        assertThat(userRecipeService.list(userId, null, 10, null, null, true).items()).isEmpty();
+    }
+
     @Test
     void cursorPagesCoverAllRecipesOnceEvenWithSameTimestamp() {
         for (int i = 1; i <= 5; i++) {

@@ -33,7 +33,7 @@ import java.util.function.Supplier;
  *   <li>POST /api/auth/email/code: 가입·비밀번호 재설정 인증 코드 메일 요청. 가입 여부와 상관없이 202</li>
  *   <li>POST /api/auth/email/signup: 코드 확인 후 가입하고 바로 로그인(소셜 로그인과 같은 응답)</li>
  *   <li>POST /api/auth/email/login: 이메일·비밀번호 로그인</li>
- *   <li>POST /api/auth/email/password-reset: 코드 확인 후 비밀번호 변경, 모든 refresh token 폐기(이미 받은 access token은 30분 만료까지 유효). 204</li>
+ *   <li>POST /api/auth/email/password-reset: 코드 확인 후 비밀번호 변경, 세션 버전 변경과 모든 갱신 토큰 폐기. 204</li>
  * </ul>
  */
 @RestController

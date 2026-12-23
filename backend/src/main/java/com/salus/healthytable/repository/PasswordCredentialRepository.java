@@ -13,6 +13,9 @@ public interface PasswordCredentialRepository extends JpaRepository<PasswordCred
 
     Optional<PasswordCredential> findByEmail(String email);
 
+    @Query("select c.email from PasswordCredential c where c.userId = :id")
+    Optional<String> findEmailByUserId(@Param("id") Long id);
+
     boolean existsByEmail(String email);
 
     /**

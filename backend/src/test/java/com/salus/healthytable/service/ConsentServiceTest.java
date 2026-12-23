@@ -59,11 +59,21 @@ class ConsentServiceTest {
     }
 
     @Test
+    void oldPrivacyVersionAloneRequiresConsentForChatStats() {
+        var versions = service.status(1L).versions();
+        assertThatThrownBy(() -> service.agree(1L, new ConsentService.AgreeRequest(
+                versions.get(ConsentType.TERMS), "2026-12-20", versions.get(ConsentType.HEALTH_INFO), true)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(repository, never()).insertIfAbsent(any(), any(), any(), any());
+    }
+
+    @Test
     void previousConsentCannotBeReusedForCheckupComparison() {
         when(repository.existsByUserIdAndConsentTypeAndVersion(eq(1L), any(), anyString())).thenReturn(true);
-        when(repository.existsByUserIdAndConsentTypeAndVersion(1L, ConsentType.PRIVACY, "2026-12-20")).thenReturn(false);
+        when(repository.existsByUserIdAndConsentTypeAndVersion(1L, ConsentType.PRIVACY, "2026-12-22")).thenReturn(false);
 
-        assertThat(service.status(1L).versions()).containsEntry(ConsentType.PRIVACY, "2026-12-20")
+        assertThat(service.status(1L).versions()).containsEntry(ConsentType.PRIVACY, "2026-12-22")
                 .containsEntry(ConsentType.HEALTH_INFO, "2026-12-20");
         assertThat(service.status(1L).required()).isTrue();
         assertThatThrownBy(() -> service.agree(1L,

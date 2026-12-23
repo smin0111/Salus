@@ -159,7 +159,7 @@ public class FeedService {
 
         try {
             FeedPost post = txHelper.insert(userId, requestId, () -> {
-                MyRecipeDto.Detail recipe = userRecipeService.get(userId, request.userRecipeId());
+                MyRecipeDto.Detail recipe = userRecipeService.forShare(userId, request.userRecipeId());
                 if (request.recipeVersion() != null && !request.recipeVersion().equals(recipe.version())) {
                     throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,
                             "레시피가 변경됐어요. 최신 내용을 확인한 뒤 공유해 주세요.");

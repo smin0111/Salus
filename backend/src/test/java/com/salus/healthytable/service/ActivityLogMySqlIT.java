@@ -61,6 +61,36 @@ class ActivityLogMySqlIT {
     }
 
     @Test
+    void countsConcurrentRequestsSeparatelyFromActivityAndRetainsIncompleteHistory() throws Exception {
+        var pool = Executors.newFixedThreadPool(8);
+        var start = new CountDownLatch(1);
+        var writes = new ArrayList<Future<?>>();
+        try {
+            for (int i = 0; i < 8; i++) {
+                writes.add(pool.submit(() -> {
+                    start.await();
+                    service.recordChatRequest(user.getId());
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var write : writes) write.get(10, TimeUnit.SECONDS);
+            service.logActivity(user, true);
+            var day = service.logActivity(user, false);
+            assertThat(day.getChatRequests()).isEqualTo(8);
+            assertThat(day.isChatRequestsPartial()).isFalse();
+            assertThat(day.getHasAiInteraction()).isTrue();
+            jdbc.update("UPDATE activity_logs SET chat_requests=0, chat_requests_partial=1 WHERE user_id=?", user.getId());
+            service.recordChatRequest(user.getId());
+            var partial = service.getActivityLogs(user).get(0);
+            assertThat(partial.isChatRequestsPartial()).isTrue();
+            assertThat(partial.getChatRequests()).isOne();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void simultaneousFirstRequestsKeepOneDayAndPreserveAiActivity() throws Exception {
         var pool = Executors.newFixedThreadPool(8);
         var start = new CountDownLatch(1);

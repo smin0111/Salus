@@ -58,6 +58,37 @@ class MyRecipeAllergyCheckServiceTest {
 
     // 저장 뒤 우유 알레르기를 등록했다면 버터만 들어간 레시피도 겹침으로 나옵니다(파생 재료).
     @Test
+    void reviewsCurrentDietEvenWithoutAllergiesAndKeepsCustomRulesUnknown() {
+        given(recipe("감자구이", List.of("소금", "버터", "새우"), List.of("굽기")),
+                new ChatSafetyContextService.SafetyContext(List.of(), List.of(),
+                        List.of("저염식", "비건", "페스코 채식", "유제품 제한", "개인 기준"), List.of(), List.of(), true));
+        var result = service.check(1L, 7L);
+        assertThat(result.status()).isEqualTo("NO_ALLERGIES");
+        var checks = result.dietReviews();
+        assertThat(checks.get(0).terms()).contains("소금");
+        assertThat(checks.get(1).terms()).contains("우유", "새우");
+        assertThat(checks.get(2).supported()).isTrue();
+        assertThat(checks.get(2).terms()).isEmpty();
+        assertThat(checks.get(3).terms()).contains("우유");
+        assertThat(checks.get(4).supported()).isFalse();
+    }
+
+    @Test
+    void dietAndAllergyAreIndependentAndMissingDataCannotPass() {
+        var ctx = new ChatSafetyContextService.SafetyContext(List.of("새우"), List.of(),
+                List.of("채식", "저당식", "글루텐 제한"), List.of(), List.of(), true);
+        given(recipe("새우전", List.of("밀가루", "새우"), List.of("설탕을 넣는다")), ctx);
+        var result = service.check(1L, 7L);
+        assertThat(result.status()).isEqualTo("CONFLICT");
+        assertThat(result.dietReviews().get(0).terms()).contains("새우");
+        assertThat(result.dietReviews().get(1).terms()).contains("설탕");
+        assertThat(result.dietReviews().get(2).terms()).contains("밀");
+        given(recipe("미상", List.of(), List.of()), context(true));
+        assertThat(service.check(1L, 7L).status()).isEqualTo("UNAVAILABLE");
+        assertThat(service.check(1L, 7L).dietReviews()).isNull();
+    }
+
+    @Test
     void derivedIngredientConflictsWithAllergyRegisteredLater() {
         given(recipe("감자구이", List.of("감자 2개", "버터 10g"), List.of("감자를 굽는다")), context(true, "우유"));
 
@@ -153,6 +184,17 @@ class MyRecipeAllergyCheckServiceTest {
     }
 
     // 저장 내용이 없거나 재료가 비어 있으면 비교할 대상이 없으므로 "겹침 없음"이 아니라 확인 불가입니다.
+    @Test
+    void partiallyUnreadableIngredientsRetainKnownConflictButNeverPass() {
+        var mixed = recipe("구이", List.of("버터", " "), List.of());
+        given(mixed, context(true, "새우"));
+        assertThat(service.check(1L, 7L).status()).isEqualTo("UNAVAILABLE");
+        given(mixed, context(true, "우유"));
+        var result = service.check(1L, 7L);
+        assertThat(result.status()).isEqualTo("CONFLICT");
+        assertThat(result.dietReviews()).isNull();
+    }
+
     @Test
     void missingContentIsUnavailable() {
         given(detail(null, 0), context(true, "우유"));

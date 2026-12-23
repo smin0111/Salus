@@ -10,6 +10,7 @@ import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ChatCancellation;
 import com.salus.healthytable.service.ChatProgress;
 import com.salus.healthytable.service.ChatRecipeCardService;
+import com.salus.healthytable.service.ActivityLogService;
 import com.salus.healthytable.service.ChatRateLimitService;
 import com.salus.healthytable.service.ChatService;
 import com.salus.healthytable.service.ConsentService;
@@ -66,6 +67,7 @@ public class ChatController {
     private final ChatMessageRepository chatMessageRepository;
     private final RecipeWorkSessionService recipeWorkSessionService;
     private final ChatService chatService;
+    private final ActivityLogService activityLogService;
     private final ChatRateLimitService chatRateLimitService;
     private final InterruptedRequestMerger interruptedRequestMerger;
     private final ChatRecipeCardService chatRecipeCardService;
@@ -217,6 +219,8 @@ public class ChatController {
         chatRateLimitService.checkAllowed(authenticatedUserId, servletRequest);
         // 처음 보는 요리 찾기 하루 횟수는 같은 기준(로그인 사용자 ID, 게스트 브라우저·앱 저장소)으로 셉니다.
         request.setQuotaSubject(chatRateLimitService.resolveSearchQuotaSubject(authenticatedUserId, servletRequest));
+        // JSON과 스트리밍 공통 경로에서 한 번만 기록한다. 이후 중단·실패한 요청도 포함한다.
+        authenticatedUserId.ifPresent(activityLogService::recordChatRequest);
         // 요청 ID(X-Request-Id)를 진행 ID로 씁니다. 앱은 같은 ID로 /api/chat/progress/{id}를 물어 진행 단계를 보여 줍니다.
         String progressId = org.slf4j.MDC.get("requestId");
         ChatProgress.start(progressId, "답변을 준비하고 있어요");

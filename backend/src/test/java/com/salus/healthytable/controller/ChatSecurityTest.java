@@ -11,6 +11,7 @@ import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.security.IpWhitelistFilter;
 import com.salus.healthytable.security.JwtAuthenticationFilter;
 import com.salus.healthytable.security.JwtTokenProvider;
+import com.salus.healthytable.service.ActivityLogService;
 import com.salus.healthytable.service.ChatRateLimitService;
 import com.salus.healthytable.service.ChatRecipeCardService;
 import com.salus.healthytable.service.ChatService;
@@ -81,6 +82,9 @@ class ChatSecurityTest {
 
     @MockBean
     private ChatService chatService;
+
+    @MockBean
+    private ActivityLogService activityLogService;
 
     @MockBean
     private ChatRateLimitService chatRateLimitService;

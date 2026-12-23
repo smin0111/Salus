@@ -70,7 +70,7 @@ public final class MyRecipeDto {
             String title,
             UserRecipeOrigin originType,
             RecipeCardProvenance provenance,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt, boolean favorite) {
     }
 
     public record Detail(
@@ -88,6 +88,7 @@ public final class MyRecipeDto {
 
     /**
      * 저장한 레시피를 지금 등록된 알레르기로 다시 비교한 결과입니다(저장 당시 판정이 아님).
+     * dietReviews는 알레르기와 별개이며 null은 확인 불가, 빈 목록은 등록된 식단 제한 없음입니다.
      * status: CONFLICT(겹침) · CHECKED(이름이 겹치는 재료를 못 찾음, 안전 판정 아님)
      * · NO_ALLERGIES(등록된 알레르기 없음) · UNAVAILABLE(건강 정보나 재료 정보를 읽지 못함, 확인 불가).
      * version은 실제로 검사한 레시피 버전입니다. 화면이 보고 있는 버전과 다르면 결과를 쓰지 않습니다.
@@ -97,7 +98,11 @@ public final class MyRecipeDto {
             Integer version,
             List<String> conflicts,
             List<String> labelCheckNotices,
-            List<String> unrecognizedAllergies) {
+            List<String> unrecognizedAllergies,
+            List<DietReview> dietReviews) {
+    }
+
+    public record DietReview(String restriction, boolean supported, List<String> terms) {
     }
 
     /** 목록 한 페이지입니다. nextCursor가 null이면 마지막 페이지입니다. */

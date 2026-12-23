@@ -45,11 +45,13 @@ class MyRecipeControllerTest {
         assertThat(controller.create(new MyRecipeDto.CreateRequest("김치찌개", null, null, null, null, null, null, null, null))
                 .getStatusCode().value()).isEqualTo(201);
         assertThat(controller.delete(9L).getStatusCode().value()).isEqualTo(204);
-        controller.list("cursor", 10);
+        controller.list("cursor", 10, "쌀", null, true);
+        controller.favorite(4L, true);
         controller.get(9L);
 
         verify(service).delete(3L, 9L);
-        verify(service).list(3L, "cursor", 10);
+        verify(service).list(3L, "cursor", 10, "쌀", null, true);
+        verify(service).favorite(3L, 4L, true);
         verify(service).get(3L, 9L);
     }
 

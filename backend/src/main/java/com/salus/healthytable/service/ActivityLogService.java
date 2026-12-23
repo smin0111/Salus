@@ -22,6 +22,12 @@ public class ActivityLogService {
     private final ActivityLogRepository activityLogRepository;
     private final Clock clock;
 
+    // 로그인 후 서버가 접수한 채팅 요청 수. 모델 호출 횟수나 결제 한도와 무관하다.
+    @Transactional
+    public void recordChatRequest(Long userId) {
+        activityLogRepository.recordChatRequest(userId, LocalDate.now(clock));
+    }
+
     // 사용자의 전체 활동 기록을 조회합니다.
     public List<ActivityLog> getActivityLogs(User user) {
         return activityLogRepository.findByUser(user);

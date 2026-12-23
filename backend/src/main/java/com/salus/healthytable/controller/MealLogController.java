@@ -3,6 +3,7 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.domain.MealLog;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.MealLogDTO;
+import com.salus.healthytable.dto.MealEditRequest;
 import com.salus.healthytable.dto.MealSnackDto;
 import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
@@ -59,11 +60,20 @@ public class MealLogController {
         return ResponseEntity.ok(mealLogService.saveOrUpdateMealLog(user, dto));
     }
 
+    @PatchMapping("/meal")
+    public ResponseEntity<MealLogService.EditResult> editMeal(@RequestBody MealEditRequest request) {
+        consentService.requireConsent(authenticatedUserProvider.requireUserId());
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(mealLogService.editMeal(getCurrentUser(), request));
+    }
+
     @DeleteMapping("/{date}/{slot}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteMeal(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
-                           @PathVariable String slot) {
-        mealLogService.deleteMeal(getCurrentUser(), date, slot);
+                           @PathVariable String slot, @RequestParam(required = false) Long dayId,
+                           @RequestParam(required = false) Long version) {
+        if (dayId == null && version == null) mealLogService.deleteMeal(getCurrentUser(), date, slot);
+        else mealLogService.deleteMeal(getCurrentUser(), date, slot, new MealEditRequest.Day(dayId, version));
     }
 
     /**

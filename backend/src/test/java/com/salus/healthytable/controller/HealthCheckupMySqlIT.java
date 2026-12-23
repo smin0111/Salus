@@ -173,6 +173,19 @@ class HealthCheckupMySqlIT {
         }
     }
 
+    @Test
+    void damagedProfileCannotBeReadAsNoAllergiesAndRetryReadsCorrectedData() {
+        Long owner = newMember("profile-" + UUID.randomUUID());
+        try {
+            jdbc.update("INSERT INTO health_profiles(user_id, allergies) VALUES (?, JSON_ARRAY('우유', 42))", owner);
+            assertThatThrownBy(() -> profiles.findByUserId(owner)).isInstanceOf(RuntimeException.class);
+            jdbc.update("UPDATE health_profiles SET allergies=JSON_ARRAY('우유') WHERE user_id=?", owner);
+            assertThat(profiles.findByUserId(owner).orElseThrow().getAllergies()).containsExactly("우유");
+        } finally {
+            jdbc.update("DELETE FROM users WHERE id = ?", owner);
+        }
+    }
+
     private void rejects(int status, Runnable action) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(ResponseStatusException.class,
                 error -> assertThat(error.getStatusCode().value()).isEqualTo(status));

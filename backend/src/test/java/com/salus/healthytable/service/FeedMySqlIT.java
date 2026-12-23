@@ -161,6 +161,39 @@ class FeedMySqlIT {
 
     // 같은 공유 요청이 동시에 6번 들어와도 한 건만 저장되고 모두 같은 공유본 ID를 받습니다.
     @Test
+    void shareRacingDeletionLeavesEitherSnapshotOrNotFound() throws Exception {
+        Long id = manualRecipe("감자전", List.of("감자"));
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var share = pool.submit(() -> {
+                start.await();
+                try {
+                    return feedService.share(authorId, new FeedDto.ShareRequest(id, null, UUID.randomUUID().toString())).postId();
+                } catch (ResponseStatusException e) {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                    return null;
+                }
+            });
+            var deletion = pool.submit(() -> {
+                start.await();
+                userRecipeService.delete(authorId, id);
+                return true;
+            });
+            start.countDown();
+            deletion.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            Long post = share.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(feedCount()).isEqualTo(post == null ? 0 : 1);
+            if (post != null) {
+                assertThat(feedService.get(viewerId, post).ingredients()).containsExactly("감자");
+                assertThat(jdbc.queryForObject("SELECT source_user_recipe_id FROM feed_posts WHERE id=?", Long.class, post)).isNull();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void concurrentSameShareRequestSavesOnce() throws Exception {
         Long recipeId = manualRecipe("두부 조림", List.of("두부"));
         Integer version = userRecipeService.get(authorId, recipeId).version();

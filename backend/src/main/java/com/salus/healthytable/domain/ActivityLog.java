@@ -40,4 +40,10 @@ public class ActivityLog {
     // 그날 AI 채팅/레시피 생성 등 AI 기능을 한 번이라도 사용했는지 여부
     @Column(name = "has_ai_interaction")
     private Boolean hasAiInteraction = false;
+
+    @Column(name = "chat_requests", nullable = false)
+    private int chatRequests;
+
+    @Column(name = "chat_requests_partial", nullable = false)
+    private boolean chatRequestsPartial;
 }

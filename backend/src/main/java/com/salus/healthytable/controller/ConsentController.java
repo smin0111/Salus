@@ -3,6 +3,8 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.ConsentService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -20,6 +22,12 @@ public class ConsentController {
 
     private final ConsentService consentService;
     private final AuthenticatedUserProvider authenticatedUserProvider;
+
+    @GetMapping("/history")
+    public ResponseEntity<ConsentService.History> history() {
+        var history = consentService.history(authenticatedUserProvider.requireUserId());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(history);
+    }
 
     /** 현재 문서 버전과 동의가 필요한지 알려 줍니다. */
     @GetMapping

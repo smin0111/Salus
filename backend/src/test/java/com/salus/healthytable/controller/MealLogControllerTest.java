@@ -48,6 +48,22 @@ class MealLogControllerTest {
             consentService);
 
     @Test
+    void editingChecksConsentAndUsesTheSignedInMember() throws Exception {
+        User current = user(1L);
+        when(authenticatedUserProvider.requireUserId()).thenReturn(1L);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(current));
+        MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(patch("/api/meallogs/meal").contentType("application/json").content("""
+                        {"fromDate":"2026-07-03","fromSlot":"lunch","source":{"id":7,"version":4},
+                         "toDate":"2026-07-04","toSlot":"dinner","name":"밥","servings":0.5}
+                        """))
+                .andExpect(status().isOk());
+        verify(consentService).requireConsent(1L);
+        verify(mealLogService).editMeal(eq(current), org.mockito.ArgumentMatchers.argThat(request ->
+                request.source().version() == 4L && "dinner".equals(request.toSlot())));
+    }
+
+    @Test
     void deletingASlotUsesTheAuthenticatedMemberAndDoesNotRequireNewConsent() throws Exception {
         User user = user(1L);
         when(authenticatedUserProvider.requireUserId()).thenReturn(1L);

@@ -560,6 +560,22 @@ class ChatSafetyContextServiceTest {
         assertThat(context.allergies()).containsExactly("땅콩");
     }
 
+    @Test
+    void malformedProfileBlocksUntilTheRepositoryRecovers() {
+        var profiles = mock(HealthProfileRepository.class);
+        var safety = service(profiles, allergenRegistry());
+        var profile = new HealthProfile();
+        profile.setAllergies(List.of("우유"));
+        when(profiles.findByUserId(1L)).thenThrow(new IllegalStateException("invalid profile"))
+                .thenReturn(Optional.of(profile));
+        var request = new ChatDto.Request();
+        request.setMessage("우유 빼고 만들어줘");
+        assertThat(safety.build(Optional.of(1L), request).healthContextAvailable()).isFalse();
+        var retry = safety.build(Optional.of(1L), request);
+        assertThat(retry.healthContextAvailable()).isTrue();
+        assertThat(retry.allergies()).contains("우유");
+    }
+
     // 건강검진 조회가 실패하면 호출자에게 false로 알려야 합니다.
     @Test
     void healthCheckupReadFailureIsReportedToTheOrchestrator() {

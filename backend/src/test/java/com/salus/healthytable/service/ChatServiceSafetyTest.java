@@ -382,6 +382,32 @@ class ChatServiceSafetyTest {
     }
 
     @Test
+    void retryInSameSessionReloadsRestrictionsBeforeReusingStoredCard() {
+        var request = editFollowUp("양파는 얼마나 넣어?", List.of());
+        storedRecipeAfterRestart();
+        var profile = new HealthProfile();
+        profile.setUserId(1L);
+        profile.setAllergies(List.of("돼지고기"));
+        when(healthProfileRepository.findByUserId(1L))
+                .thenThrow(new IllegalStateException("profile unreadable"))
+                .thenReturn(Optional.of(profile))
+                .thenReturn(Optional.empty());
+
+        var blocked = chatService.processChat(Optional.of(1L), request).block();
+        assertThat(blocked.getReply()).contains("건강 정보를 안전하게 확인하지 못해").doesNotContain("양파 1개");
+        assertThat(blocked.getRecipe()).isNull();
+        verifyNoInteractions(storedCards);
+
+        var retry = chatService.processChat(Optional.of(1L), request).block();
+        assertThat(retry.getReply()).contains("돼지고기", "추천할 수 없습니다").doesNotContain("양파 1개");
+        assertThat(retry.getRecipe()).isNull();
+
+        var restored = chatService.processChat(Optional.of(1L), request).block();
+        assertThat(restored.getReply()).contains("양파 1개");
+        verifyNoInteractions(llmService, recipeGenerationClient);
+    }
+
+    @Test
     void storedIngredientAmountDoesNotTreatUnavailableHealthContextAsSafe() {
         var request = editFollowUp("양파는 얼마나 넣어요?", List.of());
         storedRecipeAfterRestart();

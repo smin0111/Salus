@@ -5,6 +5,8 @@ import com.salus.healthytable.domain.ChatSession;
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.dto.ChatDto;
 import com.salus.healthytable.dto.MealLogDTO;
+import com.salus.healthytable.dto.MealEditRequest;
+import java.math.BigDecimal;
 import com.salus.healthytable.dto.MealSnackDto;
 import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -200,6 +202,106 @@ class MealLogMySqlIT {
         assertThatThrownBy(() -> service.addSnack(member, day, request))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
+    }
+
+    @Test
+    void movingMealsRequiresBothCurrentDaysAndExplicitReplacement() {
+        User owner = insertMember();
+        User other = insertMember();
+        LocalDate day = LocalDate.of(2026, 12, 5), next = day.plusDays(1);
+        try {
+            var dto = new MealLogDTO();
+            dto.setRecordDate(day);
+            dto.setBreakfast("죽");
+            dto.setIsAiBreakfast(true);
+            dto.setBreakfastCalories(300);
+            dto.setMealDetails("{\"breakfast\":{\"fullText\":\"죽 레시피\"}}");
+            dto.setDailyStats("{}");
+            var original = service.saveOrUpdateMealLog(owner, dto);
+            var source = new MealEditRequest.Day(original.getId(), original.getVersion());
+            var target = new MealLogDTO();
+            target.setRecordDate(next);
+            target.setLunch("샐러드");
+            target.setDinner("국");
+            target.setSnacks("[\"배\"]");
+            var to = service.saveOrUpdateMealLog(owner, target);
+            var destination = new MealEditRequest.Day(to.getId(), to.getVersion());
+            var move = new MealEditRequest(day, "breakfast", source, next, "lunch", destination,
+                    "죽", BigDecimal.ZERO, new BigDecimal("0.75"), true, false);
+            assertThatThrownBy(() -> service.editMeal(other, move)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> service.editMeal(owner, new MealEditRequest(day, "breakfast", source,
+                    next, "lunch", destination, "죽", null, null, false, false)))
+                    .isInstanceOf(ResponseStatusException.class);
+            target.setLunch("새 메뉴");
+            target.setSnacks(null);
+            var changed = service.saveOrUpdateMealLog(owner, target);
+            assertThatThrownBy(() -> service.editMeal(owner, move)).isInstanceOf(ResponseStatusException.class);
+            assertThat(service.getMealLogs(owner)).hasSize(2);
+            target.setCheckDay(true);
+            target.setExpectedDay(destination);
+            assertThatThrownBy(() -> service.saveOrUpdateMealLog(owner, target)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> service.deleteMeal(owner, next, "lunch", destination)).isInstanceOf(ResponseStatusException.class);
+            var confirmed = new MealEditRequest(day, "breakfast", source, next, "lunch",
+                    new MealEditRequest.Day(changed.getId(), changed.getVersion()), "죽",
+                    BigDecimal.ZERO, new BigDecimal("0.75"), true, false);
+            var result = service.editMeal(owner, confirmed);
+            assertThat(result.source()).isNull();
+            assertThatThrownBy(() -> service.editMeal(owner, confirmed)).isInstanceOf(ResponseStatusException.class);
+            assertThat(service.getMealLogs(owner)).singleElement().satisfies(saved -> {
+                assertThat(saved.getIsAiLunch()).isTrue();
+                assertThat(saved.getMealDetails()).contains("lunch", "죽 레시피").doesNotContain("breakfast");
+                assertThat(saved.getLunchServings()).isEqualByComparingTo("0.75");
+                assertThat(saved.getLunchCalories()).isZero();
+                assertThat(saved.getDinner()).isEqualTo("국");
+                assertThat(saved.getSnacks()).contains("배");
+            });
+            var current = new MealEditRequest.Day(result.destination().getId(), result.destination().getVersion());
+            var same = new MealEditRequest(next, "lunch", current, next, "breakfast", current,
+                    "오트밀", null, null, false, true);
+            var edited = service.editMeal(owner, same).destination();
+            assertThat(edited.getBreakfast()).isEqualTo("오트밀");
+            assertThat(edited.getBreakfastCalories()).isNull();
+            assertThat(edited.getIsAiBreakfast()).isFalse();
+            assertThat(edited.getLunch()).isNull();
+            assertThat(edited.getMealDetails()).isNull();
+            assertThatThrownBy(() -> service.editMeal(owner, same)).isInstanceOf(ResponseStatusException.class);
+        } finally {
+            jdbc.update("DELETE FROM users WHERE id IN (?, ?)", owner.getId(), other.getId());
+        }
+    }
+
+    @Test
+    void mealEditRejectsInvalidNumbersAndPreservesTheRemainingDay() {
+        User member = insertMember();
+        LocalDate day = LocalDate.of(2026, 12, 10);
+        try {
+            var dto = new MealLogDTO();
+            dto.setRecordDate(day);
+            dto.setDinner("국수");
+            dto.setBreakfast("빵");
+            dto.setDailyStats("{}");
+            var log = service.saveOrUpdateMealLog(member, dto);
+            var stamp = new MealEditRequest.Day(log.getId(), log.getVersion());
+            for (String n : List.of("0", "-1", "1.123", "1000")) {
+                assertThatThrownBy(() -> service.editMeal(member, new MealEditRequest(day, "dinner", stamp,
+                        day, "dinner", stamp, "국수", null, new BigDecimal(n), false, false)))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            var edit = service.editMeal(member, new MealEditRequest(day, "dinner", stamp,
+                    day, "dinner", stamp, "잔치국수", null, BigDecimal.ONE, false, false));
+            assertThat(edit.destination().getDailyStats()).isNull();
+            assertThat(edit.destination().getDinner()).isEqualTo("잔치국수");
+            var current = new MealEditRequest.Day(log.getId(), edit.destination().getVersion());
+            var move = service.editMeal(member, new MealEditRequest(day, "dinner", current,
+                    day.plusDays(1), "dinner", null, "잔치국수", null, BigDecimal.ONE, false, false));
+            assertThat(move.source().getBreakfast()).isEqualTo("빵");
+            assertThat(move.source().getDinner()).isNull();
+            assertThat(move.destination().getDinner()).isEqualTo("잔치국수");
+            assertThat(move.destination().getVersion()).isZero();
+            assertThat(service.getMealLogs(member)).hasSize(2);
+        } finally {
+            jdbc.update("DELETE FROM users WHERE id = ?", member.getId());
+        }
     }
 
     private User insertMember() {

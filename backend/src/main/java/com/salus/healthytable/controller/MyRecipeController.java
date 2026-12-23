@@ -1,5 +1,6 @@
 package com.salus.healthytable.controller;
 
+import com.salus.healthytable.domain.UserRecipeOrigin;
 import com.salus.healthytable.dto.MyRecipeDto;
 import com.salus.healthytable.security.AuthenticatedUserProvider;
 import com.salus.healthytable.service.UserRecipeService;
@@ -32,8 +33,17 @@ public class MyRecipeController {
 
     @GetMapping
     public MyRecipeDto.Page list(@RequestParam(required = false) String cursor,
-                                 @RequestParam(required = false) Integer size) {
-        return userRecipeService.list(authenticatedUserProvider.requireUserId(), cursor, size);
+                                 @RequestParam(required = false) Integer size,
+                                 @RequestParam(required = false) String q,
+                                 @RequestParam(required = false) UserRecipeOrigin origin,
+                                 @RequestParam(defaultValue = "false") boolean favorites) {
+        return userRecipeService.list(authenticatedUserProvider.requireUserId(), cursor, size, q, origin, favorites);
+    }
+
+    @PatchMapping("/{id}/favorite")
+    public ResponseEntity<Void> favorite(@PathVariable Long id, @RequestParam boolean value) {
+        userRecipeService.favorite(authenticatedUserProvider.requireUserId(), id, value);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}")

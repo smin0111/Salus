@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.salus.healthytable.domain.ChatRecipeCard;
 import com.salus.healthytable.domain.UserRecipe;
+import com.salus.healthytable.domain.UserRecipeOrigin;
 import com.salus.healthytable.dto.ChatDto;
 import com.salus.healthytable.dto.MyRecipeDto;
 import com.salus.healthytable.repository.UserRecipeRepository;
@@ -94,12 +95,33 @@ public class UserRecipeService {
         return toDetail(txHelper.get(userId, id));
     }
 
+    // FeedTxHelper.insert의 트랜잭션 안에서 공유본 저장까지 원본 변경·삭제를 막는다.
+    MyRecipeDto.Detail forShare(Long userId, Long id) {
+        return toDetail(userRecipeRepository.lockForShare(id, userId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, UserRecipeTxHelper.NOT_FOUND)));
+    }
+
     /** 최근 수정순 목록입니다. 커서는 (수정 시각, ID)이고 다음 페이지가 없으면 nextCursor가 null입니다. */
     public MyRecipeDto.Page list(Long userId, String cursor, Integer size) {
+        return list(userId, cursor, size, null, null, false);
+    }
+
+    public void favorite(Long userId, Long id, boolean value) {
+        txHelper.favorite(userId, id, value);
+    }
+
+    public MyRecipeDto.Page list(Long userId, String cursor, Integer size, String q,
+                                 UserRecipeOrigin origin, boolean favorites) {
+        String term = q == null ? "" : q.strip();
+        require(term.length() <= 200, "검색어는 200자 이하로 입력해 주세요.");
         int pageSize = size == null ? DEFAULT_PAGE_SIZE : Math.max(1, Math.min(MAX_PAGE_SIZE, size));
         PageRequest page = PageRequest.of(0, pageSize + 1);
         List<UserRecipe> rows;
-        if (cursor == null || cursor.isBlank()) {
+        if (!term.isEmpty() || origin != null || favorites) {
+            Cursor after = cursor == null || cursor.isBlank() ? null : Cursor.decode(cursor);
+            rows = userRecipeRepository.search(userId, term, origin == null ? null : origin.name(), favorites,
+                    after == null ? null : after.updatedAt(), after == null ? null : after.id(), pageSize + 1);
+        } else if (cursor == null || cursor.isBlank()) {
             rows = userRecipeRepository.findByUserIdOrderByUpdatedAtDescIdDesc(userId, page);
         } else {
             Cursor after = Cursor.decode(cursor);
@@ -110,7 +132,7 @@ public class UserRecipeService {
         String next = hasMore ? Cursor.encode(items.get(items.size() - 1)) : null;
         return new MyRecipeDto.Page(items.stream()
                 .map(recipe -> new MyRecipeDto.Summary(recipe.getId(), recipe.getTitle(), recipe.getOriginType(),
-                        recipe.getProvenance(), recipe.getUpdatedAt()))
+                        recipe.getProvenance(), recipe.getUpdatedAt(), recipe.isFavorite()))
                 .toList(), next);
     }
 

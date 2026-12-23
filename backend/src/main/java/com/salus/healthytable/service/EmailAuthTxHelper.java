@@ -185,6 +185,28 @@ public class EmailAuthTxHelper {
         return credentialRepository.existsById(userId);
     }
 
+    // 재설정과 같은 순서로 인증 코드와 비밀번호 행을 잠근다.
+    @Transactional
+    boolean changePassword(Long userId, String current, String replacement) {
+        var email = credentialRepository.findEmailByUserId(userId).orElse(null);
+        if (email == null) return false;
+        var resetCode = verificationRepository.findFirstByEmailAndPurposeOrderByCreatedAtDescIdDesc(
+                email, EmailVerificationPurpose.PASSWORD_RESET);
+        if (!verifyPasswordForUser(userId, current)) return false;
+        try {
+            EmailAuthService.validatePassword(replacement, email);
+        } catch (EmailAuthService.EmailAuthException e) {
+            throw new IllegalArgumentException(e.getMessage());
+        }
+        if (current.equals(replacement)) throw new IllegalArgumentException("현재와 다른 비밀번호를 입력해 주세요.");
+        var credential = credentialRepository.findForUpdateByUserId(userId).orElseThrow();
+        LocalDateTime now = LocalDateTime.now(clock);
+        resetCode.filter(code -> code.getConsumedAt() == null).ifPresent(code -> code.setConsumedAt(now));
+        credential.setPasswordHash(passwordEncoder.encode(replacement));
+        credential.setPasswordChangedAt(now);
+        return true;
+    }
+
     // 잠겨 있으면 맞는 비밀번호도 받지 않습니다. 틀리면 실패 횟수를 늘리고 5번째에 15분 잠급니다. 맞으면 횟수를 지웁니다.
     private boolean checkPassword(PasswordCredential credential, String rawPassword) {
         LocalDateTime now = LocalDateTime.now(clock);

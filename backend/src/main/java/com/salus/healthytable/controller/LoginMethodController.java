@@ -134,10 +134,10 @@ public class LoginMethodController {
             identity = socialCredentialVerifier.verify(socialProvider, request, userId);
         } catch (OAuthVerificationException e) {
             log.info("Reauth verification failed. provider={}, reason={}", provider, e.getReason());
-            return error(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "소셜 로그인 인증에 실패했습니다.", path);
+            return error(HttpStatus.FORBIDDEN, "SOCIAL_VERIFICATION_FAILED", "소셜 로그인 인증에 실패했습니다.", path);
         } catch (RuntimeException e) {
             log.info("Reauth verification failed. provider={}, reason=exception_{}", provider, e.getClass().getSimpleName());
-            return error(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "소셜 로그인 인증에 실패했습니다.", path);
+            return error(HttpStatus.FORBIDDEN, "SOCIAL_VERIFICATION_FAILED", "소셜 로그인 인증에 실패했습니다.", path);
         }
 
         if (identity.identityConfirmedAt() == null) {
@@ -175,7 +175,7 @@ public class LoginMethodController {
             loginMethodService.add(userId, identity);
         } catch (OAuthVerificationException e) {
             log.info("Add login method verification failed. provider={}, reason={}", provider, e.getReason());
-            return error(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "소셜 로그인 인증에 실패했습니다.", path);
+            return error(HttpStatus.FORBIDDEN, "SOCIAL_VERIFICATION_FAILED", "소셜 로그인 인증에 실패했습니다.", path);
         } catch (AccountLinkException e) {
             return error(e.getStatus(), e.getCode(), e.getMessage(), path);
         } catch (DataIntegrityViolationException e) {
@@ -184,7 +184,7 @@ public class LoginMethodController {
             return error(conflict.getStatus(), conflict.getCode(), conflict.getMessage(), path);
         } catch (RuntimeException e) {
             log.info("Add login method failed. provider={}, reason=exception_{}", provider, e.getClass().getSimpleName());
-            return error(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "소셜 로그인 인증에 실패했습니다.", path);
+            return error(HttpStatus.FORBIDDEN, "SOCIAL_VERIFICATION_FAILED", "소셜 로그인 인증에 실패했습니다.", path);
         }
         return ResponseEntity.ok(listForUser(userId));
     }

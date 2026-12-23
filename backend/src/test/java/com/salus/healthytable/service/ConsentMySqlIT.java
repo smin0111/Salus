@@ -66,6 +66,33 @@ class ConsentMySqlIT {
         jdbc.update("DELETE FROM users WHERE name = ?", NAME);
     }
 
+    @Test
+    void historyIsPrivateAndIncludesSupersededVersionsWithoutChangingConsent() {
+        jdbc.update("INSERT INTO users (name, grade, role) VALUES (?, 'BASIC', 'USER')", NAME);
+        Long other = jdbc.queryForObject("SELECT MAX(id) FROM users WHERE name = ?", Long.class, NAME);
+        jdbc.update("INSERT INTO user_consents (user_id, consent_type, version, agreed_at) VALUES "
+                + "(?, 'PRIVACY', 'old', '2025-01-01 09:00:00'), (?, 'TERMS', 'foreign', '2025-01-02 10:00:00')",
+                userId, other);
+
+        var before = consentService.history(userId);
+        assertThat(before.agreements()).extracting(ConsentService.Agreement::version).containsExactly("old");
+        assertThat(before.agreements().get(0).agreedOn()).isEqualTo("2025-01-01");
+        assertThat(consentService.status(userId).required()).isTrue();
+        var versions = before.versions();
+        var request = new ConsentService.AgreeRequest(versions.get(ConsentType.TERMS),
+                versions.get(ConsentType.PRIVACY), versions.get(ConsentType.HEALTH_INFO), true);
+        consentService.agree(userId, request);
+        var rows = consentService.history(userId).agreements();
+        assertThat(rows).hasSize(5);
+        assertThat(rows.get(4)).isEqualTo(before.agreements().get(0));
+        consentService.agree(userId, request);
+        assertThat(consentService.history(userId).agreements()).isEqualTo(rows);
+        assertThat(consentService.history(other).agreements()).extracting(ConsentService.Agreement::version)
+                .containsExactly("foreign");
+        jdbc.update("DELETE FROM users WHERE id = ?", userId);
+        assertThat(consentService.history(userId).agreements()).isEmpty();
+    }
+
     // 처음 동의하는 회원이 동시에 두 번 보내도(둘 다 행이 없다고 보는 경우) 둘 다 성공하고 네 행만 남습니다.
     @Test
     void concurrentFirstAgreeBothSucceed() throws Exception {

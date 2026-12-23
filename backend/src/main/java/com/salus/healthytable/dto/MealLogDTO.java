@@ -9,6 +9,9 @@ import java.time.LocalDate;
 @Data
 public class MealLogDTO {
     private LocalDate recordDate;
+    // 새 클라이언트는 확인 당시 날짜의 버전을 보낸다. checkDay=true, expectedDay=null은 빈 날짜다.
+    private boolean checkDay;
+    private MealEditRequest.Day expectedDay;
     private String breakfast;
     private String lunch;
     private String dinner;

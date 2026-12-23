@@ -33,6 +33,14 @@ public interface ActivityLogRepository extends JpaRepository<ActivityLog, Long> 
     void recordDay(@Param("userId") Long userId, @Param("activityDate") LocalDate activityDate,
             @Param("isAi") boolean isAi);
 
+    @Modifying
+    @Query(value = """
+            INSERT INTO activity_logs (user_id, activity_date, has_ai_interaction, chat_requests)
+            VALUES (:userId, :activityDate, TRUE, 1)
+            ON DUPLICATE KEY UPDATE chat_requests = chat_requests + 1, has_ai_interaction = TRUE
+            """, nativeQuery = true)
+    void recordChatRequest(@Param("userId") Long userId, @Param("activityDate") LocalDate activityDate);
+
     long countByUser(User user);
 
     // 회원 탈퇴 시 해당 사용자의 활동 기록을 모두 삭제합니다.

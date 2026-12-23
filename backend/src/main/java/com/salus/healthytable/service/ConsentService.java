@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -26,7 +27,7 @@ public class ConsentService {
     // 문서를 고치면 버전을 올립니다. 올리면 모든 사용자가 다음 로그인 때 다시 동의합니다.
     static final Map<ConsentType, String> CURRENT_VERSIONS = Map.of(
             ConsentType.TERMS, "2026-10-31",
-            ConsentType.PRIVACY, "2026-12-20",
+            ConsentType.PRIVACY, "2026-12-22",
             ConsentType.HEALTH_INFO, "2026-12-20",
             ConsentType.AGE_OVER_14, "1");
 
@@ -34,6 +35,18 @@ public class ConsentService {
 
     private final UserConsentRepository userConsentRepository;
     private final Clock clock;
+
+    public record Agreement(ConsentType type, String version, String agreedOn) {}
+
+    public record History(Map<ConsentType, String> versions, List<Agreement> agreements) {}
+
+    @Transactional(readOnly = true)
+    public History history(Long userId) {
+        var agreements = userConsentRepository.findByUserIdOrderByAgreedAtDescIdDesc(userId).stream()
+                .map(row -> new Agreement(row.getConsentType(), row.getVersion(), row.getAgreedAt().toLocalDate().toString()))
+                .toList();
+        return new History(orderedVersions(), agreements);
+    }
 
     /** 동의 요청 본문입니다. 화면에 보여 준 문서 버전을 그대로 돌려보내고, 만 14세 이상이면 true입니다. */
     public record AgreeRequest(String termsVersion, String privacyVersion, String healthInfoVersion, Boolean ageOver14) {

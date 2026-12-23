@@ -67,6 +67,10 @@ public class UserRecipe {
     @Column(name = "modification_note", length = 500)
     private String modificationNote;
 
+    // 즐겨찾기는 별도 쿼리로만 변경한다. 레시피 편집과 서로 덮어쓰지 않는다.
+    @Column(nullable = false, updatable = false)
+    private boolean favorite;
+
     @Version
     @Column(nullable = false)
     private Integer version;

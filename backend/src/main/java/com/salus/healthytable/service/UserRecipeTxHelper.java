@@ -93,6 +93,13 @@ public class UserRecipeTxHelper {
     }
 
     @Transactional
+    public void favorite(Long userId, Long id, boolean value) {
+        if (userRecipeRepository.setFavorite(userId, id, value) == 0) {
+            get(userId, id); // 같은 값 재시도는 성공, 없거나 다른 회원의 레시피면 404
+        }
+    }
+
+    @Transactional
     public void delete(Long userId, Long id) {
         userRecipeRepository.delete(get(userId, id));
     }
