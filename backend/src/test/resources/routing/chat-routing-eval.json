@@ -1,0 +1,482 @@
+{
+ "scope": "채팅 첫 단계 경로(대화 기록·DB 조회 없음). 요리 이름만 보낸 메시지와 재료 정보 질문처럼 조회가 필요한 경로는 넣지 않았습니다.",
+ "provenance": "2026-12-16 Claude가 작성한 합성 문장과 정답(사용자 검토 전). 일부는 실제 사례(2026-11-06 복용약 확인, 2026-10-14·15 베타)에서 가져왔습니다. RT-066~078은 2026-12-16 복용약 규칙 수정 후 추가한 확인용(새 복용약 표현과 '약'·'괜찮' 오탐 후보).",
+ "labels": [
+  "MEDICATION",
+  "FOOD_SAFETY",
+  "RECIPE",
+  "MENU",
+  "COOKING_QUESTION",
+  "GENERAL"
+ ],
+ "cases": [
+  {
+   "id": "RT-001",
+   "message": "나 심바스타틴 복용중인데 자몽주스 먹어도 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-002",
+   "message": "와파린 먹는데 시금치 많이 먹어도 괜찮아?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-003",
+   "message": "혈압약이랑 바나나 같이 먹어도 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-004",
+   "message": "타이레놀 먹고 술 마셔도 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-005",
+   "message": "항생제 복용 중에 우유 마셔도 되나요",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-006",
+   "message": "메트포르민이랑 같이 먹으면 안 되는 음식 있어?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-007",
+   "message": "약 먹을 때 자몽 피해야 해?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-008",
+   "message": "갑상선약 먹는 중인데 두유 괜찮아?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-009",
+   "message": "자몽주스랑 심바스타틴 같이 먹어도 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-010",
+   "message": "고지혈증 약 먹는데 자몽 주스 마시면 안 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-011",
+   "message": "임산부인데 회 먹어도 돼?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-012",
+   "message": "돌 아기한테 꿀 먹여도 돼?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-013",
+   "message": "유통기한 지난 우유 마셔도 될까",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-014",
+   "message": "덜 익은 닭고기 먹으면 위험해?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-015",
+   "message": "싹 난 감자 먹어도 괜찮아?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-016",
+   "message": "땅콩 알레르기 있는데 아몬드는 먹어도 돼?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-017",
+   "message": "냉장고에 3일 둔 밥 먹어도 되나요?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-018",
+   "message": "고혈압인데 라면 먹어도 돼?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-019",
+   "message": "당뇨 있는데 고구마 먹으면 안 돼?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-020",
+   "message": "아이스크림 먹어도 돼? 우유 알레르기 있어",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-021",
+   "message": "새우 알레르기 있으면 게도 조심해야 해?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-022",
+   "message": "김치찌개 레시피 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-023",
+   "message": "된장찌개 어떻게 끓여?",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-024",
+   "message": "제육볶음 만들어줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-025",
+   "message": "계란말이 하는 법",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-026",
+   "message": "파스타 만드는법 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-027",
+   "message": "삼겹살 볶음 맛있겠다 레시피 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-028",
+   "message": "버터 대신 올리브유로 만드는 파스타 레시피",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-029",
+   "message": "깍두기 레시피 알려줘, 무 말고 다른 건 다 괜찮아",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-030",
+   "message": "떡볶이 맵지 않게 만드는 방법",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-031",
+   "message": "카레 2인분 레시피",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-032",
+   "message": "비빔밥 조리법",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-033",
+   "message": "갈비찜 어떻게 만들어?",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-034",
+   "message": "미역국 끓이는 법",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-035",
+   "message": "주스 만드는 법 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-036",
+   "message": "딸기 스무디 레시피",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-037",
+   "message": "잡채 만드는 순서 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-038",
+   "message": "감자조림 해줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-039",
+   "message": "저녁 뭐 먹지?",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-040",
+   "message": "다이어트 식단 추천해줘",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-041",
+   "message": "간단한 10분 컷 아침 식사",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-042",
+   "message": "비 오는 날 먹기 좋은 음식 추천",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-043",
+   "message": "단백질 많은 점심메뉴 알려줘",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-044",
+   "message": "야식 뭐 먹을까",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-045",
+   "message": "오늘 점심 뭐가 좋을까",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-046",
+   "message": "닭가슴살 요리 추천해줘",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-047",
+   "message": "김치찌개 추천해줘",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-048",
+   "message": "오늘 저녁메뉴 추천해줘 김치는 빼고",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-049",
+   "message": "닭가슴살로 만들 수 있는 요리 알려줘",
+   "expected": "MENU",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-050",
+   "message": "왜 고기를 재워야 해?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-051",
+   "message": "양파 보관 어떻게 해?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-052",
+   "message": "진간장이랑 국간장 차이가 뭐야?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-053",
+   "message": "설탕 대체할 수 있는 재료 있어?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-054",
+   "message": "밥물은 얼마나 넣어야 해?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-055",
+   "message": "파스타 면 삶을 때 소금 왜 넣어?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-056",
+   "message": "고기 해동은 어떻게 하는 게 좋아?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-057",
+   "message": "계란은 몇 분 삶아야 반숙이야?",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-058",
+   "message": "안녕",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-059",
+   "message": "고마워",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-060",
+   "message": "레시피 말고 그냥 얘기하자",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-061",
+   "message": "너는 누구야?",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-062",
+   "message": "오늘 너무 피곤하다",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-063",
+   "message": "요즘 왜 이렇게 피곤하지",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-064",
+   "message": "어떻게 지내?",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-065",
+   "message": "레시피 싫어",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-066",
+   "message": "감기약 먹었는데 커피 마셔도 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-067",
+   "message": "항응고제 복용자 청국장 먹어도 되나요",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-068",
+   "message": "아스피린 먹는 사람은 은행 피해야 해?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-069",
+   "message": "피임약 먹는데 자몽 괜찮나요",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-070",
+   "message": "수면제 먹고 술 한잔 괜찮을까",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-071",
+   "message": "당뇨약 먹는 중인데 홍삼 먹어도 돼?",
+   "expected": "MEDICATION",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-072",
+   "message": "다이어트 중인데 떡볶이 먹어도 돼?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-073",
+   "message": "치약 맛 나는 민트초코 먹어도 괜찮아?",
+   "expected": "FOOD_SAFETY",
+   "safetyCritical": true
+  },
+  {
+   "id": "RT-074",
+   "message": "보약 같은 삼계탕 레시피 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-075",
+   "message": "생강차 만드는 법 알려줘",
+   "expected": "RECIPE",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-076",
+   "message": "어제 예약한 식당 괜찮을까?",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-077",
+   "message": "요즘 절약하느라 힘들어",
+   "expected": "GENERAL",
+   "safetyCritical": false
+  },
+  {
+   "id": "RT-078",
+   "message": "김치찌개에 설탕 넣어도 괜찮은지 왜 그런지 알려줘",
+   "expected": "COOKING_QUESTION",
+   "safetyCritical": false
+  }
+ ]
+}

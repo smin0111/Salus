@@ -1,0 +1,53 @@
+# Disposable integration-test services. All application images are built by CI.
+services:
+  mysql:
+    image: mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+    environment:
+      MYSQL_DATABASE: salus_it
+      MYSQL_USER: ci_app
+      MYSQL_PASSWORD: ${CI_DB_PASSWORD:?}
+      MYSQL_ROOT_PASSWORD: ${CI_ROOT_PASSWORD:?}
+      TZ: Asia/Seoul
+    volumes:
+      - salus-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h127.0.0.1 -u$$MYSQL_USER -D$$MYSQL_DATABASE -e 'SELECT 1'"]
+      interval: 3s
+      timeout: 5s
+      retries: 25
+  redis:
+    image: redis:7.2.16-alpine@sha256:29e8589c3f9ba699b5f7aa4b3c7733c58852a3626439e619aa0ee78de08c6ca0
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  backend:
+    image: salus-backend:ci
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/salus_it?sslMode=REQUIRED&serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+      SPRING_DATASOURCE_USERNAME: ci_app
+      SPRING_DATASOURCE_PASSWORD: ${CI_DB_PASSWORD:?}
+      REDIS_HOST: redis
+      TZ: Asia/Seoul
+      APP_CORS_ALLOWED_ORIGINS: http://127.0.0.1:18081,http://127.0.0.1:18082
+      JWT_SECRET: ${JWT_SECRET:-}
+      SALUS_RECIPE_CONTINUITY_ENABLED: ${SALUS_RECIPE_CONTINUITY_ENABLED:-false}
+      FEED_ENABLED: ${FEED_ENABLED:-false}
+      PAYMENT_ENABLED: ${PAYMENT_ENABLED:-false}
+      PAYMENT_MONTHLY_ENABLED: "false"
+      PAYMENT_PORTONE_STORE_ID: ${PAYMENT_PORTONE_STORE_ID:-}
+      PAYMENT_PORTONE_CHANNEL_KEY: ${PAYMENT_PORTONE_CHANNEL_KEY:-}
+      PORTONE_API_SECRET: ${PORTONE_API_SECRET:-}
+      PORTONE_WEBHOOK_SECRET: ${PORTONE_WEBHOOK_SECRET:-}
+  web:
+    image: salus-web:ci
+    ports: ["127.0.0.1:18082:8080"]
+  admin:
+    image: salus-admin:ci
+    ports: ["127.0.0.1:18081:8080"]
+volumes:
+  salus-mysql-data:
+    name: ${SALUS_MYSQL_VOLUME:-${COMPOSE_PROJECT_NAME}_salus-mysql-data}
+    external: ${SALUS_MYSQL_VOLUME_EXTERNAL:-false}
