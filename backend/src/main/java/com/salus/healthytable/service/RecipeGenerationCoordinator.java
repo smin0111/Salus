@@ -170,13 +170,27 @@ public class RecipeGenerationCoordinator {
      */
     Mono<StructuredRecipeOutcome> validateStructuredDraft(
             RecipeGenerationRequest generationRequest,
-            GeneratedRecipeDraft draft,
+            GeneratedRecipeDraft generatedDraft,
             SafetyContext safetyContext,
             Optional<Long> authenticatedUserId,
             SearchEngine.SearchStatus ragStatus,
             int attempt,
             long deadlineNanos,
             long generationMs) {
+        // 단계의 재료 연결에 난 한 글자 오타만 바로잡습니다. 안전 판단에 쓰일 수 있는 낱말은 고치지 않고 아래 검증에 맡깁니다.
+        GeneratedRecipeDraft typoCorrected = StepIngredientTypos.correct(generationRequest, generatedDraft,
+                word -> chatSafetyContextService.mayMatterForSafety(safetyContext, word));
+        if (typoCorrected != generatedDraft) {
+            log.info("[RECIPE_STEP_INGREDIENT_TYPO_CORRECTED] recipeName={}, attempt={}",
+                    ExternalSearchQueryPolicy.forLog(generationRequest.requestedTitle()), attempt + 1);
+        }
+        // 총 조리 시간이 단계 합계보다 짧은 덧셈 실수는 합계로 맞춥니다. 어느 쪽이 틀렸는지 알 수 없으면 아래 검증에 맡깁니다.
+        GeneratedRecipeDraft draft = CookingTimeTotal.align(generationRequest, typoCorrected);
+        if (draft != typoCorrected) {
+            log.info("[RECIPE_COOKING_TIME_ALIGNED] recipeName={}, attempt={}, from={}, to={}",
+                    ExternalSearchQueryPolicy.forLog(generationRequest.requestedTitle()), attempt + 1,
+                    typoCorrected.cookingTimeMinutes(), draft.cookingTimeMinutes());
+        }
         Recipe candidate = draft == null ? null : recipeDraftMapper.toRecipe(draft);
         // 1단계: 알레르기 충돌 검사. 복구로 고칠 대상이 아니라 즉시 차단합니다.
         if (candidate != null) {

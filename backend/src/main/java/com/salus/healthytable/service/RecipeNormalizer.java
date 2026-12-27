@@ -53,6 +53,9 @@ public class RecipeNormalizer {
         normalized = normalized.replaceAll("(?i)만들어줘", "");
         normalized = normalized.replaceAll("(?i)추천", "");
 
+        // "레시피좀 알려줘"처럼 요청 표현을 뗀 뒤 홀로 남는 "좀"도 지웁니다. 남으면 검색어와 제목 확인이 실패합니다.
+        normalized = normalized.replaceAll("(?<![가-힣a-zA-Z0-9])좀(?![가-힣a-zA-Z0-9])", " ").replaceAll("\\s+", " ");
+
         // 출처/사람 이름이 붙은 요청과 붙여 쓴 요리명을 검색 친화적으로 정리
         normalized = normalized.replaceAll("([가-힣a-zA-Z0-9]+)의\\s+", "$1 ");
         normalized = normalized.replaceAll("고추장\\s*닭\\s*날개", "고추장 닭날개");

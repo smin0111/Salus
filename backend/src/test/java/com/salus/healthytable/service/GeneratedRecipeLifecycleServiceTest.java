@@ -21,7 +21,7 @@ class GeneratedRecipeLifecycleServiceTest {
 
     // 최종 검증 감사 기록에 검증기 버전(v2.0), 인분, 1인분 열량, 단계, 최종 상태가 저장되어야 합니다.
     @Test
-    void auditUsesSemanticValidatorVersionTwo() {
+    void auditUsesCurrentValidatorVersion() {
         GeneratedRecipeRepository generatedRecipeRepository = mock(GeneratedRecipeRepository.class);
         GeneratedRecipeLifecycleService service = new GeneratedRecipeLifecycleService(
                 generatedRecipeRepository,
@@ -44,7 +44,7 @@ class GeneratedRecipeLifecycleServiceTest {
         verify(generatedRecipeRepository).save(captor.capture());
         assertThat(captor.getValue().getValidatorVersion())
                 .isEqualTo(GeneratedRecipeLifecycleService.VALIDATOR_VERSION)
-                .isEqualTo("v2.0");
+                .isEqualTo("v2.1");
         assertThat(captor.getValue().getServings()).isEqualTo(2);
         assertThat(captor.getValue().getCaloriesPerServing()).isEqualTo(120);
         assertThat(captor.getValue().getAttemptNumber()).isEqualTo(1);

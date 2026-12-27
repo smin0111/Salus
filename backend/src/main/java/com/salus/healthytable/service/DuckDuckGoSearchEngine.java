@@ -92,7 +92,8 @@ public class DuckDuckGoSearchEngine implements SearchEngine {
                 return new SearchResponse(SearchStatus.SUCCESS, topResults);
 
             } catch (Exception e) {
-                log.error("[DuckDuckGoSearch] Search connection or parsing failed", e);
+                // 예외 문구에 검색어가 든 주소가 들어 있어 종류만 남깁니다.
+                log.error("[DuckDuckGoSearch] Search connection or parsing failed. category={}", e.getClass().getSimpleName());
                 return new SearchResponse(SearchStatus.FAILED, List.of());
             }
         })
@@ -130,7 +131,7 @@ public class DuckDuckGoSearchEngine implements SearchEngine {
                     + truncate(evidenceText, MAX_PAGE_TEXT_LENGTH);
             return new SearchResult(result.title(), result.url(), enrichedSnippet);
         } catch (Exception e) {
-            log.warn("[DuckDuckGoSearch] Failed to fetch result page. url={}, reason={}", result.url(), e.getMessage());
+            log.warn("[DuckDuckGoSearch] Failed to fetch result page. category={}", e.getClass().getSimpleName());
             return result;
         }
     }

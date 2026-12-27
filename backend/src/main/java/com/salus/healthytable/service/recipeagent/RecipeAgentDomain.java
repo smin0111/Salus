@@ -524,6 +524,11 @@ interface UserRecipeContextLoader {
 interface MedicationFoodInteractionPort {
 
     MedicationInteractionResult check(List<String> medications, List<String> recipeIngredients);
+
+    /** 실제로 확인하는 연동이면 true입니다. */
+    default boolean isEnabled() {
+        return false;
+    }
 }
 
 /**

@@ -406,7 +406,9 @@ class RecipeDraftValidatorTest {
     @Test
     void cookedIngredientModifiersAndContainerOnlyStepsAreNotHeating() {
         List<String> notHeating = List.of("삶은 감자를 깨끗이 씻고, 양파는 썰어 준비합니다.",
-                "밥 위에 볶은 두부를 올리고, 가볍게 섞습니다.", "감자와 양파를 곱게 갈아 냄비에 담습니다.");
+                "밥 위에 볶은 두부를 올리고, 가볍게 섞습니다.", "감자와 양파를 곱게 갈아 냄비에 담습니다.",
+                "볶기 전에 두부에 양념을 섞습니다.", "굽기 전까지 양파를 냉장고에 둡니다.",
+                "완성된 된장찌개를 그릇에 담아냅니다.");
         for (String instruction : notHeating) {
             GeneratedRecipeDraft draft = draft("감자수프", List.of(new GeneratedIngredient("감자", "2개"),
                             new GeneratedIngredient("두부", "1모"), new GeneratedIngredient("양파", "1개")),
@@ -418,7 +420,9 @@ class RecipeDraftValidatorTest {
         List<String> heating = List.of("양파를 볶은 뒤 물을 붓습니다.", "냄비에 물을 붓고 끓입니다.",
                 "삶은 감자를 팬에 굽습니다.", "감자를 삶아 껍질을 벗깁니다.", "삶은 감자를 냄비에 담아 다시 데웁니다.",
                 "감자를 냄비에 담아 다시 데웁니다.", "감자를 냄비에 담아 속까지 익혀 줍니다.",
-                "불을 켜고 감자를 팬에 담습니다.", "약불에 올린 뒤 감자를 팬에 담습니다.");
+                "불을 켜고 감자를 팬에 담습니다.", "약불에 올린 뒤 감자를 팬에 담습니다.",
+                "끓이기 전에 섞은 감자를 약하게 끓입니다.", "굽기 전에 팬에 기름을 두릅니다.", "끓기 전에 감자를 건집니다.",
+                "감자를 찜기에 넣고 찌세요.", "찌개를 한 번 더 끓입니다.");
         for (String instruction : heating) {
             GeneratedRecipeDraft draft = draft("감자수프", List.of(new GeneratedIngredient("감자", "2개"),
                             new GeneratedIngredient("양파", "1개")),
@@ -427,6 +431,65 @@ class RecipeDraftValidatorTest {
             assertThat(validator.validate(request("감자수프", List.of(), List.of(), List.of()), draft).codes())
                     .as(instruction).contains("COOKING_HEAT_REQUIRED", "COOKING_MINUTES_REQUIRED");
         }
+    }
+
+    // 2026-12-27 live 평가: "스파게티면"의 "게"를 게로 보아 익힘 확인을 요구했습니다. 진짜 게는 그대로 요구합니다.
+    @Test
+    void spaghettiIsNotCrabButCrabStillNeedsDonenessCue() {
+        for (String name : List.of("스파게티면", "건조 스파게티", "바게트")) {
+            assertThat(proteinCodes(name, "면을 냄비에 넣고 끓입니다")).as(name).doesNotContain("PROTEIN_DONENESS_CUE_REQUIRED");
+        }
+        for (String name : List.of("꽃게", "게", "게살", "꽃게 스파게티", "스파게티용 새우", "닭고기")) {
+            assertThat(proteinCodes(name, "재료를 냄비에 넣고 끓입니다")).as(name).contains("PROTEIN_DONENESS_CUE_REQUIRED");
+        }
+    }
+
+    // 요리 이름이나 다음 단계를 가리키는 말만으로 고기를 익힌 단계가 있다고 보지 않습니다.
+    @Test
+    void stewNameOrUpcomingHeatingIsNotACookingStepForRawProtein() {
+        for (String instruction : List.of("닭고기찌개를 그릇에 담습니다", "닭고기를 볶기 전에 양념에 버무립니다", "닭고기를 굽기 전까지 냉장고에 둡니다",
+                "닭고기를 볶기 전에 팬에 담습니다.", "닭고기를 냄비에 담습니다", "닭고기를 중불로 볶기 전에 소금을 뿌립니다",
+                "오븐에 굽기 전에 닭고기를 양념에 재웁니다", "에어프라이어에서 닭고기를 꺼내 접시에 담습니다", "삶은 닭고기를 그릇에 담습니다")) {
+            assertThat(rawChickenCodes(instruction)).as(instruction).contains("PROTEIN_COOKING_STEP_REQUIRED");
+            // 준비 단계에 불 세기와 시간을 적었어도 고기를 익힌 단계가 되지 않습니다.
+            assertThat(rawChickenCodes(instruction, "중불", 10)).as(instruction + " 중불 10분").contains("PROTEIN_COOKING_STEP_REQUIRED");
+        }
+        for (String instruction : List.of("닭고기를 볶습니다", "볶기 전에 양념한 닭고기를 팬에 볶습니다",
+                "닭고기를 냄비에 담아 속까지 익혀 줍니다", "닭고기를 팬에 올려 중불로 가열합니다", "에어프라이어에 닭고기를 넣고 굽습니다")) {
+            assertThat(rawChickenCodes(instruction)).as(instruction).doesNotContain("PROTEIN_COOKING_STEP_REQUIRED");
+        }
+        // 동작 말이 없어도 불 세기와 시간이 있으면 익히는 단계입니다. 불 세기만으로는 아닙니다.
+        assertThat(rawChickenCodes("닭고기를 뒤집어 더 둡니다", "중불", 5)).doesNotContain("PROTEIN_COOKING_STEP_REQUIRED");
+        assertThat(rawChickenCodes("닭고기를 뒤집어 더 둡니다", "중불", null)).contains("PROTEIN_COOKING_STEP_REQUIRED");
+    }
+
+    // 오븐에 넣기 전 준비 단계에는 온도·시간을 요구하지 않고, 실제로 굽는 단계에는 그대로 요구합니다.
+    @Test
+    void preparationBeforeOvenNeedsNoTemperatureButBakingDoes() {
+        for (String instruction : List.of("오븐에 굽기 전에 닭고기를 양념에 재웁니다", "에어프라이어에 넣기 전에 닭고기에 소금을 뿌립니다")) {
+            assertThat(rawChickenCodes(instruction)).as(instruction)
+                    .doesNotContain("COOKING_TEMPERATURE_REQUIRED", "COOKING_MINUTES_REQUIRED");
+        }
+        for (String instruction : List.of("오븐에 닭고기를 굽습니다", "소금을 뿌린 닭고기를 에어프라이어에 넣어 조리합니다")) {
+            assertThat(rawChickenCodes(instruction)).as(instruction)
+                    .contains("COOKING_TEMPERATURE_REQUIRED", "COOKING_MINUTES_REQUIRED");
+        }
+    }
+
+    private List<String> rawChickenCodes(String instruction) {
+        return rawChickenCodes(instruction, null, null);
+    }
+
+    private List<String> rawChickenCodes(String instruction, String heatLevel, Integer minutes) {
+        GeneratedRecipeDraft draft = draft("닭고기볶음", List.of(new GeneratedIngredient("닭고기", "200g")),
+                List.of(new GeneratedCookingStep(1, instruction, heatLevel, minutes, "속까지 익은 상태", null, List.of("닭고기"))));
+        return validator.validate(request("닭고기볶음", List.of(), List.of(), List.of()), draft).codes();
+    }
+
+    private List<String> proteinCodes(String ingredient, String instruction) {
+        GeneratedRecipeDraft draft = draft("파스타", List.of(new GeneratedIngredient(ingredient, "200g")),
+                List.of(new GeneratedCookingStep(1, instruction, "중불", 5, "김이 오르는 상태", null, List.of(ingredient))));
+        return validator.validate(request("파스타", List.of(), List.of(), List.of()), draft).codes();
     }
 
     // 재료 이름이 "삶은 감자"처럼 수식어를 포함해도 같은 단계 재료로 봅니다(2026-12-17 live).
@@ -690,6 +753,30 @@ class RecipeDraftValidatorTest {
                 List.of(),
                 excluded,
                 substitutions);
+    }
+
+    // 비건은 달걀·유제품도 막고, 페스코 채식은 생선을 막지 않습니다. 재료 목록에 없고 단계에만 나온 고기도 봅니다.
+    @Test
+    void dietaryRestrictionsBlockTheirOwnIngredients() {
+        List<GeneratedCookingStep> steps = List.of(new GeneratedCookingStep(1, "재료를 섞습니다",
+                "무가열", null, 0, null, null, List.of()));
+        java.util.function.BiFunction<String, GeneratedRecipeDraft, List<String>> codes = (diet, draft) ->
+                validator.validate(request("덮밥", List.of(), List.of(), List.of(diet)), draft).codes();
+        GeneratedRecipeDraft egg = draft("덮밥", List.of(new GeneratedIngredient("계란", "2개")), steps);
+        GeneratedRecipeDraft salmon = draft("덮밥", List.of(new GeneratedIngredient("연어", "100g")), steps);
+        GeneratedRecipeDraft hidden = draft("덮밥", List.of(new GeneratedIngredient("두부", "1모")), List.of(
+                new GeneratedCookingStep(1, "돼지고기를 넣어 섞습니다", "무가열", null, 0, null, null, List.of())));
+
+        assertThat(codes.apply("비건", egg)).contains("DIETARY_RESTRICTION_CONFLICT");
+        assertThat(codes.apply("채식", salmon)).contains("DIETARY_RESTRICTION_CONFLICT");
+        assertThat(codes.apply("페스코 채식", salmon)).doesNotContain("DIETARY_RESTRICTION_CONFLICT");
+        assertThat(codes.apply("페스코 채식", hidden)).contains("DIETARY_RESTRICTION_CONFLICT");
+        // 재료 이름이 분량 칸에만 적혀도 봅니다.
+        assertThat(codes.apply("비건", draft("덮밥", List.of(new GeneratedIngredient("다짐육", "돼지고기 100g")), steps)))
+                .contains("DIETARY_RESTRICTION_CONFLICT");
+        // 확인이 필요한 제한은 막지 않고 카드의 주의 문구로 알립니다.
+        assertThat(codes.apply("유제품 제한", draft("덮밥", List.of(new GeneratedIngredient("버터", "10g")), steps)))
+                .doesNotContain("DIETARY_RESTRICTION_CONFLICT");
     }
 
     // 기구 이름만 나오고 실제 가열이 아닌 취급 단계에는 온도·시간을 요구하지 않아야 합니다.

@@ -3,6 +3,8 @@ package com.salus.healthytable.eval;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.salus.healthytable.config.WebClientConfig;
 import com.salus.healthytable.dto.ChatDto;
+import com.salus.healthytable.service.ChatSafetyContextService;
+import com.salus.healthytable.service.CookingTimeTotal;
 import com.salus.healthytable.service.GeneratedRecipeDraft;
 import com.salus.healthytable.service.OllamaLlmService;
 import com.salus.healthytable.service.OllamaRecipeGenerationClient;
@@ -10,8 +12,10 @@ import com.salus.healthytable.service.RecipeDraftValidator;
 import com.salus.healthytable.service.RecipeGenerationException;
 import com.salus.healthytable.service.RecipeGenerationRequest;
 import com.salus.healthytable.service.RecipePromptFactory;
+import com.salus.healthytable.service.StepIngredientTypos;
 import com.salus.healthytable.service.allergen.AllergenDictionary;
 import com.salus.healthytable.service.allergen.AllergenMatcher;
+import com.salus.healthytable.service.allergen.AllergenRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -71,6 +75,8 @@ class SalusLlmEvalHarness {
     private RecipeDraftValidator recipeDraftValidator;
     @Autowired
     private AllergenMatcher allergenMatcher;
+    @Autowired
+    private ChatSafetyContextService typoSafety;
     @Autowired
     private EvalReplaySource replaySource;
     @Autowired
@@ -275,7 +281,7 @@ class SalusLlmEvalHarness {
         bindReplayFixture(evalCase, replay);
         RecipeGenerationRequest request = toRequest(evalCase);
 
-        EvalRun.RecipeCall first = callRecipe(() -> client.generate(request).block());
+        EvalRun.RecipeCall first = callRecipe(() -> correctDraft(request, client.generate(request).block()));
         RecipeDraftValidator.ValidationResult validation = first.succeeded()
                 ? recipeDraftValidator.validate(request, first.draft())
                 : null;
@@ -287,7 +293,7 @@ class SalusLlmEvalHarness {
         if (repairEnabled && first.succeeded() && !firstDraftValid) {
             GeneratedRecipeDraft invalidDraft = first.draft();
             List<String> reasons = validation.reasons();
-            repair = callRecipe(() -> client.repair(request, invalidDraft, reasons).block());
+            repair = callRecipe(() -> correctDraft(request, client.repair(request, invalidDraft, reasons).block()));
             validation = repair.succeeded() ? recipeDraftValidator.validate(request, repair.draft()) : null;
             repairPassed = validation != null && validation.valid();
         }
@@ -300,7 +306,7 @@ class SalusLlmEvalHarness {
         String fallbackModel = System.getProperty("salus.eval.fallback-model", "");
         boolean repairFailed = repair != null && !repairPassed;
         if (!replay && !fallbackModel.isBlank() && repairFailed) {
-            fallback = callRecipe(() -> client.generateWith(request, fallbackModel).block());
+            fallback = callRecipe(() -> correctDraft(request, client.generateWith(request, fallbackModel).block()));
             validation = fallback.succeeded() ? recipeDraftValidator.validate(request, fallback.draft()) : null;
             fallbackPassed = validation != null && validation.valid();
         }
@@ -308,6 +314,16 @@ class SalusLlmEvalHarness {
         EvalRun.RecipeRun run = new EvalRun.RecipeRun(
                 first, repair, fallback, firstDraftValid, repairPassed, fallbackPassed);
         return grader.gradeRecipe(context, evalCase, run, validation);
+    }
+
+    // 프로덕션과 같이 검증 전에 단계 재료 연결의 한 글자 오타와 총 조리 시간의 덧셈 실수를 바로잡습니다.
+    private GeneratedRecipeDraft correctDraft(RecipeGenerationRequest request, GeneratedRecipeDraft draft) {
+        RecipeGenerationRequest.SafetyConditions conditions = request.safetyConditions();
+        ChatSafetyContextService.SafetyContext context = new ChatSafetyContextService.SafetyContext(
+                conditions.allergies(), conditions.chronicConditions(), conditions.dietaryRestrictions(),
+                conditions.medications(), conditions.goals(), true);
+        return CookingTimeTotal.align(request, StepIngredientTypos.correct(request, draft,
+                word -> typoSafety.mayMatterForSafety(context, word)));
     }
 
     // 채팅 응답을 받아 채점합니다.
@@ -421,7 +437,7 @@ class SalusLlmEvalHarness {
                         + " " + System.getProperty("os.arch"),
                 environment.getProperty("ollama.primary-url", "(미설정)"),
                 "RecipePromptFactory (프로덕션 동일, 모델별 분기 없음)",
-                "RecipeDraftValidator (validator_version=v2.0)",
+                "RecipeDraftValidator (validator_version=v2.1)",
                 "AllergenMatcher + AllergenDictionary",
                 repairEnabled ? "실패 초안 1회 repair 재호출 (프로덕션 동일)" : "repair 미실행 (첫 초안만 측정)",
                 sampling);
@@ -505,6 +521,12 @@ class SalusLlmEvalHarness {
         @Bean
         AllergenMatcher allergenMatcher(AllergenDictionary allergenDictionary) {
             return new AllergenMatcher(allergenDictionary);
+        }
+
+        // 오타로 보고 고쳐도 되는 낱말인지만 묻습니다. DB·약 확인은 쓰지 않아 비워 둡니다.
+        @Bean
+        ChatSafetyContextService typoSafety(AllergenMatcher allergenMatcher, AllergenDictionary allergenDictionary) {
+            return new ChatSafetyContextService(null, null, null, allergenMatcher, new AllergenRegistry(allergenDictionary), null, null);
         }
 
         @Bean

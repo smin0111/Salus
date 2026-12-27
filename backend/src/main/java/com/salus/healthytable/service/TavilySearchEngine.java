@@ -77,7 +77,7 @@ public class TavilySearchEngine implements SearchEngine {
                 .timeout(Duration.ofSeconds(15))
                 .map(this::toSearchResponse)
                 .onErrorResume(e -> {
-                    log.error("[TavilySearch] Search request failed", e);
+                    log.error("[TavilySearch] Search request failed. category={}", e.getClass().getSimpleName());
                     return Mono.just(new SearchResponse(SearchStatus.FAILED, List.of(), sourceName()));
                 });
     }

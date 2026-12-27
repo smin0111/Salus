@@ -315,4 +315,46 @@ class RecipePromptFactoryTest {
             assertThat(json).contains("\"properties\":{\"unit\":");
         }
     }
+
+    // 식단 제한과 건강 목표가 함께 있을 때만 우선순위 문장을 넣습니다.
+    @Test
+    void generationPromptPutsRestrictionBeforeGoalOnlyWhenBothExist() {
+        assertThat(promptWith(List.of("비건"), List.of("단백질 섭취 늘리기")))
+                .contains("건강 목표: ").contains(ChatSafetyContextService.RESTRICTION_FIRST);
+        assertThat(promptWith(List.of("비건"), List.of())).doesNotContain(ChatSafetyContextService.RESTRICTION_FIRST);
+        assertThat(promptWith(List.of(), List.of("체중 관리"))).doesNotContain(ChatSafetyContextService.RESTRICTION_FIRST);
+    }
+
+    // 제한 이름만으로는 모델이 근거의 고기를 옮기므로, 근거에 나온 재료 이름을 제외 재료로 적습니다.
+    @Test
+    void generationPromptListsEvidenceIngredientsThatBreakTheDiet() {
+        String evidence = "신김치, 돼지고기, 두부로 끓이고 멸치 육수를 쓴다. 비건 버터도 좋다.";
+        assertThat(promptWith("비건", evidence)).contains("제외 재료: 육수, 돼지고기, 멸치 (식단 제한이므로 근거에 있어도 쓰지 마세요)");
+        assertThat(promptWith("유당 제한", "생크림, 파마산 치즈를 넣는다.")).contains("제외 재료: ", "생크림", "파마산");
+        assertThat(promptWith("글루텐 제한", "밀가루를 풀어 농도를 맞춘다.")).contains("제외 재료: 밀가루 (");
+        // 근거에 없으면 규칙의 재료를, 저염·모르는 제한은 아무것도 넣지 않습니다.
+        assertThat(promptWith("페스코 채식", "당면과 시금치를 볶는다.")).contains("제외 재료: 소고기, 돼지고기, 닭고기");
+        // 요리 이름이 제한과 부딪치면 빼지 않습니다(결과에는 확인 안내가 붙거나, 채식 계열이면 막힙니다).
+        assertThat(promptWith("유당 제한", "버섯 크림파스타", "생크림을 넣는다.")).doesNotContain("제외 재료: ");
+        assertThat(promptWith("저염식", "간장으로 조린다.")).doesNotContain("제외 재료: ");
+        assertThat(promptWith("키토", "간장으로 조린다.")).doesNotContain("제외 재료: ");
+    }
+
+    private String promptWith(String restriction, String evidence) {
+        return promptWith(restriction, "요리", evidence);
+    }
+
+    private String promptWith(String restriction, String title, String evidence) {
+        return promptFactory.buildGenerationPrompt(new RecipeGenerationRequest(
+                RecipeGenerationRequest.Mode.CREATE, "알려줘", title, List.of(), evidence, "searxng",
+                new RecipeGenerationRequest.SafetyConditions(List.of(), List.of(), List.of(restriction), List.of(), List.of()),
+                "", List.of(), List.of(), List.of()));
+    }
+
+    private String promptWith(List<String> restrictions, List<String> goals) {
+        return promptFactory.buildGenerationPrompt(new RecipeGenerationRequest(
+                RecipeGenerationRequest.Mode.CREATE, "감자전 알려줘", "감자전", List.of(), "근거", "searxng",
+                new RecipeGenerationRequest.SafetyConditions(List.of(), List.of(), restrictions, List.of(), goals),
+                "", List.of(), List.of(), List.of()));
+    }
 }

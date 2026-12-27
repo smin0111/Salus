@@ -1626,6 +1626,60 @@ class ChatServiceSafetyTest {
         verify(recipeGenerationClient, times(1)).repair(any(), any(), any());
     }
 
+    // 단계의 재료 연결에 난 한 글자 오타는 레시피를 다시 쓰지 않고 바로잡습니다. 안전 판단에 쓰일 수 있는 낱말이면 전처럼 복구합니다.
+    @Test
+    void oneLetterStepIngredientTypoDoesNotRegenerateTheRecipe() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("감자구이 레시피 알려줘");
+        stubRecipeRequest("감자구이");
+        stubSuccessfulRecipeSearch("감자구이");
+        java.util.function.Function<String, GeneratedRecipeDraft> draft = used -> new GeneratedRecipeDraft(
+                "감자구이", "감자를 노릇하게 굽는 메뉴입니다.", 1, 15, 180, 1,
+                List.of(new GeneratedIngredient("감자", "2개"), new GeneratedIngredient("마늘", "1개"), new GeneratedIngredient("대파", "1개")),
+                List.of(new GeneratedCookingStep(1, "재료를 모두 팬에 넣어 굽습니다", "중불", 5, "노릇한 상태", "타면 불을 낮추세요", List.of("감자", "마늘", "대파", used))),
+                List.of());
+        when(recipeGenerationClient.repair(any(RecipeGenerationRequest.class), any(GeneratedRecipeDraft.class), any()))
+                .thenReturn(Mono.just(draft.apply("감자")));
+        when(recipeValidator.validateStructured(any(Recipe.class), anyString(), anyString(), any(GeneratedRecipeDraft.class)))
+                .thenReturn(new RecipeValidator.ValidationResult(true, true, false, 1.0, 2, 2, false, List.of(), List.of()));
+
+        when(recipeGenerationClient.generate(any(RecipeGenerationRequest.class))).thenReturn(Mono.just(draft.apply("마반")));
+        assertThat(chatService.processChat(Optional.empty(), request).block().getReply()).contains("감자구이 1인분 레시피입니다.");
+        verify(recipeGenerationClient, never()).repair(any(), any(), any());
+
+        when(recipeGenerationClient.generate(any(RecipeGenerationRequest.class))).thenReturn(Mono.just(draft.apply("대두")));
+        chatService.processChat(Optional.empty(), request).block();
+        verify(recipeGenerationClient, times(1)).repair(any(), any(), any());
+    }
+
+    // 총 조리 시간의 덧셈 실수는 레시피를 다시 쓰지 않고 합계로 맞춰 보여 줍니다. 사용자가 시간을 말했으면 전처럼 복구합니다.
+    @Test
+    void cookingTimeBelowStepSumIsAlignedWithoutRegeneratingTheRecipe() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("감자구이 레시피 알려줘");
+        stubRecipeRequest("감자구이");
+        stubSuccessfulRecipeSearch("감자구이");
+        GeneratedRecipeDraft draft = new GeneratedRecipeDraft(
+                "감자구이", "감자를 노릇하게 굽는 메뉴입니다.", 1, 15, 180, 1,
+                List.of(new GeneratedIngredient("감자", "2개")),
+                List.of(new GeneratedCookingStep(1, "감자를 썹니다", null, 10, "크기가 고른 상태", null, List.of("감자")),
+                        new GeneratedCookingStep(2, "감자를 팬에 굽습니다", "중불", 15, "노릇한 상태", "타면 불을 낮추세요", List.of("감자"))),
+                List.of());
+        when(recipeGenerationClient.generate(any(RecipeGenerationRequest.class))).thenReturn(Mono.just(draft));
+        when(recipeGenerationClient.repair(any(RecipeGenerationRequest.class), any(GeneratedRecipeDraft.class), any()))
+                .thenReturn(Mono.just(draft));
+        when(recipeValidator.validateStructured(any(Recipe.class), anyString(), anyString(), any(GeneratedRecipeDraft.class)))
+                .thenReturn(new RecipeValidator.ValidationResult(true, true, false, 1.0, 1, 1, false, List.of(), List.of()));
+
+        assertThat(chatService.processChat(Optional.empty(), request).block().getReply())
+                .contains("감자구이 1인분 레시피입니다.", "25분").doesNotContain("15분 안");
+        verify(recipeGenerationClient, never()).repair(any(), any(), any());
+
+        request.setMessage("15분 안에 되는 감자구이 레시피 알려줘");
+        chatService.processChat(Optional.empty(), request).block();
+        verify(recipeGenerationClient, times(1)).repair(any(), any(), any());
+    }
+
     // 복구본도 실패하면 초안 내용을 노출하지 않고 검증 실패 안내만 반환해야 합니다.
     @Test
     void secondInvalidDraftReturnsValidationFailureWithoutExposingDraft() {
@@ -1751,9 +1805,10 @@ class ChatServiceSafetyTest {
         ChatDto.Response response = chatService.processChat(Optional.empty(), request).block();
 
         assertThat(response).isNotNull();
-        assertThat(response.getReply()).startsWith("새우젓은 새우로 담근 젓갈이다.")
-                // 재료 답변에도 등록 알레르기 주의 문구가 붙습니다(이 기능은 '안전하다'고 말하지 않음).
-                .contains("※ 등록하신 알레르기(새우)");
+        assertThat(response.getReply())
+                // 재료 답변에도 등록 알레르기 안내가 먼저 나옵니다(이 기능은 '안전하다'고 말하지 않음).
+                .startsWith("질문에 확인된 알레르기(새우)와 관련된 재료가 있어요.")
+                .contains("새우젓은 새우로 담근 젓갈이다.");
         assertThat(response.getIngredientInfo()).isSameAs(info);
         verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
     }
@@ -2546,6 +2601,13 @@ class ChatServiceSafetyTest {
         recipe.setIngredients(List.of("김치 450g", "돼지고기 300g"));
         recipe.setSteps(List.of("김치와 돼지고기를 볶고 끓인다."));
         recipe.setBaseServings(3);
+        if (!hasConflict) {
+            HealthProfile profile = new HealthProfile();
+            profile.setUserId(1L);
+            profile.setChronicConditions(List.of("고혈압"));
+            profile.setMedications(List.of("와파린"));
+            when(healthProfileRepository.findByUserId(1L)).thenReturn(Optional.of(profile));
+        }
         var mild = ApprovedRecipeService.SpiceLevel.MILD;
         when(approvedRecipeService.parseAdjustment(request.getMessage())).thenReturn(Optional.of(
                 new ApprovedRecipeService.AdjustmentRequest(3, null)));
@@ -2566,6 +2628,12 @@ class ChatServiceSafetyTest {
         assertThat(response.getRecipe().getServings()).isEqualTo(3);
         assertThat(prepared.approvedVersion()).isEqualTo(7);
         assertThat(prepared.approvedSpice()).isEqualTo("MILD");
+        // 인분만 바꾼 카드에도 건강 주의가 남고, 반영 내역은 응답에만 담겨 저장되지 않습니다.
+        assertThat(response.getRecipe().getSafetyNotes()).anyMatch(note -> note.contains("혈압"));
+        assertThat(response.getPersonalization().items()).contains(
+                new ChatDto.BasisItem("chronicConditions", List.of("고혈압"), ChatDto.BasisUse.COMPARED),
+                new ChatDto.BasisItem("medications", List.of("와파린"), ChatDto.BasisUse.NOT_USED));
+        assertThat(prepared.cardJson()).doesNotContain("와파린", "personalization");
     }
 
     @Test

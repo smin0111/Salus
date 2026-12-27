@@ -83,6 +83,8 @@ public class ChatDto {
         private IngredientInfo ingredientInfo;
         private Long cookingFeedbackProposalId;
         private Boolean cookingFeedbackCanSaveCooked;
+        // 레시피 답변에서 내 건강 정보를 어떻게 썼는지. 본인 응답에만 담고 대화 기록·카드에는 저장하지 않습니다.
+        private Personalization personalization;
 
         public Response(Long sessionId, String reply, boolean workSessionActive, boolean mealSaved) {
             this.sessionId = sessionId;
@@ -95,6 +97,24 @@ public class ChatDto {
             this.reply = reply;
         }
     }
+
+    /** 건강 정보 항목을 이 답변에 쓴 방식입니다. */
+    public enum BasisUse {
+        /** 서버 규칙으로 재료와 비교함(안전 보장 아님) */
+        COMPARED,
+        /** AI에 참고 조건으로 전달함(지켰는지는 확인하지 못함) */
+        SENT,
+        /** 이 답변에는 쓰지 못함 */
+        NOT_USED
+    }
+
+    public record BasisItem(String category, List<String> values, BasisUse use) {}
+
+    /**
+     * @param profileEmpty 로그인했지만 등록한 건강 정보가 하나도 없음(등록 안내용)
+     * @param checkupDate  재료 주의에 쓴 최신 검진 날짜. 쓰지 않았거나 기록이 없으면 null
+     */
+    public record Personalization(boolean profileEmpty, List<BasisItem> items, java.time.LocalDate checkupDate) {}
 
     public enum CookingFeedbackChoice {
         COOKED, PREFERRED, BOTH, DISCARD

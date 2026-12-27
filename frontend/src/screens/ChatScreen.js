@@ -13,6 +13,8 @@ import { getGuestSearchId } from '../utils/guestSearchId';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
 import { saveCardOnce } from '../features/recipes/cardSave';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
+import { firstEmptyProfileId, readPersonalization } from '../features/chat/personalization';
+import RecipeBasis from '../components/RecipeBasis';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
 import VoiceCookingDialog from '../components/VoiceCookingDialog';
 import { supportsCookingVoice } from '../utils/cookingVoiceCapture';
@@ -336,7 +338,7 @@ const recipeToPlainText = (recipe, includeReferences = true) => {
     return lines.join('\n');
 };
 
-const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking }) => {
+const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking, showSetup, onNavigate }) => {
     const scaleAnim = useRef(new Animated.Value(0.95)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
     const isHovered = useRef(new Animated.Value(1)).current;
@@ -518,6 +520,9 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                 {recipe ? <RecipeReply recipe={recipe} /> : item.sender === 'ai' ? (
                     <ChatMarkdown text={displayText} partial={item.isStreaming} />
                 ) : <Text selectable style={[styles.messageText, styles.userText]}>{displayText}</Text>}
+                {recipe && item.personalization && (
+                    <RecipeBasis basis={item.personalization} showSetup={showSetup} onNavigate={onNavigate} />
+                )}
                 {ingredientSources.length > 0 && (
                     <IngredientSourceList items={ingredientSources} sourceLabel={item.ingredientInfo.sourceLabel} />
                 )}
@@ -1033,6 +1038,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 text: replyText,
                 recipe: response.data.recipe,
                 ingredientInfo: response.data.ingredientInfo || undefined,
+                personalization: readPersonalization(response.data.personalization) || undefined,
                 cookingFeedbackProposalId: response.data.cookingFeedbackProposalId || undefined,
                 cookingFeedbackCanSaveCooked: response.data.cookingFeedbackCanSaveCooked,
                 sender: 'ai',
@@ -1444,6 +1450,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         }
     };
 
+    const emptyProfileMessageId = firstEmptyProfileId(messages);
     const renderItem = ({ item }) => (
         <View>
             <AnimatedMessageBubble
@@ -1456,6 +1463,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 setCopiedMessageId={setCopiedMessageId}
                 saveToMyRecipes={saveToMyRecipes}
                 savingRecipeId={savingRecipeId}
+                showSetup={isLoggedIn && emptyProfileMessageId === item.id}
+                onNavigate={onNavigate}
                 openVoiceCooking={voiceCookingAvailable ? cardId => {
                     closeVoiceMode();
                     void Speech.stop();

@@ -37,6 +37,9 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class ChatSafetyContextService {
 
+    /** 제한과 목표를 함께 등록했을 때만 프롬프트에 넣습니다. 화면(건강 정보)도 같은 순서로 안내합니다. */
+    static final String RESTRICTION_FIRST = "식단 제한과 건강 목표가 부딪치면 식단 제한을 먼저 지키세요.";
+
     private final HealthProfileRepository healthProfileRepository;
     private final HealthCheckupRepository healthCheckupRepository;
     private final HealthCheckupAnalysisService healthCheckupAnalysisService;
@@ -131,6 +134,9 @@ public class ChatSafetyContextService {
         systemContext.append("음식과 약물의 상호작용이나 복용 방법을 추정하지 마세요.\n");
         if (!safetyContext.goals().isEmpty()) {
             systemContext.append("건강 목표: ").append(String.join(", ", safetyContext.goals())).append("\n");
+            if (!safetyContext.dietaryRestrictions().isEmpty()) {
+                systemContext.append(RESTRICTION_FIRST).append("\n");
+            }
         }
         systemContext.append("=====================================\n");
     }
@@ -261,9 +267,7 @@ public class ChatSafetyContextService {
         List<String> allergies = safetyContext == null ? List.of() : safetyContext.allergies();
 
         StringBuilder reply = new StringBuilder();
-        List<String> conflicts = allergies.isEmpty() || phrase.isBlank() ? List.of()
-                // 조사를 떼기 전 구절도 함께 넘겨, 표시용 정리 때문에 원문에서 보이는 충돌을 놓치지 않게 합니다.
-                : allergenMatcher.findConflicts(allergies, List.of(phrase, food));
+        List<String> conflicts = allergyConflicts(safetyContext, question);
         if (!conflicts.isEmpty()) {
             reply.append(foodLabel).append(nameLike ? topicParticle(food) : "은").append(" 확인된 알레르기(").append(String.join(", ", conflicts))
                     .append(")와 관련된 음식이에요. 드시지 않는 것을 권해요. 이미 드셨거나 증상이 있으면 의료진과 상담해 주세요.");
@@ -287,6 +291,17 @@ public class ChatSafetyContextService {
             reply.append("\n\n등록하신 질환과의 관계는 의사나 약사와 상담해 주세요.");
         }
         return reply.toString();
+    }
+
+    boolean conflictsWithAllergy(SafetyContext safetyContext, FoodSafetyQuestion question) {
+        return !allergyConflicts(safetyContext, question).isEmpty();
+    }
+
+    private List<String> allergyConflicts(SafetyContext safetyContext, FoodSafetyQuestion question) {
+        List<String> allergies = safetyContext == null ? List.of() : safetyContext.allergies();
+        return allergies.isEmpty() || question.foodPhrase().isBlank() ? List.of()
+                // 조사를 떼기 전 구절도 함께 넘겨, 표시용 정리 때문에 원문에서 보이는 충돌을 놓치지 않게 합니다.
+                : allergenMatcher.findConflicts(allergies, List.of(question.foodPhrase(), question.foodName()));
     }
 
     private String medicationQuestionReply(SafetyContext context, FoodSafetyQuestion question, boolean nameLike) {
@@ -333,11 +348,79 @@ public class ChatSafetyContextService {
      * 제품에 따라 그 알레르겐이 들어 있을 수 있는 음식(labelCheck, 예: 새우의 김치)을 답변에서 권하면 성분 확인을 안내합니다.
      */
     public String appendAllergyCautionIfMentioned(SafetyContext safetyContext, String reply) {
+        return appendAllergyCaution(safetyContext, reply, List.of());
+    }
+
+    /**
+     * 공공기관 자료 원문이나 "확실하지 않아요" 같은 고정 문구로 답할 때 씁니다. 이런 답변은 "김치찌개에 새우 넣어도 돼?"의
+     * 새우를 되풀이하지 않아 답변만 검사하면 등록 알레르기 안내가 빠집니다. 질문에서 찾은 안내는 긴 답에 가려지지 않게 맨 앞에 둡니다.
+     */
+    public String withQuestionAllergyCaution(SafetyContext safetyContext, String question, String reply) {
+        String caution = questionAllergyCaution(safetyContext, question);
+        return caution.isEmpty() ? appendAllergyCautionIfMentioned(safetyContext, reply)
+                : caution + "\n\n" + appendAllergyCaution(safetyContext, reply, questionTexts(question));
+    }
+
+    /** 질문에 나온 등록 알레르겐과, 제품에 따라 그 알레르겐이 들 수 있는 음식의 안내입니다. 없으면 빈 문자열입니다. */
+    String questionAllergyCaution(SafetyContext safetyContext, String question) {
+        if (safetyContext == null || safetyContext.allergies().isEmpty() || question == null || question.isBlank()) {
+            return "";
+        }
+        List<String> cautions = new java.util.ArrayList<>();
+        List<String> texts = questionTexts(question);
+        List<String> conflicts = allergenMatcher.findConflicts(safetyContext.allergies(), texts);
+        if (!conflicts.isEmpty()) {
+            cautions.add("질문에 확인된 알레르기(" + String.join(", ", conflicts)
+                    + ")와 관련된 재료가 있어요. 드시지 않는 것을 권해요. 이미 드셨거나 증상이 있으면 의료진과 상담해 주세요.");
+        }
+        for (String allergy : safetyContext.allergies()) {
+            if (allergy != null && !allergy.isBlank()) {
+                cautions.addAll(allergenMatcher.labelCheckNotices(allergy,
+                        List.copyOf(allergenMatcher.findLabelCheckTerms(allergy, texts))));
+            }
+        }
+        return String.join("\n\n", cautions);
+    }
+
+    // 매처는 "밀"이 "밀크"에 걸리지 않게 한 글자 알레르겐을 낱말 전체로만 비교합니다. 질문의 "게를", "굴은"도 찾도록
+    // 한 글자 뒤의 조사를 뗀 글을 함께 넘깁니다. 받침에 맞는 조사만 떼고("게이"는 둠), "굴만으로"처럼 겹친 조사도 뗍니다.
+    // 밤 알레르기에 "밤에"(시간)처럼 다른 뜻이 걸리기도 하지만, 놓치는 것보다 한 번 더 알리는 쪽을 택합니다.
+    private static final Pattern ONE_LETTER_WITH_PARTICLE = Pattern.compile(
+            "(?<![가-힣A-Za-z0-9])([가-힣])(은|는|을|를|이|가|과|와|이나|나|이랑|랑|이라도|라도|으로|로|이야|야|이에요|예요"
+                    + "|도|만|의|하고|에|에서|까지|부터|처럼|보다|밖에|뿐|인데|인가)"
+                    + "(?:은|는|도|만|의|에|로|으로|라도|이라도|까지|부터|서|이|을)*(?![가-힣])");
+
+    // "보관하는 게 좋아?"의 게는 '것이'의 준말입니다. "된장찌개에는 게 괜찮아?", "만두는 게 좋아?"처럼
+    // 꽃게일 수 있는 말을 지우면 안내가 빠지므로, 아래 조리·보관 동사 바로 뒤일 때만 준말로 봅니다.
+    private static final Pattern CONTRACTED_THING = Pattern.compile(
+            "(?<=(?:하|넣|놓|씻|얼리|굽|삶|찌|끓이|볶|데치|녹이|자르|버리|[\\s어아해]두)는\\s)게(?=\\s+(?:(?:더|제일|가장)\\s*)?(?:좋|낫|나을|나아|맞|안전|괜찮))");
+
+    private static List<String> questionTexts(String original) {
+        String question = CONTRACTED_THING.matcher(original).replaceAll("것이");
+        return List.of(question, ONE_LETTER_WITH_PARTICLE.matcher(question).replaceAll(match -> {
+            String word = match.group(1);
+            String particle = match.group(2);
+            int last = (word.charAt(0) - '가') % 28;
+            boolean fits = switch (particle) {
+                case "은", "을", "이", "과", "이나", "이랑", "이라도", "이야", "이에요" -> last != 0;
+                case "으로" -> last != 0 && last != 8;
+                case "는", "를", "가", "와", "나", "랑", "라도", "야", "예요" -> last == 0;
+                case "로" -> last == 0 || last == 8;
+                default -> true;
+            };
+            return fits ? word + " " : match.group();
+        }));
+    }
+
+    // alreadyWarned: 이미 안내한 글(질문). 같은 안내를 답변 끝에 되풀이하지 않습니다.
+    private String appendAllergyCaution(SafetyContext safetyContext, String reply, List<String> alreadyWarned) {
         if (safetyContext == null || safetyContext.allergies().isEmpty() || reply == null || reply.isBlank()) {
             return reply;
         }
         String rewritten = replaceUnverifiedAbsenceClaims(safetyContext.allergies(), reply);
-        List<String> conflicts = allergenMatcher.findConflicts(safetyContext.allergies(), List.of(reply));
+        List<String> conflicts = new java.util.ArrayList<>(
+                allergenMatcher.findConflicts(safetyContext.allergies(), List.of(reply)));
+        conflicts.removeAll(allergenMatcher.findConflicts(safetyContext.allergies(), alreadyWarned));
         StringBuilder result = new StringBuilder(rewritten);
         if (!conflicts.isEmpty()) {
             result.append("\n\n※ 등록하신 알레르기(").append(String.join(", ", conflicts))
@@ -347,7 +430,8 @@ public class ChatSafetyContextService {
             if (allergy == null || allergy.isBlank()) {
                 continue;
             }
-            List<String> labelCheck = labelCheckTermsRecommended(allergy, reply);
+            List<String> labelCheck = new java.util.ArrayList<>(labelCheckTermsRecommended(allergy, reply));
+            labelCheck.removeAll(allergenMatcher.findLabelCheckTerms(allergy, alreadyWarned));
             for (String notice : allergenMatcher.labelCheckNotices(allergy, labelCheck)) {
                 result.append("\n\n※ ").append(notice);
             }
@@ -553,10 +637,53 @@ public class ChatSafetyContextService {
         List<String> notes = new ArrayList<>(medication.notes());
         String ingredientText = String.join(" ", cleanRecipeValues(recipe.getIngredients())).toLowerCase();
         appendHealthProfileSafetyNotes(notes, safetyContext, ingredientText);
+        // 재료를 한 줄로 이으면 따로 적힌 "아몬드"와 "우유"가 식물성 "아몬드 우유"로 보이므로 하나씩 비교합니다.
+        notes.addAll(DietRestrictionReview.notices(safetyContext.dietaryRestrictions(), cleanRecipeValues(recipe.getIngredients())));
         authenticatedUserId.ifPresent(userId ->
                 healthCheckupRepository.findTopByUserIdOrderByCheckupDateDescIdDesc(userId)
                         .ifPresent(checkup -> appendCheckupSafetyNotes(notes, checkup, ingredientText)));
         return notes.stream().distinct().toList();
+    }
+
+    /**
+     * 이 낱말이 알레르기·식단 판단에 쓰일 수 있는지 봅니다. 알레르기 사전의 어떤 이름과도(등록하지 않은 알레르기 포함)
+     * 일부라도 겹치면 true입니다. 오타로 보고 고쳐도 되는지 정할 때만 쓰며, false가 안전하다는 뜻은 아닙니다.
+     */
+    public boolean mayMatterForSafety(SafetyContext safetyContext, String word) {
+        if (allergenRegistry.aliasesLongestFirst().stream().map(alias -> alias.text().replaceAll("\\s+", ""))
+                .anyMatch(alias -> alias.contains(word) || word.contains(alias))) {
+            return true;
+        }
+        if (safetyContext == null) {
+            return false;
+        }
+        return safetyContext.allergies().stream().map(allergy -> allergy.replaceAll("\\s+", "")).filter(allergy -> !allergy.isEmpty())
+                        .anyMatch(allergy -> allergy.contains(word) || word.contains(allergy))
+                || !allergenMatcher.findConflicts(safetyContext.allergies(), List.of(word)).isEmpty()
+                || DietRestrictionReview.review(safetyContext.dietaryRestrictions(), List.of(word)).stream()
+                        .anyMatch(DietRestrictionReview.Review::conflicts);
+    }
+
+    /**
+     * 로그인한 회원의 레시피 답변에 "내 건강 정보를 어떻게 썼는지"를 붙입니다. 차단·실패 답변에는 붙이지 않습니다.
+     * 설명을 만들지 못해도 답변은 그대로 보냅니다.
+     */
+    ChatDto.Response withBasis(ChatDto.Response response, Optional<Long> authenticatedUserId,
+            SafetyContext safetyContext, PersonalizationBasis.Path path) {
+        if (authenticatedUserId.isEmpty() || response == null || response.getRecipe() == null || safetyContext == null) {
+            return response;
+        }
+        try {
+            java.time.LocalDate checkupDate = path == PersonalizationBasis.Path.SOURCED ? null : authenticatedUserId
+                    .flatMap(healthCheckupRepository::findTopByUserIdOrderByCheckupDateDescIdDesc)
+                    .map(HealthCheckup::getCheckupDate).orElse(null);
+            response.setPersonalization(PersonalizationBasis.describe(safetyContext,
+                    checkupDate, path, medicationSafetyService.isChecking()));
+        } catch (RuntimeException error) {
+            log.warn("[ChatSafetyContext] category=PERSONALIZATION_BASIS_FAILED, exceptionClass={}",
+                    error.getClass().getSimpleName());
+        }
+        return response;
     }
 
     // 요청 본문에 포함된 건강 정보를 각 목록에 추가합니다.
@@ -763,7 +890,7 @@ public class ChatSafetyContextService {
             notes.add("확인된 알레르기 재료인 '" + allergy
                     + "'가 포함되어 있습니다. 이 재료는 반드시 제외하거나 안전한 대체 재료를 사용하세요.");
         }
-        if (containsAny(safetyContext.chronicConditions(), "고혈압", "혈압")) {
+        if (PersonalizationBasis.managesHighBloodPressure(safetyContext.chronicConditions())) {
             appendHighBloodPressureNote(notes, ingredientText);
         }
         if (containsAny(safetyContext.chronicConditions(), "당뇨", "혈당")) {
@@ -771,11 +898,6 @@ public class ChatSafetyContextService {
         }
         if (containsAny(safetyContext.chronicConditions(), "고지혈", "콜레스테롤", "지질", "중성지방")) {
             appendLipidNote(notes, ingredientText);
-        }
-        if (containsAny(safetyContext.dietaryRestrictions(), "채식", "비건", "육류 제외")
-                && containsIngredientAny(ingredientText,
-                "돼지고기", "소고기", "쇠고기", "닭고기", "생선", "오징어", "새우")) {
-            notes.add("식단 제한에 채식 또는 육류 제한이 있습니다. 고기와 해산물 재료는 두부, 버섯, 콩류 등으로 바꾸는 것이 좋습니다.");
         }
     }
 

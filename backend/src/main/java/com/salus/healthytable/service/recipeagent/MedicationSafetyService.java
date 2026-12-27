@@ -12,6 +12,11 @@ import java.util.stream.Stream;
 public class MedicationSafetyService {
     private final MedicationFoodInteractionPort interactionPort;
 
+    /** 복용약·음식 확인이 켜져 있는지. 꺼져 있으면 화면에 "확인하지 않음"으로 알립니다. */
+    public boolean isChecking() {
+        return interactionPort.isEnabled();
+    }
+
     public Assessment assess(List<String> medications, List<String> ingredients) {
         MedicationInteractionResult result = interactionPort.check(medications, ingredients);
         boolean avoid = result.conflicts().stream()

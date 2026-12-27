@@ -32,6 +32,12 @@ public class OllamaRecipeGenerationClient implements RecipeGenerationClient {
     private final RecipePromptFactory recipePromptFactory;
 
     // 레시피 전용 설정이 없으면 일반 모델 설정을 사용합니다(${A:${B:기본값}} 형태의 중첩 기본값).
+    // 한 줄 예시가 없으면 모델이 줄바꿈과 들여쓰기로 출력 토큰의 약 3분의 1을 써서 느려지고, 재료가 많은 요리는 잘립니다(2026-12-27 실측).
+    // 본문에 "줄바꿈 없이"라고만 적으면 따르지 않습니다.
+    private static final String SYSTEM_PROMPT = "JSON Schema를 따르는 JSON 객체 하나만 출력하세요. "
+            + "줄바꿈과 들여쓰기 없이 한 줄로 출력하세요. 예: "
+            + "{\"title\":\"…\",\"description\":\"…\",\"servings\":2,\"ingredients\":[{\"unit\":\"g\",\"name\":\"…\",\"amount\":1}],";
+
     @Value("${ollama.recipe-model:${ollama.model:gemma2}}")
     private String recipeModel;
 
@@ -93,7 +99,7 @@ public class OllamaRecipeGenerationClient implements RecipeGenerationClient {
                 model,
                 List.of(
                         new OllamaLlmService.OllamaMessage("system",
-                                "JSON Schema를 따르는 JSON 객체 하나만 출력하세요."),
+                                SYSTEM_PROMPT),
                         new OllamaLlmService.OllamaMessage("user", prompt)),
                 false,
                 // qwen3 thinking 끄기 여부는 OllamaLlmService.thinkingSettingFor 한 곳에서만 결정합니다.

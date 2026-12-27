@@ -91,7 +91,9 @@ public class ChatFollowUpService {
                         new ChatDto.Response(chatSession.getId(), medication.blockedRecipeReply(), false, false), null));
             }
             ChatDto.Response response = new ChatDto.Response(chatSession.getId(), rendered.reply(), true, false);
-            ChatDto.RecipeCard card = recipeResponseSanitizer.buildRecipeCard(rendered.recipe(), medication.notes());
+            ChatDto.RecipeCard card = recipeResponseSanitizer.buildRecipeCard(rendered.recipe(),
+                    chatSafetyContextService.buildRecipeSafetyNotes(
+                            Optional.of(userId), safetyContext, rendered.recipe(), medication));
             card.setSources(ApprovedRecipeService.sourceLinks(rendered));
             response.setRecipe(card);
             return Optional.of(new ApprovedAdjustment(response, rendered));

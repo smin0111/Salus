@@ -30,7 +30,7 @@ import java.util.List;
 public class GeneratedRecipeLifecycleService {
 
     // 검증 규칙 버전. 검증 규칙의 의미가 바뀌면 올려야 과거 감사 기록과 구분할 수 있습니다.
-    static final String VALIDATOR_VERSION = "v2.0";
+    static final String VALIDATOR_VERSION = "v2.1";
 
     private final GeneratedRecipeRepository generatedRecipeRepository;
     private final RecipeRepository recipeRepository;
@@ -265,7 +265,7 @@ public class GeneratedRecipeLifecycleService {
     public void saveToRecipeDbSafely(Recipe parsedRecipe) {
         if (!autoPromoteGenerated) {
             log.info("[RecipeCatalog] Generated recipe retained in audit only; automatic catalog promotion is disabled: {}",
-                    parsedRecipe == null ? "unknown" : parsedRecipe.getTitle());
+                    parsedRecipe == null ? "unknown" : ExternalSearchQueryPolicy.forLog(parsedRecipe.getTitle()));
             return;
         }
         try {
@@ -279,12 +279,15 @@ public class GeneratedRecipeLifecycleService {
                 parsedRecipe.setAverageRating(0.0);
                 parsedRecipe.setCreatedAt(LocalDateTime.now(clock));
                 recipeRepository.save(parsedRecipe);
-                log.info("[RecipeCatalog] Generated recipe saved as UNVERIFIED: {}", parsedRecipe.getTitle());
+                log.info("[RecipeCatalog] Generated recipe saved as UNVERIFIED: {}",
+                        ExternalSearchQueryPolicy.forLog(parsedRecipe.getTitle()));
             } else {
-                log.info("[RecipeCatalog] Recipe already exists (UNVERIFIED save skipped): {}", parsedRecipe.getTitle());
+                log.info("[RecipeCatalog] Recipe already exists (UNVERIFIED save skipped): {}",
+                        ExternalSearchQueryPolicy.forLog(parsedRecipe.getTitle()));
             }
         } catch (Exception e) {
-            log.error("[RecipeCatalog] Database insert failed while storing UNVERIFIED recipe", e);
+            log.error("[RecipeCatalog] Database insert failed while storing UNVERIFIED recipe. category={}",
+                    e.getClass().getSimpleName());
         }
     }
 }

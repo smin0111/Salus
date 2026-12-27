@@ -115,6 +115,17 @@ class RecipeRequestPlannerDishNameTest {
         assertThat(planner.plan("짬뽕탕 찾아줘", true).dishName()).isEqualTo("짬뽕탕");
     }
 
+    // "레시피좀 알려줘"의 "좀"이 이름에 남으면 어떤 페이지 제목과도 맞지 않아 근거를 모두 버립니다.
+    @Test
+    void politeFillerIsNotPartOfDishName() {
+        var normalizer = new com.salus.healthytable.service.RecipeNormalizer();
+        for (String message : List.of("새우크림파스타 레시피좀 알려줘", "새우크림파스타 좀 알려줘", "좀 새우크림파스타 레시피 알려줘")) {
+            assertThat(normalizer.normalize(message)).isEqualTo("새우크림파스타");
+            assertThat(planner.plan(message, true).dishName()).isEqualTo("새우크림파스타");
+        }
+        assertThat(normalizer.normalize("좀비 케이크 레시피 알려줘")).isEqualTo("좀비 케이크");
+    }
+
     // 두 요리를 함께 물으면 첫 요리를 찾고 나머지는 따로 알려 줍니다. 한 요리 이름 안의 "와"는 나누지 않습니다.
     @Test
     void multipleDishesAreSplitButDishNamesWithConnectorsStay() {

@@ -117,6 +117,8 @@ class ApprovedRecipeServiceTest {
         assertThat(service.findApprovedMatch("참치김치찌개 레시피 알려줘")).isEmpty();
         assertThat(service.findApprovedMatch("참치 김치찌개 레시피 알려줘")).isEmpty();
         assertThat(service.findApprovedMatch("로제떡볶이 만드는 법")).isEmpty();
+        // 뺄 재료를 말한 요청에 그 재료가 든 승인 레시피를 그대로 내놓지 않습니다.
+        assertThat(service.findApprovedMatch("돼지고기 안 들어간 김치찌개 레시피 알려줘")).isEmpty();
     }
 
     // 요청 표현과 인분·맵기 표현, 붙여 쓴 조사는 걷어 내고 같은 요리면 승인 레시피로 답합니다.

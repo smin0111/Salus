@@ -406,6 +406,43 @@ class ChatSafetyContextServiceTest {
         assertThat(result).startsWith(reply).contains("※ 등록하신 알레르기(새우)");
     }
 
+    // 한 글자 알레르겐은 낱말 전체로만 비교하므로 조사가 붙은 질문("게를", "굴은")에서 빠지면 안 됩니다.
+    @Test
+    void oneLetterAllergenWithParticleInQuestionIsWarned() {
+        ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
+
+        for (String[] c : new String[][]{{"게", "게를 어떻게 삶아?"}, {"굴", "굴은 며칠까지 둬도 돼?"}, {"잣", "잣이 눅눅해졌어"},
+                {"밀", "밀로 만든 반죽 보관법"}, {"게", "게랑 무를 같이 끓여?"}, {"게", "삶은 게 어떻게 보관해?"},
+                {"게", "게는 얼리는 게 좋아?"},
+                {"게", "된장찌개에는 게 괜찮아?"}, {"게", "만두는 게 좋아?"}, {"게", "국물에 넣는 재료는 게 더 나을까?"}, {"밤", "밤을 어떻게 보관해?"},
+                {"밤", "밤에 칼집을 어떻게 내야 해?"}, {"굴", "굴만으로 국물을 내도 돼?"}, {"게", "게라도 넣어 볼까?"}, {"굴", "굴에는 뭐가 어울려?"},
+                {"잣", "잣이라도 뿌릴까?"}, {"굴", "이거 굴인데 냉동해도 돼?"}, {"굴", "생굴 말고 굴에 레몬 뿌려?"}}) {
+            assertThat(service.questionAllergyCaution(allergyContext(c[0]), c[1])).as(c[1]).contains("확인된 알레르기(" + c[0] + ")");
+        }
+        for (String[] c : new String[][]{{"게", "게이트볼 간식 추천"}, {"밀", "밀크티는 어떻게 보관해?"}, {"굴", "너구리를 끓일 때 물 양은?"},
+                {"게", "감자는 어떻게 보관하는 게 좋아?"}, {"게", "두부는 물에 담가 두는 게 더 나을까?"}}) {
+            assertThat(service.questionAllergyCaution(allergyContext(c[0]), c[1])).as(c[1]).isEmpty();
+        }
+    }
+
+    @Test
+    void questionAllergenIsWarnedOnceEvenWhenReplyDoesNotRepeatIt() {
+        ChatSafetyContextService service = service(mock(HealthProfileRepository.class), mock(AllergenRegistry.class));
+
+        assertThat(service.withQuestionAllergyCaution(allergyContext("우유"), "버터는 어떻게 보관해?", "5℃ 이하에 보관한다."))
+                .startsWith("질문에 확인된 알레르기(우유)와 관련된 재료가 있어요.").endsWith("5℃ 이하에 보관한다.");
+        // 답변도 그 재료를 말하면 같은 안내를 끝에 되풀이하지 않습니다.
+        assertThat(service.withQuestionAllergyCaution(allergyContext("새우"), "새우 해동은?", "새우는 냉장고에서 해동한다."))
+                .endsWith("새우는 냉장고에서 해동한다.");
+        // 질문에 없던 알레르겐이 답변에 나오면 기존 안내가 붙습니다.
+        assertThat(service.withQuestionAllergyCaution(allergyContext("새우"), "해물은 어떻게 해동해?", "새우는 냉장고에서 해동한다."))
+                .contains("알레르기(새우)");
+        // 관련 없는 질문과 등록 알레르기가 없는 사용자의 답은 그대로입니다.
+        assertThat(service.withQuestionAllergyCaution(allergyContext("새우"), "감자는 어떻게 보관해?", "서늘한 곳에 둔다."))
+                .isEqualTo("서늘한 곳에 둔다.");
+        assertThat(service.withQuestionAllergyCaution(null, "새우 해동은?", "냉장고에서 해동한다.")).isEqualTo("냉장고에서 해동한다.");
+    }
+
     // 파생 재료(버터)도 같은 매처로 잡습니다. 알레르겐 단어가 직접 나오지 않아도 확인 문구가 붙어야 합니다.
     @Test
     void generalChatReplyWithDerivedIngredientGetsCautionNote() {
@@ -614,5 +651,79 @@ class ChatSafetyContextServiceTest {
                 List.of(), List.of(), List.of(), List.of(), List.of(), false);
 
         assertThat(safety.blockFollowUpIfAllergyConflict(unavailable, "오이무침", List.of("오이 1개"))).isPresent();
+    }
+
+    // 식단 제한과 건강 목표가 함께 있을 때만 제한을 먼저 지키라고 적습니다(건강 정보 화면 안내와 같은 순서).
+    @Test
+    void restrictionComesBeforeGoalOnlyWhenBothAreRegistered() {
+        ChatSafetyContextService safety = service(mock(HealthProfileRepository.class), allergenRegistry());
+
+        assertThat(promptContext(safety, List.of("비건"), List.of("단백질 섭취 늘리기")))
+                .contains(ChatSafetyContextService.RESTRICTION_FIRST);
+        assertThat(promptContext(safety, List.of("비건"), List.of())).doesNotContain(ChatSafetyContextService.RESTRICTION_FIRST);
+        assertThat(promptContext(safety, List.of(), List.of("체중 관리"))).doesNotContain(ChatSafetyContextService.RESTRICTION_FIRST);
+    }
+
+    // 채팅 레시피도 글루텐·유제품 제한의 재료를 알려 줍니다(전에는 채식·비건만 봤음). 겹치지 않으면 문구가 없습니다.
+    @Test
+    void recipeNotesNameIngredientsThatConflictWithRegisteredDiet() {
+        ChatSafetyContextService safety = service(mock(HealthProfileRepository.class), allergenRegistry());
+        ChatSafetyContextService.SafetyContext diet = new ChatSafetyContextService.SafetyContext(
+                List.of(), List.of(), List.of("글루텐 제한", "유제품 제한", "페스코 채식"), List.of(), List.of(), true);
+        com.salus.healthytable.domain.Recipe recipe = new com.salus.healthytable.domain.Recipe();
+        recipe.setTitle("연어 크림파스타");
+        recipe.setIngredients(List.of("밀가루 면 100g", "생크림 200ml", "연어 1토막"));
+
+        List<String> notes = safety.buildRecipeSafetyNotes(java.util.Optional.empty(), diet, recipe,
+                safety.assessRecipeMedication(diet, recipe));
+
+        assertThat(notes).anyMatch(note -> note.contains("글루텐 제한") && note.contains("밀"))
+                .anyMatch(note -> note.contains("유제품 제한") && note.contains("우유"))
+                .noneMatch(note -> note.contains("페스코"));
+
+        // 따로 적힌 "아몬드"와 "우유"는 아몬드 우유가 아닙니다.
+        recipe.setIngredients(List.of("아몬드", "우유"));
+        assertThat(safety.buildRecipeSafetyNotes(java.util.Optional.empty(), diet, recipe, safety.assessRecipeMedication(diet, recipe)))
+                .anyMatch(note -> note.contains("유제품 제한") && note.contains("우유"));
+        recipe.setIngredients(List.of("아몬드 우유 200ml"));
+        assertThat(safety.buildRecipeSafetyNotes(java.util.Optional.empty(), diet, recipe, safety.assessRecipeMedication(diet, recipe)))
+                .noneMatch(note -> note.contains("유제품 제한"));
+    }
+
+    // 반영 내역은 로그인한 회원에게만 붙입니다. 비로그인 질문에 적힌 건강 정보는 되돌려 주지 않습니다.
+    @Test
+    void personalizationBasisIsAttachedOnlyForMembers() {
+        ChatSafetyContextService safety = service(mock(HealthProfileRepository.class), allergenRegistry());
+        ChatSafetyContextService.SafetyContext context = new ChatSafetyContextService.SafetyContext(
+                List.of("땅콩"), List.of(), List.of(), List.of(), List.of(), true);
+        for (boolean member : List.of(true, false)) {
+            ChatDto.Response response = new ChatDto.Response();
+            response.setRecipe(mock(ChatDto.RecipeCard.class));
+            safety.withBasis(response, member ? java.util.Optional.of(1L) : java.util.Optional.empty(), context,
+                    PersonalizationBasis.Path.GENERATED);
+            assertThat(response.getPersonalization() != null).isEqualTo(member);
+        }
+    }
+
+    // 오타로 보고 고쳐도 되는 낱말인지: 등록하지 않은 알레르기라도 사전의 이름과 겹치면 고치지 않습니다.
+    @Test
+    void wordsNearAllergensOrRestrictionsAreNeverTreatedAsTypos() {
+        ChatSafetyContextService safety = service(mock(HealthProfileRepository.class), allergenRegistry());
+        ChatSafetyContextService.SafetyContext none = new ChatSafetyContextService.SafetyContext(
+                List.of(), List.of(), List.of(), List.of(), List.of(), true);
+        ChatSafetyContextService.SafetyContext jujube = new ChatSafetyContextService.SafetyContext(
+                List.of("대추"), List.of(), List.of(), List.of(), List.of(), true);
+
+        assertThat(List.of("대두", "새우", "땅콩", "우유", "호두", "메밀")).allMatch(word -> safety.mayMatterForSafety(none, word));
+        assertThat(List.of("마반", "물엣")).noneMatch(word -> safety.mayMatterForSafety(none, word));
+        assertThat(safety.mayMatterForSafety(none, "대추")).isFalse();
+        assertThat(safety.mayMatterForSafety(jujube, "대추")).isTrue();
+    }
+
+    private static String promptContext(ChatSafetyContextService safety, List<String> restrictions, List<String> goals) {
+        StringBuilder prompt = new StringBuilder();
+        safety.appendPromptContext(prompt, new ChatSafetyContextService.SafetyContext(
+                List.of(), List.of(), restrictions, List.of(), goals, true));
+        return prompt.toString();
     }
 }

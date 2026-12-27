@@ -328,6 +328,7 @@ public class RecipePromptFactory {
         stepProperties.put("instruction", Map.of("type", "string", "maxLength", 180));
         // heatLevel을 instruction 앞으로 옮기면 불 세기 누락은 사라지지만 TIME_CONFLICT가 늘어
         // 전체로는 나빠졌습니다(2026-10-01, 폴백 없음 7 -> 6/12, 폴백 포함 10 -> 9/12).
+        // 2026-12-27에 총 시간 자동 보정을 넣고 다시 재도 첫 초안 7/10, 최종 9/10으로 같아 그대로 둡니다.
         stepProperties.put("heatLevel", Map.of("type", List.of("string", "null"), "enum", heatLevelEnumWithNull()));
         stepProperties.put("temperatureC", Map.of("type", List.of("integer", "null"), "minimum", 40, "maximum", 300));
         stepProperties.put("minutes", Map.of("type", List.of("integer", "null")));
@@ -414,17 +415,20 @@ public class RecipePromptFactory {
         if (safety == null) {
             return "없음";
         }
+        boolean both = safety.dietaryRestrictions() != null && !safety.dietaryRestrictions().isEmpty()
+                && safety.goals() != null && !safety.goals().isEmpty();
         return """
                 알레르기: %s
                 만성질환: %s
                 식단 제한: %s
-                건강 목표: %s
+                건강 목표: %s%s
                 음식과 약물의 상호작용이나 복용 방법을 추정하지 마세요.
                 """.formatted(
                 formatList(safety.allergies()),
                 formatList(safety.chronicConditions()),
                 formatList(safety.dietaryRestrictions()),
-                formatList(safety.goals())).trim();
+                formatList(safety.goals()),
+                both ? "\n" + ChatSafetyContextService.RESTRICTION_FIRST : "").trim();
     }
 
     // 수정 모드에서 쓰는 직전 레시피/수정 요청/제외/대체 정보를 텍스트로 만듭니다. 아무것도 없으면 "없음"입니다.
@@ -433,8 +437,11 @@ public class RecipePromptFactory {
         boolean hasModifiers = request.modifiers() != null && !request.modifiers().isEmpty();
         boolean hasExcluded = request.excludedIngredients() != null && !request.excludedIngredients().isEmpty();
         boolean hasSubstitutions = request.substitutions() != null && !request.substitutions().isEmpty();
+        List<String> dietExclusions = dietExclusions(request);
+        String dietLine = dietExclusions.isEmpty() ? ""
+                : "제외 재료: " + formatList(dietExclusions) + " (식단 제한이므로 근거에 있어도 쓰지 마세요)";
         if (!hasPrevious && !hasModifiers && !hasExcluded && !hasSubstitutions) {
-            return "없음";
+            return dietLine.isEmpty() ? "없음" : dietLine;
         }
         return """
                 모드: %s
@@ -447,7 +454,18 @@ public class RecipePromptFactory {
                 nullToBlank(request.previousRecipeText()),
                 formatList(request.modifiers()),
                 formatList(request.excludedIngredients()),
-                formatSubstitutions(request.substitutions())).trim();
+                formatSubstitutions(request.substitutions())).trim() + (dietLine.isEmpty() ? "" : "\n" + dietLine);
+    }
+
+    // 식단 제한과 부딪치는 재료 이름. 프롬프트에 보여 주는 근거와 승인 레시피에서 찾습니다.
+    private List<String> dietExclusions(RecipeGenerationRequest request) {
+        if (request == null || request.safetyConditions() == null) {
+            return List.of();
+        }
+        return DietRestrictionReview.promptExclusions(request.safetyConditions().dietaryRestrictions(), request.requestedTitle(), List.of(
+                nullToBlank(request.previousRecipeText()),
+                request.trustedRecipes() == null ? "" : formatTrustedRecipes(request.trustedRecipes()),
+                summarizeSearchContext(request.searchContext(), 5_000)));
     }
 
     private String formatSubstitutions(List<RecipeGenerationRequest.IngredientSubstitution> substitutions) {
@@ -486,7 +504,7 @@ public class RecipePromptFactory {
                 .collect(Collectors.joining(", "));
     }
 
-    // 복구 시 절대 쓰면 안 되는 재료: 제외 재료 + 대체 요청의 원래 재료 + 사용자 알레르기
+    // 복구 시 절대 쓰면 안 되는 재료: 제외 재료 + 대체 요청의 원래 재료 + 사용자 알레르기 + 식단 제한과 부딪치는 재료
     private String formatForbiddenIngredients(RecipeGenerationRequest request) {
         if (request == null) {
             return "없음";
@@ -504,6 +522,7 @@ public class RecipePromptFactory {
         if (request.safetyConditions() != null && request.safetyConditions().allergies() != null) {
             forbidden.addAll(request.safetyConditions().allergies());
         }
+        forbidden.addAll(dietExclusions(request));
         return forbidden.isEmpty() ? "없음" : String.join(", ", forbidden);
     }
 

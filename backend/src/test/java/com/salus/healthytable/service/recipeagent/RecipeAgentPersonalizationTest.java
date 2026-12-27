@@ -341,6 +341,37 @@ class RecipeAgentPersonalizationTest {
         assertThat(decision.modifications()).anyMatch(modification -> "동물성 재료".equals(modification.ingredient()));
     }
 
+    // 제한마다 다른 재료를 봅니다: 비건은 달걀도 막고, 페스코 채식은 생선을 막지 않으며, 글루텐 제한은 확인할 재료를 알려 줍니다.
+    @Test
+    void eachDietaryRestrictionUsesItsOwnIngredients() {
+        RecipeCandidate eggRice = new RecipeCandidate("계란밥", "", List.of("밥 1공기", "계란 1개", "설탕 1작은술"),
+                List.of("계란을 부쳐 밥에 올린다."), null, null, null, List.of("계란"), List.of(), List.of());
+
+        assertThat(engine(unknownMedication()).evaluate(eggRice, diet(List.of(), "비건")).decisionType())
+                .isEqualTo(RecipeDecisionType.BLOCK);
+        // 당뇨 때문에 설탕을 줄이는 수정이 있어도 식단 제한 차단이 먼저입니다.
+        assertThat(engine(unknownMedication()).evaluate(eggRice, diet(List.of("당뇨"), "비건")).decisionType())
+                .isEqualTo(RecipeDecisionType.BLOCK);
+        assertThat(engine(unknownMedication()).evaluate(tunaKimbap(), diet(List.of(), "페스코 채식")).decisionType())
+                .isNotEqualTo(RecipeDecisionType.BLOCK);
+
+        // 재료 목록에는 없고 조리 단계에만 나온 버터도 봅니다.
+        RecipeCandidate buttered = new RecipeCandidate("채소볶음", "", List.of("양파 1개", "당근 1개"),
+                List.of("버터를 넣고 채소를 볶는다."), null, null, null, List.of("양파"), List.of(), List.of());
+        assertThat(engine(unknownMedication()).evaluate(buttered, diet(List.of(), "비건")).decisionType())
+                .isEqualTo(RecipeDecisionType.BLOCK);
+
+        RecipeCandidate pancake = new RecipeCandidate("부추전", "", List.of("밀가루 1컵", "부추 100g"),
+                List.of("반죽을 부친다."), null, null, null, List.of("부추"), List.of(), List.of());
+        RecipePersonalizationDecision gluten = engine(unknownMedication()).evaluate(pancake, diet(List.of(), "글루텐 제한"));
+        assertThat(gluten.decisionType()).isEqualTo(RecipeDecisionType.ALLOW_WITH_NOTICE);
+        assertThat(gluten.userNotices()).anyMatch(notice -> notice.contains("글루텐 제한") && notice.contains("밀"));
+    }
+
+    private static UserRecipeContext diet(List<String> conditions, String restriction) {
+        return new UserRecipeContext(1L, List.of(), conditions, List.of(restriction), List.of(), List.of(), List.of());
+    }
+
     // 답변은 원본과 개인화 레시피를 구분하고 변경 이유를 포함해야 합니다.
     @Test
     void composerKeepsOriginalAndPersonalizedRecipeSeparateAndIncludesChangeReason() {

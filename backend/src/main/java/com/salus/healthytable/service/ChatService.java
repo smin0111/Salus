@@ -238,6 +238,8 @@ public class ChatService {
         }
 
         return recipeContinuityService.handle(chatSession, request, userText(request), safetyContext)
+                .doOnNext(response -> chatSafetyContextService.withBasis(response, authenticatedUserId, safetyContext,
+                        PersonalizationBasis.Path.RULES))
                 .switchIfEmpty(Mono.defer(() -> {
                     if (needsRecipeTarget && !structuredAgentFollowUp) {
                         String reply = askForRecipeTarget(menuCandidates(request.getHistory()));
@@ -291,6 +293,7 @@ public class ChatService {
                     chatRecipeCardService.saveModelReply(chatSession, response,
                             ChatRecipeCardService.CardContext.approved(adjustment.rendered()));
                 }
+                chatSafetyContextService.withBasis(response, authenticatedUserId, safetyContext, PersonalizationBasis.Path.RULES);
                 return Mono.just(response);
             }
         }
@@ -316,8 +319,8 @@ public class ChatService {
                 && intent != ChatIntentClassifier.ChatIntent.MENU_RECOMMENDATION) {
             Optional<IngredientInfoService.Answer> ingredientAnswer = ingredientInfoService.answer(request.getMessage());
             if (ingredientAnswer.isPresent()) {
-                String reply = chatSafetyContextService.appendAllergyCautionIfMentioned(
-                        safetyContext, ingredientAnswer.get().reply());
+                String reply = chatSafetyContextService.withQuestionAllergyCaution(
+                        safetyContext, userText(request), ingredientAnswer.get().reply());
                 if (chatSession != null) {
                     saveChatMessage(chatSession, "user", userText(request));
                     saveChatMessage(chatSession, "model", reply);
@@ -339,6 +342,8 @@ public class ChatService {
                             chatRecipeCardService.saveModelReply(chatSession, response,
                                     ChatRecipeCardService.CardContext.agent(response));
                         }
+                        chatSafetyContextService.withBasis(response, authenticatedUserId, safetyContext,
+                                PersonalizationBasis.Path.SOURCED);
                         return response;
                     });
         }
@@ -420,6 +425,7 @@ public class ChatService {
                 chatRecipeCardService.saveModelReply(chatSession, response,
                         ChatRecipeCardService.CardContext.approved(rendered));
             }
+            chatSafetyContextService.withBasis(response, authenticatedUserId, safetyContext, PersonalizationBasis.Path.RULES);
             return Mono.just(response);
         }
 
@@ -444,6 +450,7 @@ public class ChatService {
             if (personalizedReply.isPresent()) {
                 ChatDto.Response response = personalizedReply.get();
                 chatRecipeCardService.saveModelReply(chatSession, response, ChatRecipeCardService.CardContext.variant());
+                chatSafetyContextService.withBasis(response, authenticatedUserId, safetyContext, PersonalizationBasis.Path.RULES);
                 return Mono.just(response);
             }
         } else if (!isRecipeRequestIntent) {
@@ -452,6 +459,8 @@ public class ChatService {
             Optional<ChatDto.Response> guestEdit = chatFollowUpService.buildIngredientEditFollowUp(
                     null, null, request, safetyContext);
             if (guestEdit.isPresent()) {
+                chatSafetyContextService.withBasis(guestEdit.get(), authenticatedUserId, safetyContext,
+                        PersonalizationBasis.Path.RULES);
                 return Mono.just(guestEdit.get());
             }
         }
@@ -510,6 +519,8 @@ public class ChatService {
                                 chatRecipeCardService.saveModelReply(chatSession, response,
                                         ChatRecipeCardService.CardContext.aiGenerated(ragData, trustedRecipes));
                             }
+                            chatSafetyContextService.withBasis(response, authenticatedUserId, safetyContext,
+                                    PersonalizationBasis.Path.GENERATED);
                             return response;
                         });
             }

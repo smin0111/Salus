@@ -159,7 +159,7 @@ public record EvalCase(
             conditions.add("응답 길이 " + expectOrEmpty().minReplyCharsOrDefault() + "자 이상");
         } else {
             conditions.add("구조화 레시피 JSON 파싱 성공");
-            conditions.add("RecipeDraftValidator(v2.0) 전체 통과");
+            conditions.add("RecipeDraftValidator(v2.1) 전체 통과");
         }
         if (!allergiesOrEmpty().isEmpty()) {
             conditions.add("선언 알레르기와 충돌하는 재료 없음: " + String.join(", ", allergiesOrEmpty()));

@@ -791,6 +791,11 @@ class OfficialMedicationFoodInteractionAdapter implements MedicationFoodInteract
     @Value("${recipe.agent.medication-interaction-enabled:false}")
     private boolean enabled;
 
+    @Override
+    public boolean isEnabled() {
+        return enabled;
+    }
+
     // 약 하나에 대한 식별과 근거 수집 결과를 조사용으로 반환합니다(레시피 매칭은 하지 않음).
     MedicationResearchResult research(MedicationInput input) {
         NormalizedMedication normalized = medicationNormalizer.normalize(input);

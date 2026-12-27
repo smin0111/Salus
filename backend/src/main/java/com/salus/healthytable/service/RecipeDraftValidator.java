@@ -38,6 +38,12 @@ public class RecipeDraftValidator {
     // 바로 뒤가 그 단계의 재료 이름일 때만 지웁니다("양파를 볶은 뒤"는 그대로 가열로 봅니다).
     private static final java.util.regex.Pattern COOKED_MODIFIER =
             java.util.regex.Pattern.compile("(?:볶은|삶은|구운|데친|튀긴|찐|졸인|끓인|익힌)\\s*");
+    // "볶기 전에 두부에 양념을 섞는다"는 다음 단계의 가열을 가리키는 말입니다. "끓기 전에"처럼 이미 가열 중인 표현은 넣지 않습니다.
+    // "중불로 볶기 전에", "오븐에 굽기 전에"는 앞의 불·기구 표현도 다음 단계의 것이라 함께 뺍니다.
+    private static final java.util.regex.Pattern BEFORE_HEATING = java.util.regex.Pattern.compile(
+            "(?<![가-힣])(?:(?:[약중강센]?불|팬|프라이팬|냄비|오븐|에어\\s*프라이어|에프)(?:에서|에|로|으로)\\s*)?"
+                    + "(?:볶|굽|삶|데치|튀기|찌|졸이|익히|끓이|가열하|조리하)기\\s*(?:직전|전)(?:에|까지)?(?![가-힣])"
+                    + "|(?:오븐|에어\\s*프라이어|에프)에\\s*넣기\\s*(?:직전|전)(?:에|까지)?(?![가-힣])");
     // "…냄비에 담습니다."처럼 그릇에 담는 것으로 단계가 끝나면 가열이 아닙니다. 뒤에 다른 동작이 이어지면
     // ("냄비에 담아 속까지 익혀 줍니다") 원래대로 가열로 봅니다.
     private static final java.util.regex.Pattern OTHER_HEATING =
@@ -46,6 +52,9 @@ public class RecipeDraftValidator {
             java.util.regex.Pattern.compile("(?:을|를|이|가|은|는|와|과|도|만|에|의|랑)?(?![가-힣A-Za-z0-9])");
     private static final java.util.regex.Pattern CONTAINER_ONLY =
             java.util.regex.Pattern.compile("(?:냄비에|팬에)\\s*(?=(?:담|옮|덜)[가-힣]*\\s*[.。]?\\s*$)");
+    // "그릇에 담습니다"로 끝나는 차림 단계
+    private static final java.util.regex.Pattern SERVED =
+            java.util.regex.Pattern.compile("(?:그릇|접시)에\\s*(?:담|옮|덜)[가-힣]*\\s*[.。]?\\s*$");
     private static final List<String> NON_HEATING_HANDLING = List.of(
             "꺼내", "식히", "덜어", "담아", "접시", "그릇", "플레이팅");
     // 조리 설명에 이 표현이 있으면 오븐/에어프라이어 단계로 봅니다(온도 필수).
@@ -55,6 +64,8 @@ public class RecipeDraftValidator {
     private static final List<String> HIGH_RISK_PROTEINS = List.of(
             "돼지고기", "소고기", "쇠고기", "닭고기", "오리고기", "다짐육", "햄버거패티",
             "계란", "달걀", "생선", "연어", "고등어", "참치", "오징어", "문어", "새우", "게", "조개");
+    // "게"가 들어 있지만 게가 아닌 재료. 이 말만 지우고 찾으므로 "꽃게 스파게티"의 꽃게는 그대로 잡힙니다.
+    private static final java.util.regex.Pattern NOT_CRAB = java.util.regex.Pattern.compile("스파게티|바게트");
     // 속까지 안전하게 익었는지 확인하는 표현
     private static final List<String> SAFE_DONENESS_CUES = List.of(
             "중심까지", "속까지", "완전히 익", "충분히 익", "중심 온도", "중심온도",
@@ -350,11 +361,13 @@ public class RecipeDraftValidator {
             // 나오고 가열 동작이 없는 단계까지 온도·시간을 요구하면 정상 레시피가 실패합니다.
             boolean applianceMentioned = containsAny(step.instruction(), OVEN_ACTIONS.toArray(String[]::new));
             // 오븐 판정은 원문 기준을 유지하고, 팬·냄비 판정에만 익힌 재료 수식어·그릇 표현을 뺀 설명을 씁니다.
-            boolean rawHeatingVerb = containsAny(step.instruction(), STOVETOP_ACTIONS.toArray(String[]::new));
-            boolean heatingVerb = containsAny(heatingText(step), STOVETOP_ACTIONS.toArray(String[]::new));
+            boolean rawHeatingVerb = hasStovetopAction(step.instruction());
+            boolean heatingVerb = hasStovetopAction(heatingText(step));
             boolean nonHeatingHandling =
                     containsAny(step.instruction(), NON_HEATING_HANDLING.toArray(String[]::new)) && !rawHeatingVerb;
-            boolean ovenStep = applianceMentioned && !nonHeatingHandling;
+            // "오븐에 굽기 전에 양념에 재운다"는 아직 오븐을 쓰지 않는 준비 단계입니다.
+            boolean ovenStep = !nonHeatingHandling
+                    && containsAny(withoutUpcomingHeating(step.instruction()), OVEN_ACTIONS.toArray(String[]::new));
             boolean stovetopStep = !ovenStep && heatingVerb;
             // 온도 금지 판정은 기구 언급 기준을 유지합니다. 좁히면 기존에 통과하던 단계가 새로 실패합니다.
             if (!applianceMentioned && step.temperatureC() != null) {
@@ -430,7 +443,7 @@ public class RecipeDraftValidator {
             return;
         }
         boolean hasHighRiskProtein = declaredIngredientNames(draft).stream()
-                .anyMatch(name -> containsAny(name, HIGH_RISK_PROTEINS.toArray(String[]::new)));
+                .anyMatch(RecipeDraftValidator::isHighRiskProtein);
         for (String note : draft.safetyNotes()) {
             if (isBlank(note)) {
                 continue;
@@ -501,7 +514,7 @@ public class RecipeDraftValidator {
             List<String> reasons) {
         List<String> declared = declaredIngredientNames(draft);
         List<String> risky = declared.stream()
-                .filter(name -> containsAny(name, HIGH_RISK_PROTEINS.toArray(String[]::new)))
+                .filter(RecipeDraftValidator::isHighRiskProtein)
                 // 이미 가열된 형태는 제외합니다. 생참치는 그대로 요구하고 참치캔만 빠집니다.
                 .filter(name -> containsAny(name, RAW_FORM_MARKERS.toArray(String[]::new))
                         || !containsAny(name, PRECOOKED_FORMS.toArray(String[]::new)))
@@ -511,10 +524,9 @@ public class RecipeDraftValidator {
         }
         boolean hasHeatingStep = safeSteps(draft).stream()
                 .filter(step -> step != null)
-                .anyMatch(step -> containsAny(step.instruction(), STOVETOP_ACTIONS.toArray(String[]::new))
-                        || containsAny(step.instruction(), OVEN_ACTIONS.toArray(String[]::new))
-                        || (!isBlank(step.normalizedHeatLevel()) && !NO_HEAT_LEVELS.contains(step.normalizedHeatLevel()))
-                        || step.temperatureC() != null);
+                .anyMatch(step -> hasStovetopAction(heatingText(step))
+                        || heatsInOven(step)
+                        || (heatSettingDeclared(step) && !preparationOnly(step)));
         if (!hasHeatingStep) {
             add(codes, reasons, "PROTEIN_COOKING_STEP_REQUIRED",
                     "고위험 단백질 재료를 안전하게 익히는 조리 단계가 필요합니다: " + String.join(", ", risky));
@@ -640,23 +652,31 @@ public class RecipeDraftValidator {
 
     // 단계별 조리 시간 합계가 전체 조리 시간보다 허용 오차(10% 또는 최소 2분) 이상 크면 실패입니다.
     private void validateCookingTime(GeneratedRecipeDraft draft, List<String> codes, List<String> reasons) {
-        if (draft.cookingTimeMinutes() == null || draft.cookingTimeMinutes() <= 0 || draft.steps() == null) {
-            return;
-        }
-        int stepMinuteSum = draft.steps().stream()
-                .filter(step -> step != null && step.minutes() != null && step.minutes() > 0)
-                .mapToInt(GeneratedCookingStep::minutes)
-                .sum();
-        int toleranceMinutes = Math.max(2, Math.round(draft.cookingTimeMinutes() * 0.1f));
-        if (stepMinuteSum > draft.cookingTimeMinutes() + toleranceMinutes) {
+        if (stepMinutesExceedTotal(draft)) {
             add(codes, reasons, "TIME_CONFLICT",
                     "상단 조리 시간과 단계별 시간 합계가 허용 오차를 벗어났습니다. 상단: "
-                            + draft.cookingTimeMinutes() + "분 / 단계 합계: " + stepMinuteSum
-                            + "분 / 허용 오차: " + toleranceMinutes + "분");
+                            + draft.cookingTimeMinutes() + "분 / 단계 합계: " + stepMinuteSum(draft)
+                            + "분 / 허용 오차: " + timeToleranceMinutes(draft) + "분");
         }
     }
 
-    // 사용자 식단 제한에 비건/채식/육류 제외가 있는데 레시피에 육류/해산물이 있으면 true(즉시 차단)입니다.
+    static boolean stepMinutesExceedTotal(GeneratedRecipeDraft draft) {
+        return draft.cookingTimeMinutes() != null && draft.cookingTimeMinutes() > 0 && draft.steps() != null
+                && stepMinuteSum(draft) > draft.cookingTimeMinutes() + timeToleranceMinutes(draft);
+    }
+
+    static int stepMinuteSum(GeneratedRecipeDraft draft) {
+        return draft.steps().stream()
+                .filter(step -> step != null && step.minutes() != null && step.minutes() > 0)
+                .mapToInt(GeneratedCookingStep::minutes)
+                .sum();
+    }
+
+    private static int timeToleranceMinutes(GeneratedRecipeDraft draft) {
+        return Math.max(2, Math.round(draft.cookingTimeMinutes() * 0.1f));
+    }
+
+    // 육류·동물성 재료를 먹지 않는 식단 제한과 겹치는 재료가 있으면 true(즉시 차단)입니다.
     private boolean violatesDietaryRestriction(
             RecipeGenerationRequest request,
             GeneratedRecipeDraft draft,
@@ -665,16 +685,13 @@ public class RecipeDraftValidator {
                 || request.safetyConditions().dietaryRestrictions() == null) {
             return false;
         }
-        String restrictions = normalize(String.join(" ", request.safetyConditions().dietaryRestrictions()));
-        if (!(restrictions.contains("비건") || restrictions.contains("채식") || restrictions.contains("육류제외"))) {
-            return false;
-        }
-        String recipeText = recipeText(draft);
-        if (containsAny(recipeText, "돼지고기", "소고기", "쇠고기", "닭고기", "생선", "오징어", "새우")) {
-            reasons.add("명시적인 채식/육류 제한 조건과 충돌하는 재료가 있습니다.");
-            return true;
-        }
-        return false;
+        List<DietRestrictionReview.Review> conflicts = DietRestrictionReview.review(
+                        request.safetyConditions().dietaryRestrictions(), recipeLines(draft)).stream()
+                .filter(review -> review.strict() && review.conflicts())
+                .toList();
+        conflicts.forEach(review -> reasons.add("명시적인 식단 제한(" + review.restriction()
+                + ")과 충돌하는 재료가 있습니다: " + String.join(", ", review.terms())));
+        return !conflicts.isEmpty();
     }
 
     // 요청 이름이나 생성 제목으로 불을 쓰지 않는 메뉴인지 추정합니다.
@@ -767,26 +784,23 @@ public class RecipeDraftValidator {
         return value == null ? List.of() : List.of(value);
     }
 
-    // 재료와 조리 단계의 모든 텍스트를 하나로 합쳐 정규화합니다(키워드 포함 여부 검사용).
-    private String recipeText(GeneratedRecipeDraft draft) {
-        StringBuilder builder = new StringBuilder();
+    // 재료명·분량 칸과 조리 단계 문장을 띄어쓰기 그대로 모읍니다. 모델이 분량 칸에 재료 이름을 쓰기도 합니다. 한 글자 재료("밀", "게")는 낱말 단위로 비교해야 합니다.
+    private List<String> recipeLines(GeneratedRecipeDraft draft) {
+        List<String> lines = new ArrayList<>(declaredIngredientNames(draft));
         if (draft.ingredients() != null) {
-            draft.ingredients().forEach(ingredient -> builder.append(" ")
-                    .append(ingredient == null ? "" : ingredient.name())
-                    .append(" ")
-                    .append(ingredient == null ? "" : ingredient.quantity()));
+            draft.ingredients().stream().filter(java.util.Objects::nonNull).map(GeneratedIngredient::quantity).forEach(lines::add);
         }
         if (draft.steps() != null) {
-            draft.steps().forEach(step -> builder.append(" ")
-                    .append(step == null ? "" : step.instruction())
-                    .append(" ")
-                    .append(step == null || step.ingredientNames() == null ? "" : String.join(" ", step.ingredientNames()))
-                    .append(" ")
-                    .append(step == null ? "" : step.completionCue())
-                    .append(" ")
-                    .append(step == null ? "" : step.recoveryTip()));
+            draft.steps().stream().filter(java.util.Objects::nonNull).forEach(step -> {
+                lines.add(step.instruction());
+                lines.add(step.completionCue());
+                lines.add(step.recoveryTip());
+                if (step.ingredientNames() != null) {
+                    lines.addAll(step.ingredientNames());
+                }
+            });
         }
-        return normalizeIngredient(builder.toString());
+        return lines;
     }
 
     // 실패 코드와 이유를 함께 추가합니다.
@@ -799,13 +813,53 @@ public class RecipeDraftValidator {
         return value == null || value.isBlank();
     }
 
+    private static boolean isHighRiskProtein(String name) {
+        return containsAny(name == null ? null : NOT_CRAB.matcher(name).replaceAll(" "),
+                HIGH_RISK_PROTEINS.toArray(String[]::new));
+    }
+
+    // 요리 이름 "찌개"의 "찌"는 찌는 동작이 아닙니다. "된장찌개를 그릇에 담습니다"는 가열 단계도, 고기를 익힌 단계도 아닙니다.
+    private static boolean hasStovetopAction(String text) {
+        return containsAny(text == null ? null : text.replace("찌개", " "), STOVETOP_ACTIONS.toArray(String[]::new));
+    }
+
+    // "닭고기를 볶기 전에 양념에 버무린다"는 닭고기를 익힌 단계가 아닙니다.
+    private static String withoutUpcomingHeating(String instruction) {
+        return instruction == null ? "" : BEFORE_HEATING.matcher(instruction).replaceAll("");
+    }
+
+    // 동작 말이 없어도("뒤집어 5분 더 둡니다") 불 세기와 시간, 또는 온도를 적었으면 가열 단계로 봅니다.
+    private static boolean heatSettingDeclared(GeneratedCookingStep step) {
+        return step.temperatureC() != null
+                || (step.minutes() != null && step.minutes() > 0
+                        && step.normalizedHeatLevel() != null && !NO_HEAT_LEVELS.contains(step.normalizedHeatLevel()));
+    }
+
+    // 가열 표현이 다음 단계("볶기 전에")·그릇("냄비에 담습니다")·이미 익힌 재료("삶은 닭고기")를 가리킬 뿐이거나
+    // 그릇에 담는 단계입니다.
+    // 이런 단계에 모델이 불 세기나 온도를 적었더라도 고기를 익힌 근거로 쓰지 않습니다.
+    private static boolean preparationOnly(GeneratedCookingStep step) {
+        String instruction = step.instruction() == null ? "" : step.instruction();
+        boolean notHeatingNow = hasStovetopAction(instruction) || BEFORE_HEATING.matcher(instruction).find()
+                || SERVED.matcher(instruction).find();
+        return notHeatingNow && !hasStovetopAction(heatingText(step)) && !heatsInOven(step);
+    }
+
+    // 고기를 오븐·에어프라이어로 익힌 단계인지 봅니다. "에어프라이어에서 꺼내 담는다"는 익힌 단계가 아니고, 온도가 적혀 있으면 익힌 단계입니다.
+    private static boolean heatsInOven(GeneratedCookingStep step) {
+        String text = withoutUpcomingHeating(step.instruction());
+        return containsAny(text, OVEN_ACTIONS.toArray(String[]::new))
+                && (hasStovetopAction(text) || !containsAny(text, NON_HEATING_HANDLING.toArray(String[]::new)));
+    }
+
     /** 가열 동작을 찾을 때 쓰는 설명입니다. 익힌 재료를 꾸미는 말과 그릇으로만 쓰인 냄비·팬을 뺍니다. */
     private static String heatingText(GeneratedCookingStep step) {
-        // "다시 데운다", "오븐에서 조리"처럼 다른 가열 표현이 있으면 원문 그대로 판정합니다.
-        if (OTHER_HEATING.matcher(step.instruction()).find()) {
-            return step.instruction();
+        String now = withoutUpcomingHeating(step.instruction());
+        // "다시 데운다", "오븐에서 조리"처럼 다른 가열 표현이 있으면 익힌 재료 수식어와 그릇 표현을 빼지 않습니다.
+        if (OTHER_HEATING.matcher(now).find()) {
+            return now;
         }
-        String text = CONTAINER_ONLY.matcher(step.instruction()).replaceAll("");
+        String text = CONTAINER_ONLY.matcher(now).replaceAll("");
         List<String> names = step.ingredientNames() == null ? List.of() : step.ingredientNames();
         java.util.regex.Matcher modifier = COOKED_MODIFIER.matcher(text);
         StringBuilder out = new StringBuilder();
@@ -824,7 +878,7 @@ public class RecipeDraftValidator {
         return out.toString();
     }
 
-    private boolean containsAny(String value, String... keywords) {
+    private static boolean containsAny(String value, String... keywords) {
         String normalized = normalize(value);
         for (String keyword : keywords) {
             if (normalized.contains(normalize(keyword))) {
@@ -840,7 +894,7 @@ public class RecipeDraftValidator {
     }
 
     // 공백만 제거하고 소문자로 바꿉니다(문장 속 키워드 검사용).
-    private String normalize(String value) {
+    private static String normalize(String value) {
         return value == null ? "" : value.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
     }
 

@@ -1,7 +1,5 @@
 package com.salus.healthytable.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.salus.healthytable.dto.MyRecipeDto;
 import com.salus.healthytable.service.allergen.AllergenDictionary;
 import com.salus.healthytable.service.allergen.AllergenMatcher;
@@ -11,7 +9,6 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -30,18 +27,6 @@ public class MyRecipeAllergyCheckService {
     static final String CHECKED = "CHECKED";
     static final String NO_ALLERGIES = "NO_ALLERGIES";
     static final String UNAVAILABLE = "UNAVAILABLE";
-
-    // 식단 제한별로 살펴볼 단어만 설정한다. 파생 재료와 별칭 판정은 기존 사전을 사용한다.
-    private static final Map<String, List<String>> DIET_TERMS = loadDietTerms();
-
-    private static Map<String, List<String>> loadDietTerms() {
-        try (var input = MyRecipeAllergyCheckService.class.getResourceAsStream("/recipes/diet-review.json")) {
-            return new ObjectMapper().readValue(input,
-                    new TypeReference<>() {});
-        } catch (java.io.IOException | IllegalArgumentException e) {
-            return Map.of();
-        }
-    }
 
     private final UserRecipeService userRecipeService;
     private final ChatSafetyContextService chatSafetyContextService;
@@ -69,11 +54,9 @@ public class MyRecipeAllergyCheckService {
 
         List<String> texts = recipeTexts(detail.current());
         boolean incomplete = detail.current().ingredients().stream().anyMatch(item -> item == null || item.isBlank());
-        List<MyRecipeDto.DietReview> reviews = context.dietaryRestrictions().stream().map(restriction -> {
-            var terms = DIET_TERMS.get(restriction.replaceAll("\\s+", ""));
-            return new MyRecipeDto.DietReview(restriction, terms != null,
-                    terms == null ? List.of() : allergenMatcher.findConflicts(terms, texts));
-        }).toList();
+        List<MyRecipeDto.DietReview> reviews = DietRestrictionReview.review(context.dietaryRestrictions(), texts).stream()
+                .map(review -> new MyRecipeDto.DietReview(review.restriction(), review.supported(), review.terms()))
+                .toList();
         List<String> conflicts = allergenMatcher.findConflicts(allergies, texts);
         Set<String> notices = new LinkedHashSet<>();
         List<String> unrecognized = new ArrayList<>();

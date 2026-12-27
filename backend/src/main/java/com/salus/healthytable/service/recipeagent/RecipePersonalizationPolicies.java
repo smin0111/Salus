@@ -1,5 +1,7 @@
 package com.salus.healthytable.service.recipeagent;
 
+import com.salus.healthytable.service.DietRestrictionReview;
+import com.salus.healthytable.service.PersonalizationBasis;
 import com.salus.healthytable.service.allergen.AllergenMatcher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.annotation.Order;
@@ -49,8 +51,8 @@ class RecipePersonalizationPolicyEngine {
         /*
          * 판정 우선순위:
          * 1) 차단 수준의 알레르기 또는 공식 근거가 있는 약물 충돌 → BLOCK
-         * 2) 만성질환 HIGH → 수정 내역이 있으면 MODIFY, 없으면 RECOMMEND_ALTERNATIVE
-         * 3) 식단 제한 HIGH → BLOCK
+         * 2) 식단 제한 HIGH → BLOCK (만성질환 때문에 수정한 레시피로 바뀌어 나가지 않게 먼저 봅니다)
+         * 3) 만성질환 HIGH → 수정 내역이 있으면 MODIFY, 없으면 RECOMMEND_ALTERNATIVE
          * 4) 수정 내역 있음 → MODIFY / 주의 또는 안내 있음 → ALLOW_WITH_NOTICE / 그 외 → ALLOW
          */
         boolean blockingAllergy = conflicts.stream()
@@ -64,17 +66,17 @@ class RecipePersonalizationPolicyEngine {
         if (trustedMedicationConflict) {
             return RecipeDecisionType.BLOCK;
         }
-        boolean highChronicRisk = conflicts.stream()
-                .anyMatch(conflict -> conflict.type() == RecipeConflictType.CHRONIC_CONDITION
-                        && conflict.severity() == ConflictSeverity.HIGH);
-        if (highChronicRisk) {
-            return modifications.isEmpty() ? RecipeDecisionType.RECOMMEND_ALTERNATIVE : RecipeDecisionType.MODIFY;
-        }
         boolean highDietRestriction = conflicts.stream()
                 .anyMatch(conflict -> conflict.type() == RecipeConflictType.DIETARY_RESTRICTION
                         && conflict.severity() == ConflictSeverity.HIGH);
         if (highDietRestriction) {
             return RecipeDecisionType.BLOCK;
+        }
+        boolean highChronicRisk = conflicts.stream()
+                .anyMatch(conflict -> conflict.type() == RecipeConflictType.CHRONIC_CONDITION
+                        && conflict.severity() == ConflictSeverity.HIGH);
+        if (highChronicRisk) {
+            return modifications.isEmpty() ? RecipeDecisionType.RECOMMEND_ALTERNATIVE : RecipeDecisionType.MODIFY;
         }
         if (!modifications.isEmpty()) {
             return RecipeDecisionType.MODIFY;
@@ -247,7 +249,7 @@ class ChronicConditionPolicy implements RecipePersonalizationPolicy {
                 || AgentText.containsAnyNormalized(goals, List.of("당류 줄이기", "저당"))) {
             evaluateDiabetes(recipe, conflicts, modifications, notices);
         }
-        if (AgentText.containsAnyNormalized(conditions, List.of("고혈압", "혈압"))
+        if (PersonalizationBasis.managesHighBloodPressure(userContext.chronicConditions())
                 || AgentText.containsAnyNormalized(goals, List.of("저염", "나트륨"))) {
             if (AgentText.containsAnyNormalized(String.join(" ", recipe.ingredients()), SALTY_TERMS)) {
                 conflicts.add(new RecipeConflict(
@@ -311,7 +313,8 @@ class ChronicConditionPolicy implements RecipePersonalizationPolicy {
 }
 
 /**
- * 식단 제한 정책입니다. 채식/비건/육류 제외 사용자에게 육류·해산물 재료가 있으면 HIGH 충돌로 차단합니다.
+ * 식단 제한 정책입니다. 채식·비건·페스코 채식과 겹치는 재료가 있으면 HIGH 충돌로 차단하고,
+ * 저염식·저당식·글루텐·유제품 제한은 재료 이름을 알려 확인하게 합니다(CAUTION).
  * 검증된 대체 레시피가 없으면 임의로 재료를 바꾸지 않습니다.
  */
 @Component
@@ -323,28 +326,38 @@ class DietaryRestrictionPolicy implements RecipePersonalizationPolicy {
         if (userContext == null || userContext.dietaryRestrictions().isEmpty()) {
             return PolicyEvaluation.empty();
         }
-        String restrictions = String.join(" ", userContext.dietaryRestrictions());
-        if (!AgentText.containsAnyNormalized(restrictions, List.of("채식", "비건", "육류 제외"))) {
-            return PolicyEvaluation.empty();
-        }
-        List<String> meatTerms = List.of("돼지고기", "소고기", "쇠고기", "닭고기", "참치", "생선", "새우", "오징어");
-        if (!AgentText.containsAnyNormalized(String.join(" ", recipe.ingredients()), meatTerms)) {
-            return PolicyEvaluation.empty();
-        }
-        return new PolicyEvaluation(
-                List.of(new RecipeConflict(
-                        RecipeConflictType.DIETARY_RESTRICTION,
-                        "동물성 재료",
-                        restrictions,
-                        "식단 제한과 충돌하는 재료가 있습니다.",
-                        ConflictSeverity.HIGH,
-                        "user-dietary-restriction")),
-                List.of(new RecipeModification(
+        List<RecipeConflict> conflicts = new ArrayList<>();
+        List<RecipeModification> modifications = new ArrayList<>();
+        List<String> notices = new ArrayList<>();
+        // 재료 목록에 빠지고 조리 단계에만 나온 재료도 봅니다.
+        List<String> texts = new ArrayList<>(recipe.ingredients());
+        texts.addAll(recipe.steps());
+        for (DietRestrictionReview.Review review
+                : DietRestrictionReview.review(userContext.dietaryRestrictions(), texts)) {
+            if (!review.conflicts()) {
+                continue;
+            }
+            String terms = String.join(", ", review.terms());
+            String notice = DietRestrictionReview.notice(review);
+            conflicts.add(new RecipeConflict(
+                    RecipeConflictType.DIETARY_RESTRICTION,
+                    terms,
+                    review.restriction(),
+                    review.strict() ? "식단 제한('" + review.restriction() + "')과 충돌하는 재료가 있습니다: " + terms : notice,
+                    review.strict() ? ConflictSeverity.HIGH : ConflictSeverity.CAUTION,
+                    "user-dietary-restriction"));
+            if (review.strict()) {
+                modifications.add(new RecipeModification(
                         "동물성 재료",
                         "REPLACE_WITH_VERIFIED_ALTERNATIVE",
                         null,
-                        "검증된 비건 대체 레시피가 확보되기 전에는 원본 레시피를 제공하지 않습니다.")),
-                List.of("식단 제한과 충돌하는 재료가 있어 대체 메뉴 또는 재료 변경이 필요합니다."));
+                        "검증된 대체 레시피가 확보되기 전에는 원본 레시피를 제공하지 않습니다."));
+                notices.add("식단 제한과 충돌하는 재료가 있어 대체 메뉴 또는 재료 변경이 필요합니다.");
+            } else {
+                notices.add(notice);
+            }
+        }
+        return new PolicyEvaluation(conflicts, modifications, notices);
     }
 }
 
