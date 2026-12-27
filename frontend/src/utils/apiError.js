@@ -18,11 +18,14 @@ export const getApiErrorMessage = (error, fallback = '요청을 처리하지 못
     } = options;
 
     const responseData = error?.response?.data;
+    // 서버 쪽 오류(5xx)에는 문의할 때 알려 줄 번호를 붙입니다. 같은 번호가 서버 로그에 남아 있습니다.
+    const reference = error?.response?.status >= 500 && typeof responseData?.requestId === 'string' && responseData.requestId.trim()
+        ? `\n오류 번호 ${responseData.requestId.trim()}` : '';
     if (typeof responseData === 'string' && responseData.trim()) {
         return responseData;
     }
     if (responseData?.message) {
-        return responseData.message;
+        return responseData.message + reference;
     }
     if (responseData?.error) {
         return includeStatus && error?.response?.status

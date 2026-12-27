@@ -32,7 +32,8 @@ class ChatRateLimitServiceTest {
         assertThatThrownBy(() -> service.checkAllowed(Optional.empty(), request))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
                     assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-                    assertThat(ex.getReason()).isEqualTo("AI 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.");
+                    assertThat(ex.getReason()).isEqualTo("AI 요청이 너무 많습니다. 60초 후 다시 시도해 주세요.");
+                    assertThat(ex.getHeaders().getFirst("Retry-After")).isEqualTo("60");
                 });
     }
 

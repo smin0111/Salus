@@ -11,6 +11,7 @@ import com.salus.healthytable.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -50,6 +51,7 @@ public class PaymentService {
     private static final String PORTONE_API = "https://api.portone.io";
     private static final String KRW = "KRW";
     private static final int RECONCILE_LOOKBACK_DAYS = 2;
+    private static final int HISTORY_LIMIT = 50;
     // 결제창을 연 뒤 이 시간 안의 미완료 주문은 아직 결제될 수 있다고 봅니다(탈퇴 차단 기준, UserAccountService도 씀).
     public static final java.time.Duration PAYMENT_IN_PROGRESS_WINDOW = java.time.Duration.ofMinutes(30);
     // 포트원 서버 SDK와 같은 허용 시차(5분)입니다. 이보다 오래되거나 앞선 웹훅은 재전송 공격으로 보고 받지 않습니다.
@@ -76,6 +78,10 @@ public class PaymentService {
     @Value("${payment.enabled:true}")
     private boolean paymentEnabled;
 
+    // 채널 종류(TEST 또는 LIVE). 화면이 실제 청구 여부를 잘못 알리지 않도록, 적지 않으면 추측하지 않고 결제를 받지 않습니다.
+    @Value("${payment.portone.channel-type:}")
+    private String portoneChannelType;
+
     @Value("${payment.plus.amount:9900}")
     private int plusAmount;
 
@@ -93,6 +99,9 @@ public class PaymentService {
     @Value("${payment.portone.channel-key:}")
     private String portoneChannelKey;
 
+    @Value("${payment.monthly.channel-key:}")
+    private String monthlyChannelKey;
+
     @Value("${payment.portone.pay-method:EASY_PAY}")
     private String portonePayMethod;
 
@@ -103,12 +112,29 @@ public class PaymentService {
         LocalDateTime now = LocalDateTime.now(clock);
         boolean active = user.hasActivePlus(now);
         return new PaymentDto.PlusStatus(paymentAvailable(), active, active ? user.getPlusExpiresAt() : null,
-                plusProductName, plusAmount, plusDays);
+                plusProductName, plusAmount, plusDays, false, "TEST".equals(portoneChannelType));
     }
 
     /** 로그인하지 않아도 볼 수 있는 상품 정보입니다(이용 상태는 비어 있음). */
     public PaymentDto.PlusStatus productInfo() {
-        return new PaymentDto.PlusStatus(paymentAvailable(), false, null, plusProductName, plusAmount, plusDays);
+        return new PaymentDto.PlusStatus(paymentAvailable(), false, null, plusProductName, plusAmount, plusDays, false, "TEST".equals(portoneChannelType));
+    }
+
+    /**
+     * 내 결제 내역(최근 {@value #HISTORY_LIMIT}건)입니다. 저장된 주문만 읽고 포트원에는 묻지 않습니다.
+     * 결제를 받지 않는 설정에서도 지난 내역은 볼 수 있습니다.
+     */
+    public PaymentDto.History history(Long userId) {
+        List<PaymentOrder> orders = paymentOrderRepository.findHistory(userId, PaymentOrderStatus.PENDING,
+                LocalDateTime.now(clock).minusDays(RECONCILE_LOOKBACK_DAYS), PageRequest.of(0, HISTORY_LIMIT + 1));
+        return new PaymentDto.History(orders.stream().limit(HISTORY_LIMIT).map(order -> {
+            // 취소된 주문은 이용 기간을 회수했으므로 기간을 보여 주지 않습니다.
+            LocalDateTime startsAt = order.getStatus() == PaymentOrderStatus.PAID ? order.getPlusStartsAt() : null;
+            return new PaymentDto.HistoryItem(order.getMerchantUid(),
+                    MonthlySubscriptionService.PRODUCT_CODE.equals(order.getProductCode()),
+                    order.getAmount(), order.getPlusDays(), order.getStatus(), order.getCreatedAt(), order.getPaidAt(),
+                    order.getCancelledAt(), startsAt, startsAt == null ? null : startsAt.plusDays(order.getPlusDays()));
+        }).toList(), orders.size() > HISTORY_LIMIT);
     }
 
     /** 결제 전에 주문을 만듭니다. 이미 PLUS 이용 중이면 만들지 않습니다(409). */
@@ -209,7 +235,7 @@ public class PaymentService {
         }
         PaymentDto.PlusStatus status = status(userId);
         return new PaymentDto.PlusStatus(status.paymentEnabled(), status.plusActive(), status.plusExpiresAt(),
-                status.productName(), status.amount(), status.plusDays(), confirmationPending);
+                status.productName(), status.amount(), status.plusDays(), confirmationPending, status.testPayment());
     }
 
     /**
@@ -315,11 +341,12 @@ public class PaymentService {
         }
     }
 
-    // 결제를 켰어도 포트원 설정(API 시크릿·상점 ID·채널 키·웹훅 시크릿)이 비어 있으면 결제를 받을 수 없습니다.
+    // 결제를 켰어도 포트원 설정(API 시크릿·상점 ID·채널 키·채널 종류·웹훅 시크릿)이 비어 있으면 결제를 받을 수 없습니다.
     // 웹훅 시크릿이 없으면 모든 웹훅을 거부하므로, 결제 후 취소(PLUS 회수)를 반영할 수 없어 결제도 받지 않습니다.
     private boolean paymentAvailable() {
         return paymentEnabled && !isBlank(portoneApiSecret) && !isBlank(portoneStoreId) && !isBlank(portoneChannelKey)
-                && !isBlank(portoneWebhookSecret);
+                && !isBlank(portoneWebhookSecret)
+                && ("TEST".equals(portoneChannelType) || "LIVE".equals(portoneChannelType));
     }
 
     private void requirePaymentEnabled() {
@@ -341,6 +368,7 @@ public class PaymentService {
             throw new IllegalArgumentException("결제가 완료되지 않은 거래입니다.");
         }
         requirePaymentIdentity(payment, order, userId);
+        requireOrderChannel(payment, order, userId);
         JsonNode amount = payment.path("amount");
         Integer total = paymentAmount(amount.path("total"));
         Integer paid = paymentAmount(amount.path("paid"));
@@ -365,6 +393,21 @@ public class PaymentService {
         if (!KRW.equals(text(payment, "currency"))) {
             logPaymentValidationFailure("currency_mismatch", userId);
             throw new IllegalArgumentException("결제 통화가 일치하지 않습니다.");
+        }
+    }
+
+    // 같은 상점의 다른 채널(예: 실제로 청구되지 않는 테스트 채널)로 낸 결제로 이용권을 받지 못하게, 주문에 쓰기로 한 채널인지 봅니다.
+    // 채널 키를 읽을 수 없어도 인정하지 않습니다. 주문은 확인 대기로 남아 관리자 화면에서 찾을 수 있습니다.
+    private void requireOrderChannel(JsonNode payment, PaymentOrder order, Long userId) {
+        String expected = MonthlySubscriptionService.PRODUCT_CODE.equals(order.getProductCode())
+                ? monthlyChannelKey : portoneChannelKey;
+        if (isBlank(expected) || !expected.equals(text(payment.path("channel"), "key"))) {
+            logPaymentValidationFailure("channel_mismatch", userId);
+            throw new IllegalArgumentException("결제 채널이 일치하지 않습니다.");
+        }
+        // 이미 치른 결제라 이용권은 주되, 화면 문구(테스트/판매)와 실제 채널이 다르면 운영자가 설정을 고쳐야 합니다.
+        if (!portoneChannelType.equals(text(payment.path("channel"), "type"))) {
+            log.error("PAYMENT_PORTONE_CHANNEL_TYPE does not match the paid channel. orderId={}", order.getId());
         }
     }
 

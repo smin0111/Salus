@@ -5,6 +5,8 @@ import axios from 'axios';
 import { passwordIssue, remainingMethods } from '../features/account/access';
 import { readSummary } from '../features/account/privacy';
 import PrivacyControls from '../components/PrivacyControls';
+import { FOCUS_PANEL, FocusKeeper } from '../components/common';
+import { CookingMemories, PaymentHistory } from '../components/AccountActivity';
 import config from '../config';
 import { colors } from '../theme/colors';
 import { personalPage } from '../theme/personalPage';
@@ -297,7 +299,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                         accessibilityLabel="메뉴 열기"
                         hitSlop={8}
                     >
-                        <Ionicons name="menu" size={24} color={colors.primary} />
+                        <Ionicons name="menu" size={24} color={colors.action} />
                     </TouchableOpacity>
                     <View>
                         <Text style={styles.headerTitle}>계정과 개인정보</Text>
@@ -327,7 +329,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                     </TouchableOpacity>
                 </View>
 
-                <View style={[personalPage.section, styles.section]}>
+                <FocusKeeper style={[personalPage.section, styles.section]}>
                     <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>로그인 수단</Text>
                     {loginMethodsStatus === 'loading' && (
                         <Text accessibilityLiveRegion="polite" style={styles.paragraph}>로그인 수단을 불러오는 중이에요.</Text>
@@ -362,7 +364,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                         <Text style={styles.loginMethodHint}>다른 로그인 수단으로 본인 확인이 가능할 때만 소셜 연결을 해제할 수 있어요.</Text>
                         {actionButton('모든 기기 로그아웃', () => resetAction({ kind: 'logout' }))}
                     </>}
-                    {action && <View style={styles.deletionReauth}>
+                    {action && <View dataSet={FOCUS_PANEL} style={styles.deletionReauth}>
                         {action.kind === 'password' ? <>
                             <Text style={styles.paragraph}>비밀번호를 변경하면 모든 기기에서 로그아웃돼요.</Text>
                             {passwordField('현재 비밀번호', current, setCurrent)}
@@ -384,9 +386,9 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                         </>}
                         {actionButton('취소', () => resetAction())}
                     </View>}
-                    {busy && <ActivityIndicator color={colors.primary} />}
+                    {busy && <ActivityIndicator color={colors.action} />}
                     {!!actionError && <Text accessibilityRole="alert" style={styles.paragraph}>{actionError}</Text>}
-                </View>
+                </FocusKeeper>
 
                 <View style={[personalPage.section, styles.section]}>
                     <View style={styles.membershipRow}>
@@ -417,6 +419,8 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                     </TouchableOpacity>}
                 </View>
 
+                <PaymentHistory />
+
                 {isThemeSelectable() && <ThemeSelector />}
 
                 <View style={[personalPage.section, styles.section]}>
@@ -424,7 +428,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                     {summary && <Text style={styles.loginMethodHint}>화살표를 눌러 건강정보를 수정하거나 검진·식사·레시피·대화방을 개별 삭제할 수 있어요.</Text>}
                     {loading ? (
                         <View style={styles.loadingRow}>
-                            <ActivityIndicator color={colors.primary} />
+                            <ActivityIndicator color={colors.action} />
                             <Text style={styles.loadingText}>데이터 요약을 불러오는 중...</Text>
                         </View>
                     ) : summary ? (
@@ -436,7 +440,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                                         style={[styles.summaryItem, { minHeight: 44 }]} onPress={() => onNavigate(screen)}>
                                         <Text style={styles.summaryLabel}>{label}</Text>
                                         <Text style={styles.summaryValue}>{summary[key]}</Text>
-                                        <Ionicons name="chevron-forward" size={15} color={colors.primary} />
+                                        <Ionicons name="chevron-forward" size={15} color={colors.action} />
                                     </TouchableOpacity>
                                 ) : (
                                     <View key={key} style={styles.summaryItem}>
@@ -455,9 +459,11 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                     )}
                 </View>
 
+                <CookingMemories />
+
                 <PrivacyControls onOpenDocument={onOpenDocument} />
 
-                <View style={[personalPage.section, styles.section]}>
+                <FocusKeeper style={[personalPage.section, styles.section]}>
                     <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>회원탈퇴</Text>
                     <Text style={styles.paragraph}>계정과 개인 데이터를 삭제하면 되돌릴 수 없어요. 결제 기록은 계정과 연결을 끊고 보관해요.</Text>
                     <Text style={styles.loginMethodHint}>공유 댓글은 내용만 지워요. 백업은 14일이 지난 뒤 다음 백업 때 지워요.</Text>
@@ -472,7 +478,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                     </TouchableOpacity>}
                     {!!deletionError && <Text accessibilityRole="alert" style={styles.paragraph}>{deletionError}</Text>}
                     {deletionMethods && (
-                        <View style={styles.deletionReauth}>
+                        <View dataSet={FOCUS_PANEL} style={styles.deletionReauth}>
                             <Text style={styles.paragraph}>본인 확인을 마치면 계정이 바로 삭제돼요.</Text>
                             {deletionMethods.includes('EMAIL') && <>
                                 <TextInput style={styles.deletionPasswordInput} value={deletionPassword}
@@ -508,7 +514,7 @@ export default function AccountSettingsScreen({ onToggleSidebar, onNavigate, onO
                             ))}
                         </View>
                     )}
-                </View>
+                </FocusKeeper>
             </ScrollView>
         </SafeAreaView>
     );
@@ -597,13 +603,13 @@ const styles = StyleSheet.create({
     rowCopy: { flex: 1, minWidth: 116 },
     nicknameValue: { ...typography.body, color: colors.textSecondary, marginTop: 4 },
     outlineButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
-    outlineButtonText: { ...typography.label, color: colors.primary },
+    outlineButtonText: { ...typography.label, color: colors.action },
     loginMethodRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: 52, borderBottomWidth: 1, borderBottomColor: colors.divider },
     loginMethodName: { ...typography.body, color: colors.text },
-    loginMethodLinked: { ...typography.label, color: colors.primary },
+    loginMethodLinked: { ...typography.label, color: colors.action },
     loginMethodHint: { ...typography.bodySmall, color: colors.textSecondary },
     membershipRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm },
-    membershipGrade: { ...typography.caption, color: colors.primary, backgroundColor: colors.primaryLight, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
+    membershipGrade: { ...typography.caption, color: colors.action, backgroundColor: colors.primaryLight, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
     upgradeButton: { alignSelf: 'flex-start' },
     themeOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
     themeOption: { flexGrow: 1, flexBasis: 92, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 4 },
@@ -617,7 +623,7 @@ const styles = StyleSheet.create({
     summaryLabel: { ...typography.bodySmall, flex: 1, color: colors.textSecondary },
     summaryValue: { ...typography.label, color: colors.text },
     policyLink: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
-    policyLinkText: { ...typography.label, color: colors.primary },
+    policyLinkText: { ...typography.label, color: colors.action },
     paragraph: { ...typography.body, color: colors.textSecondary },
     deleteButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start', gap: 8, paddingHorizontal: spacing.md, borderRadius: 8, borderWidth: 1, borderColor: colors.error },
     deleteButtonText: { ...typography.label, color: colors.error },

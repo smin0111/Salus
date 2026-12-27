@@ -777,7 +777,7 @@ class RecipeContinuityService {
         return "원본에서 같은 이름과 단위로 양을 조정할 수 있는 재료를 확인하지 못했어요. 재료 이름과 단위를 확인해 주세요.";
     }
 
-    private static String changeLabel(RecipeCookingFeedback item) {
+    static String changeLabel(RecipeCookingFeedback item) {
         return switch (item.getQuantityOperation()) {
             case ADD -> addition(item) + " 추가";
             case ADD_MORE -> addition(item) + " 더 넣기";

@@ -45,7 +45,7 @@ class MonthlySubscriptionServiceTest {
         time(jan);
         when(tx.execute(any())).thenAnswer(inv -> ((TransactionCallback<?>)inv.getArgument(0)).doInTransaction(null));
         when(gateway.configured()).thenReturn(true);
-        when(payments.productInfo()).thenReturn(new PaymentDto.PlusStatus(true,false,null,"pass",9900,30));
+        when(payments.productInfo()).thenReturn(new PaymentDto.PlusStatus(true,false,null,"pass",9900,30,false,true));
         ReflectionTestUtils.setField(service,"enabled",true);
         user.setId(1L);
         when(users.findByIdForUpdate(1L)).thenReturn(Optional.of(user));

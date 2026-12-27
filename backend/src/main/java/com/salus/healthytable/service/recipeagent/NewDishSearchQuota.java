@@ -1,5 +1,6 @@
 package com.salus.healthytable.service.recipeagent;
 
+import com.salus.healthytable.dto.SearchUsageDto;
 import com.salus.healthytable.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -28,7 +29,7 @@ import java.util.concurrent.Callable;
  */
 @Slf4j
 @Component
-class NewDishSearchQuota {
+public class NewDishSearchQuota {
 
     private static final ZoneId QUOTA_ZONE = ZoneId.of("Asia/Seoul");
     private static final String KEY_PREFIX = "salus:new-dish-search:";
@@ -41,10 +42,21 @@ class NewDishSearchQuota {
             redis.call('SET', KEYS[1], used + 1, 'EX', ARGV[2])
             return 1
             """, Long.class);
+    // 0 아래로 내려가지 않게 하고, 남은 보관 시간은 그대로 둡니다.
+    private static final RedisScript<Long> RELEASE_SEARCH = RedisScript.of("""
+            local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+            if used <= 0 then
+                return 0
+            end
+            return redis.call('DECR', KEYS[1]) + 1
+            """, Long.class);
     // 채팅 요청을 처리하는 작업 스레드에 묶어 두는 "누가 물었는지" 키입니다("user:1", "guest-client:…", "guest:1.2.3.4").
     private static final ThreadLocal<String> CURRENT_SUBJECT = new ThreadLocal<>();
-    // 한 질문에서 대안 레시피를 다시 찾는 등 검색을 여러 번 해도 한 번만 셉니다.
-    private static final ThreadLocal<Boolean> CONSUMED = new ThreadLocal<>();
+    // 한 질문에서 대안 레시피를 다시 찾는 등 검색을 여러 번 해도 한 번만 셉니다. 값은 차감한 날짜의 Redis 키라,
+    // 자정을 넘겨 실패해도 실제로 차감한 날에 돌려줍니다.
+    private static final ThreadLocal<String> CONSUMED_KEY = new ThreadLocal<>();
+    // 웹 검색이 실제로 성공한 질문은 뒤이은 검색이 실패해도 횟수를 돌려주지 않습니다.
+    private static final ThreadLocal<Boolean> SEARCHED = new ThreadLocal<>();
 
     private final StringRedisTemplate redis;
     private final UserRepository userRepository;
@@ -73,22 +85,25 @@ class NewDishSearchQuota {
     /** 작업 스레드에 요청자 키를 묶은 채로 실행합니다. 키가 없으면(평가·내부 호출) 제한하지 않습니다. */
     static <T> T bind(String subject, Callable<T> work) throws Exception {
         String previous = CURRENT_SUBJECT.get();
-        Boolean previousConsumed = CONSUMED.get();
+        String previousConsumed = CONSUMED_KEY.get();
+        Boolean previousSearched = SEARCHED.get();
         CURRENT_SUBJECT.set(subject);
-        CONSUMED.remove();
+        CONSUMED_KEY.remove();
+        SEARCHED.remove();
         try {
             return work.call();
         } finally {
-            if (previous == null) {
-                CURRENT_SUBJECT.remove();
-            } else {
-                CURRENT_SUBJECT.set(previous);
-            }
-            if (previousConsumed == null) {
-                CONSUMED.remove();
-            } else {
-                CONSUMED.set(previousConsumed);
-            }
+            restore(CURRENT_SUBJECT, previous);
+            restore(CONSUMED_KEY, previousConsumed);
+            restore(SEARCHED, previousSearched);
+        }
+    }
+
+    private static <T> void restore(ThreadLocal<T> holder, T previous) {
+        if (previous == null) {
+            holder.remove();
+        } else {
+            holder.set(previous);
         }
     }
 
@@ -97,15 +112,15 @@ class NewDishSearchQuota {
      */
     void consumeForCurrentRequest() {
         String subject = CURRENT_SUBJECT.get();
-        if (subject == null || subject.isBlank() || Boolean.TRUE.equals(CONSUMED.get()) || isPlusMember(subject)) {
+        if (subject == null || subject.isBlank() || CONSUMED_KEY.get() != null || isPlusMember(subject)) {
             return;
         }
-        int limit = subject.startsWith("user:") ? memberDailyLimit : guestDailyLimit;
+        int limit = limitOf(subject);
         if (redis == null) {
             log.warn("[NewDishSearchQuota] Redis unavailable; allowing search.");
             return;
         }
-        String key = KEY_PREFIX + LocalDate.now(clock.withZone(QUOTA_ZONE)) + ":" + subject;
+        String key = todayKey(subject);
         Long reserved;
         try {
             reserved = redis.execute(RESERVE_SEARCH, List.of(key), Integer.toString(limit), COUNTER_TTL_SECONDS);
@@ -118,7 +133,67 @@ class NewDishSearchQuota {
                     subject.startsWith("user:") ? "member" : "guest", limit);
             throw new LimitExceededException(limit);
         }
-        CONSUMED.set(Boolean.TRUE);
+        CONSUMED_KEY.set(key);
+    }
+
+    /** 검색 엔진에서 답을 받았음을 기록합니다. 결과가 0건이어도 검색은 한 것이므로 횟수를 돌려주지 않습니다. */
+    void markSearched() {
+        SEARCHED.set(Boolean.TRUE);
+    }
+
+    /**
+     * 검색 엔진이 모두 실패해 아무것도 찾지 못한 질문의 횟수를 돌려줍니다. 이 질문에서 차감하지 않았거나
+     * 이미 한 번이라도 검색이 됐으면 아무것도 하지 않습니다. 돌려주지 못해도 답변은 계속합니다.
+     */
+    void releaseAfterSearchFailure() {
+        String key = CONSUMED_KEY.get();
+        if (key == null || redis == null || Boolean.TRUE.equals(SEARCHED.get())) {
+            return;
+        }
+        try {
+            redis.execute(RELEASE_SEARCH, List.of(key));
+            CONSUMED_KEY.remove();
+        } catch (RuntimeException e) {
+            log.warn("[NewDishSearchQuota] Could not return a failed search. category={}", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 오늘 쓴 횟수와 남은 횟수입니다. 횟수는 바꾸지 않습니다. Redis를 읽지 못하면 남은 횟수를 추측하지 않고
+     * known=false로 답합니다.
+     */
+    public SearchUsageDto usage(String subject) {
+        LocalDateTime resetsAt = LocalDate.now(clock.withZone(QUOTA_ZONE)).plusDays(1).atStartOfDay();
+        if (subject == null || subject.isBlank()) {
+            return SearchUsageDto.unknown(null, resetsAt);
+        }
+        if (isPlusMember(subject)) {
+            return SearchUsageDto.unlimitedUse();
+        }
+        int limit = limitOf(subject);
+        if (redis == null) {
+            return SearchUsageDto.unknown(limit, resetsAt);
+        }
+        try {
+            String stored = redis.opsForValue().get(todayKey(subject));
+            int used = stored == null ? 0 : Integer.parseInt(stored);
+            if (used < 0) {
+                return SearchUsageDto.unknown(limit, resetsAt);
+            }
+            // 하루 한도를 낮추면 이미 쓴 횟수가 한도보다 클 수 있습니다. 이때는 실제로 더 찾을 수 없으므로 0회 남음입니다.
+            return SearchUsageDto.counted(limit, used, resetsAt);
+        } catch (RuntimeException e) {
+            log.warn("[NewDishSearchQuota] Usage unavailable. category={}", e.getClass().getSimpleName());
+            return SearchUsageDto.unknown(limit, resetsAt);
+        }
+    }
+
+    private int limitOf(String subject) {
+        return subject.startsWith("user:") ? memberDailyLimit : guestDailyLimit;
+    }
+
+    private String todayKey(String subject) {
+        return KEY_PREFIX + LocalDate.now(clock.withZone(QUOTA_ZONE)) + ":" + subject;
     }
 
     // PLUS 이용권 기간이 남은 회원은 세지 않습니다. 회원 정보를 읽지 못하면 무료 회원처럼 셉니다.

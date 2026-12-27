@@ -48,6 +48,22 @@ public interface RecipeCookingFeedbackRepository extends JpaRepository<RecipeCoo
             """)
     Optional<RecipeCookingFeedback> lockOwned(Long userId, Long sessionId, Long messageId);
 
+    // 사용자가 저장을 확인한 조리 기억만, 최근 것부터 :before 앞의 것을 읽습니다.
+    @Query("""
+            select f from RecipeCookingFeedback f, ChatRecipeCard c
+            where f.cardId = c.id and c.userId = :userId and f.confirmed = true and f.messageId < :before
+            order by f.messageId desc
+            """)
+    List<RecipeCookingFeedback> findConfirmedOwned(Long userId, Long before, Pageable page);
+
+    @Modifying
+    @Query("""
+            delete from RecipeCookingFeedback f
+            where f.messageId = :id and f.confirmed = true
+                and f.cardId in (select c.id from ChatRecipeCard c where c.userId = :userId)
+            """)
+    int deleteConfirmedOwned(Long userId, Long id);
+
     @Modifying
     @Query("""
             update RecipeCookingFeedback f set f.cookedServings = :servings

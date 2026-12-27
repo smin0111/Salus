@@ -30,7 +30,7 @@ class PaymentControllerTest {
     private final AuthenticatedUserProvider authenticatedUserProvider = mock(AuthenticatedUserProvider.class);
     private final PaymentController controller = new PaymentController(paymentService, authenticatedUserProvider);
     private final PaymentDto.PlusStatus activePlus = new PaymentDto.PlusStatus(
-            true, true, LocalDateTime.of(2026, 8, 5, 0, 30), "Salus PLUS 30일 이용권", 9900, 30);
+            true, true, LocalDateTime.of(2026, 8, 5, 0, 30), "Salus PLUS 30일 이용권", 9900, 30, false, true);
 
     // 결제 확인 성공 시 PLUS 상태를 돌려주고, 서비스에 인증 사용자 ID를 넘겨야 합니다(요청 본문의 사용자 정보는 쓰지 않음).
     @Test
@@ -68,7 +68,7 @@ class PaymentControllerTest {
     // 상품 정보는 로그인 없이 볼 수 있고, 사용자 조회를 하지 않습니다.
     @Test
     void productInfoDoesNotNeedAuthentication() {
-        PaymentDto.PlusStatus product = new PaymentDto.PlusStatus(true, false, null, "Salus PLUS 30일 이용권", 9900, 30);
+        PaymentDto.PlusStatus product = new PaymentDto.PlusStatus(true, false, null, "Salus PLUS 30일 이용권", 9900, 30, false, true);
         when(paymentService.productInfo()).thenReturn(product);
 
         assertThat(controller.product()).isEqualTo(product);

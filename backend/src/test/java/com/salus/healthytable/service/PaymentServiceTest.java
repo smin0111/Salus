@@ -98,6 +98,7 @@ class PaymentServiceTest {
         ReflectionTestUtils.setField(paymentService, "plusProductName", "Salus PLUS 30일 이용권");
         ReflectionTestUtils.setField(paymentService, "portoneStoreId", "store-test");
         ReflectionTestUtils.setField(paymentService, "portoneChannelKey", "channel-key-kakaopay-test");
+        ReflectionTestUtils.setField(paymentService, "portoneChannelType", "TEST");
         ReflectionTestUtils.setField(paymentService, "portonePayMethod", "EASY_PAY");
 
         user = new User();
@@ -161,7 +162,7 @@ class PaymentServiceTest {
     // 결제를 켰어도 포트원 설정(웹훅 시크릿 포함)이 비어 있으면 결제를 받지 않고, 화면에도 결제 불가로 알립니다.
     @Test
     void missingPortoneSettingsDisablePayment() {
-        for (String field : List.of("portoneApiSecret", "portoneStoreId", "portoneChannelKey", "portoneWebhookSecret")) {
+        for (String field : List.of("portoneApiSecret", "portoneStoreId", "portoneChannelKey", "portoneChannelType", "portoneWebhookSecret")) {
             Object original = ReflectionTestUtils.getField(paymentService, field);
             ReflectionTestUtils.setField(paymentService, field, "");
             assertThat(paymentService.productInfo().paymentEnabled()).isFalse();
@@ -174,6 +175,18 @@ class PaymentServiceTest {
         }
         verifyNoInteractions(orderRepository);
         server.verify();
+    }
+
+    // 테스트 채널일 때만 화면에 테스트 결제라고 알립니다. 판매 채널이거나 종류를 모르면 그렇게 말하지 않습니다.
+    @Test
+    void testPaymentIsReportedOnlyForTestChannel() {
+        assertThat(paymentService.productInfo().testPayment()).isTrue();
+        ReflectionTestUtils.setField(paymentService, "portoneChannelType", "LIVE");
+        assertThat(paymentService.productInfo().paymentEnabled()).isTrue();
+        assertThat(paymentService.productInfo().testPayment()).isFalse();
+        ReflectionTestUtils.setField(paymentService, "portoneChannelType", "sandbox");
+        assertThat(paymentService.productInfo().paymentEnabled()).isFalse();
+        assertThat(paymentService.productInfo().testPayment()).isFalse();
     }
 
     // 내 주문의 결제가 포트원에서 확인되면 주문을 완료하고 PLUS 30일을 더하며 결제 장부에 남깁니다.
@@ -227,6 +240,8 @@ class PaymentServiceTest {
                 paidBody.replace("\"id\":\"salus_order1\"", "\"id\":\"salus_other\""),
                 paidBody.replace("\"store-test\"", "\"store-other\""),
                 paidBody.replace("\"KRW\"", "\"USD\""),
+                paidBody.replace("channel-key-kakaopay-test", "channel-key-other"),
+                paidBody.replace(",\"key\":\"channel-key-kakaopay-test\"", ""),
                 paid("salus_order1", 100),
                 paidBody.replace("\"total\":9900", "\"total\":\"9900\""),
                 paidBody.replace("\"transactionId\":\"tx_123\",", ""))) {
@@ -249,10 +264,26 @@ class PaymentServiceTest {
         verify(paymentRepository, never()).save(any(Payment.class));
         assertThat(output.getOut())
                 .contains("reason=status_not_paid", "reason=payment_id_mismatch", "reason=store_mismatch",
-                        "reason=currency_mismatch", "reason=amount_mismatch", "reason=transaction_id_missing",
+                        "reason=currency_mismatch", "reason=channel_mismatch", "reason=amount_mismatch", "reason=transaction_id_missing",
                         "reason=payment_not_found")
                 .doesNotContain("tx_123")
                 .doesNotContain("salus_order1");
+    }
+
+    // 월 결제 주문은 월 결제 채널로 낸 것만 인정합니다. 1회 결제 채널(테스트일 수 있음)로 낸 결제로 바꿔치기할 수 없습니다.
+    @Test
+    void monthlyOrderAcceptsOnlyTheMonthlyChannel() {
+        PaymentOrder order = pendingOrder(user);
+        order.setProductCode(MonthlySubscriptionService.PRODUCT_CODE);
+        ReflectionTestUtils.setField(paymentService, "monthlyChannelKey", "channel-monthly");
+        expectPayment("salus_order1", paid("salus_order1", 9900));
+        assertThatThrownBy(() -> paymentService.verify("salus_order1", 1L)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(order.getStatus()).isEqualTo(PaymentOrderStatus.PENDING);
+
+        server.reset();
+        expectPayment("salus_order1", paid("salus_order1", 9900).replace("channel-key-kakaopay-test", "channel-monthly"));
+        paymentService.verify("salus_order1", 1L);
+        assertThat(order.getStatus()).isEqualTo(PaymentOrderStatus.PAID);
     }
 
     // 이미 완료된 주문을 다시 확인하면(네트워크 재시도) 포트원을 다시 부르지 않고 성공으로 답합니다.
@@ -647,6 +678,7 @@ class PaymentServiceTest {
     private static String paid(String paymentId, int total) {
         return "{\"status\":\"PAID\",\"id\":\"" + paymentId + "\",\"transactionId\":\"tx_123\","
                 + "\"storeId\":\"store-test\",\"currency\":\"KRW\","
+                + "\"channel\":{\"type\":\"TEST\",\"key\":\"channel-key-kakaopay-test\"},"
                 + "\"amount\":{\"total\":" + total + ",\"paid\":" + total + ",\"cancelled\":0}}";
     }
 

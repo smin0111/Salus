@@ -124,9 +124,10 @@ class CompositeRecipeSourceDiscoveryAdapter implements RecipeSourceDiscoveryPort
         if (newDishSearchQuota != null) {
             newDishSearchQuota.consumeForCurrentRequest();
         }
-        documents.addAll(filtered(youtubeSources(plan, context), plan));
+        List<RecipeSourceDocument> youtubeDocuments = filtered(youtubeSources(plan, context), plan);
+        documents.addAll(youtubeDocuments);
         com.salus.healthytable.service.ChatProgress.report("웹에서 레시피를 검색하고 있어요");
-        List<WebRecipeSearchResult> searchResults = webRecipeSearchPort.search(plan.searchQueries(), Math.max(plan.maxSources() * 2, 6))
+        List<WebRecipeSearchResult> searchResults = searchWeb(plan, !youtubeDocuments.isEmpty())
                 .stream()
                 // 이미 보여 준 페이지는 가져오기 전에 뺍니다. 나중에 빼면 그 페이지가 구조화 출처 자리를 차지해
                 // 다른 블로그 본문 추출이 건너뛰어지고 후보가 0개가 됩니다(2026-10-12 "다른 짬뽕탕 레시피").
@@ -245,6 +246,29 @@ class CompositeRecipeSourceDiscoveryAdapter implements RecipeSourceDiscoveryPort
                     new com.salus.healthytable.service.allergen.AllergenDictionary();
             dictionary.load();
             return new com.salus.healthytable.service.allergen.AllergenMatcher(dictionary);
+        }
+    }
+
+    // 검색 엔진이 모두 실패하면 결과 0건처럼 이어 가되, 유튜브에서도 찾지 못했으면 하루 횟수를 돌려줍니다.
+    private List<WebRecipeSearchResult> searchWeb(RecipeResearchPlan plan, boolean foundElsewhere) {
+        try {
+            List<WebRecipeSearchResult> results =
+                    webRecipeSearchPort.search(plan.searchQueries(), Math.max(plan.maxSources() * 2, 6));
+            if (newDishSearchQuota != null) {
+                newDishSearchQuota.markSearched();
+            }
+            return results;
+        } catch (WebSearchUnavailableException e) {
+            log.warn("[RecipeAgentWebSearch] All engines failed. foundElsewhere={}", foundElsewhere);
+            if (newDishSearchQuota != null) {
+                if (foundElsewhere) {
+                    // 유튜브에서 찾은 질문은 뒤이은 검색이 실패해도 돌려주지 않습니다.
+                    newDishSearchQuota.markSearched();
+                } else {
+                    newDishSearchQuota.releaseAfterSearchFailure();
+                }
+            }
+            return List.of();
         }
     }
 

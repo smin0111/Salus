@@ -38,6 +38,12 @@ public class PaymentController {
         return paymentService.productInfo();
     }
 
+    /** 내 결제 내역입니다(최근 것부터). */
+    @GetMapping("/orders")
+    public PaymentDto.History orders() {
+        return paymentService.history(authenticatedUserProvider.requireUserId());
+    }
+
     /** 결제 전에 서버가 주문을 만듭니다. 앱은 돌려받은 주문번호·금액·상품명으로 결제창을 엽니다. */
     @PostMapping("/orders")
     public PaymentDto.Order createOrder(@RequestBody PaymentDto.OrderConfirmation confirmation) {

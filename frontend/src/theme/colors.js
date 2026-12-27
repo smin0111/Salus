@@ -10,9 +10,12 @@ export const colors = {
     primary: themed('c-primary', '#30543D', '#9BCEAB'),
     primaryHover: themed('c-primaryHover', '#24432F', '#B3DDC0'),
     primaryAccent: themed('c-primaryAccent', '#30543D', '#9BCEAB'),
-    primaryLight: themed('c-primaryLight', '#EDF3EF', '#203126'),
-    secondary: themed('c-secondary', '#30543D', '#9BCEAB'),
-    secondaryLight: themed('c-secondaryLight', '#EDF3EF', '#203126'),
+    // 선택된 항목·표시의 옅은 바탕. 초록 기운을 빼서 큰 버튼만 눈에 띄게 합니다.
+    primaryLight: themed('c-primaryLight', '#EEF0EE', '#2A2A2A'),
+    // 링크·보조 버튼·아이콘처럼 누를 수 있는 글자색. 초록(primary)은 큰 버튼과 현재 선택에만 씁니다.
+    action: themed('c-action', '#252927', '#ECEFEC'),
+    secondary: themed('c-secondary', '#4A524B', '#C2C8C2'),
+    secondaryLight: themed('c-secondaryLight', '#EEF0EE', '#2A2A2A'),
     accent: themed('c-accent', '#30543D', '#9BCEAB'),
     health: themed('c-health', '#9F4A3A', '#E0907E'),
     logoInk: themed('c-logoInk', '#084038', '#CFE3D8'),
@@ -29,7 +32,7 @@ export const colors = {
     // 글자 색(기본/보조/흐림/장식용)과 주요 버튼 위 글자 색
     text: themed('c-text', '#252927', '#ECEFEC'),
     textSecondary: themed('c-textSecondary', '#626862', '#C2C8C2'),
-    textTertiary: themed('c-textTertiary', '#697069', '#ADB5AD'),
+    textTertiary: themed('c-textTertiary', '#666D66', '#ADB5AD'),
     textDecorative: themed('c-textDecorative', '#7B837C', '#8E8E8E'),
     onPrimary: themed('c-onPrimary', '#FFFFFF', '#14241A'),
 
@@ -40,15 +43,15 @@ export const colors = {
     disabled: themed('c-disabled', '#ECEFEC', '#2C332C'),
     disabledText: themed('c-disabledText', '#7B837C', '#828282'),
 
-    // 상태 색: 성공/경고/오류/정보와 각각의 옅은 배경색
-    success: themed('c-success', '#2F6B49', '#7CC496'),
-    successLight: themed('c-successLight', '#E1EEE4', '#1C2E22'),
+    // 상태 색. 오류(알레르기 포함)만 옅은 빨강 바탕을 쓰고, 경고는 글자·테두리에만 색을 남깁니다. 정보는 무채색입니다.
+    success: themed('c-success', '#30543D', '#9BCEAB'),
+    successLight: themed('c-successLight', '#F4F5F4', '#222222'),
     warning: themed('c-warning', '#8A5A13', '#E2B25C'),
-    warningLight: themed('c-warningLight', '#F7EDD5', '#33291A'),
+    warningLight: themed('c-warningLight', '#F4F5F4', '#1F1F1F'),
     error: themed('c-error', '#B44537', '#F08A7C'),
-    errorLight: themed('c-errorLight', '#F8E4DF', '#3A1F1B'),
-    info: themed('c-info', '#406B7A', '#8CC0D0'),
-    infoLight: themed('c-infoLight', '#E3EEF0', '#1B2C31'),
+    errorLight: themed('c-errorLight', '#FAEAE6', '#3A1F1B'),
+    info: themed('c-info', '#4A524B', '#C2C8C2'),
+    infoLight: themed('c-infoLight', '#F4F5F4', '#1F1F1F'),
     overlay: themed('c-overlay', 'rgba(23, 35, 29, 0.48)', 'rgba(0, 0, 0, 0.62)'),
 
     // 그림자 단계(sm < md < lg). elevation은 Android용 그림자 값입니다.

@@ -38,6 +38,8 @@ class SearchEngineWebRecipeSearchAdapter implements WebRecipeSearchPort {
         }
         Map<String, WebRecipeSearchResult> resultsByUrl = new LinkedHashMap<>();
         int rank = 1;
+        int failed = 0;
+        int answered = 0;
         for (String query : queries) {
             if (query == null || query.isBlank() || resultsByUrl.size() >= maxResults) {
                 continue;
@@ -50,7 +52,12 @@ class SearchEngineWebRecipeSearchAdapter implements WebRecipeSearchPort {
             try {
                 // 검색어 하나당 최대 18초까지만 기다립니다.
                 SearchEngine.SearchResponse response = searchEngine.search(query).block(SEARCH_TIMEOUT);
-                if (response == null || response.status() != SearchEngine.SearchStatus.SUCCESS) {
+                if (response == null || response.status() == SearchEngine.SearchStatus.FAILED) {
+                    failed++;
+                    continue;
+                }
+                answered++;
+                if (response.status() != SearchEngine.SearchStatus.SUCCESS) {
                     continue;
                 }
                 for (SearchEngine.SearchResult result : response.results()) {
@@ -72,8 +79,12 @@ class SearchEngineWebRecipeSearchAdapter implements WebRecipeSearchPort {
                     }
                 }
             } catch (Exception e) {
+                failed++;
                 log.warn("[RecipeAgentWebSearch] Search failed. source={}, failureCategory={}", searchEngine.sourceName(), e.getClass().getSimpleName());
             }
+        }
+        if (failed > 0 && answered == 0) {
+            throw new WebSearchUnavailableException();
         }
         return List.copyOf(resultsByUrl.values());
     }

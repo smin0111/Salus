@@ -59,6 +59,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "payment.enabled=true",
         "payment.portone.store-id=store-test",
         "payment.portone.channel-key=test-channel",
+        "payment.portone.channel-type=TEST",
         "portone.api.secret=test-api-only",
         "portone.webhook.secret=whsec_c2FsdXMtaW50ZWdyYXRpb24tdGVzdA=="
 })
@@ -292,7 +293,7 @@ class PaymentWebhookMySqlIT {
 
     private String paid(int amount) {
         return """
-                {"status":"PAID","id":"%s","transactionId":"tx-%s","storeId":"store-test","currency":"KRW",
+                {"status":"PAID","id":"%s","transactionId":"tx-%s","storeId":"store-test","currency":"KRW","channel":{"type":"TEST","key":"test-channel"},
                  "amount":{"total":%d,"paid":%d,"cancelled":0}}
                 """.formatted(orderId, orderId, amount, amount);
     }

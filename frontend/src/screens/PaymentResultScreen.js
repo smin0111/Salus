@@ -62,7 +62,7 @@ export default function PaymentResultScreen({ paymentId, onNavigate }) {
     return (
         <ScrollView contentContainerStyle={styles.container}>
             <View style={styles.card}>
-                {result.state === 'checking' && <ActivityIndicator size="large" color={colors.primary} />}
+                {result.state === 'checking' && <ActivityIndicator size="large" color={colors.action} />}
                 {result.state === 'success' && <Ionicons name="checkmark-circle-outline" size={44} color={colors.success} />}
                 <View accessibilityLiveRegion="polite" style={styles.status}>
                     <Text accessibilityRole="header" aria-level={1} style={styles.title}>{title}</Text>

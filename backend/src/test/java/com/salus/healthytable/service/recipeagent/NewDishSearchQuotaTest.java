@@ -2,10 +2,14 @@ package com.salus.healthytable.service.recipeagent;
 
 import com.salus.healthytable.domain.User;
 import com.salus.healthytable.domain.UserGrade;
+import com.salus.healthytable.dto.SearchUsageDto;
 import com.salus.healthytable.repository.UserRepository;
+import com.salus.healthytable.service.SearchEngine;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.publisher.Mono;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -17,6 +21,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -162,5 +167,130 @@ class NewDishSearchQuotaTest {
                 .isInstanceOf(NewDishSearchQuota.LimitExceededException.class);
         verify(search, never()).search(anyList(), anyInt());
         verify(youtube, never()).search(any(), any());
+    }
+
+    // 검색 엔진이 모두 실패하면 차감한 횟수를 돌려주고, 결과가 0건인 정상 검색은 돌려주지 않습니다.
+    @Test
+    void failedSearchReturnsTheCountButAnEmptyResultDoesNot() throws Exception {
+        InternalRecipeSourceDiscoveryAdapter internal = mock(InternalRecipeSourceDiscoveryAdapter.class);
+        WebRecipeSearchPort search = mock(WebRecipeSearchPort.class);
+        WebRecipeSourceStore store = mock(WebRecipeSourceStore.class);
+        when(internal.search(any(), any())).thenReturn(List.of());
+        when(store.findFreshWithSupporting(anyString())).thenReturn(List.of());
+        CompositeRecipeSourceDiscoveryAdapter composite = new CompositeRecipeSourceDiscoveryAdapter(
+                internal, search, mock(StructuredRecipePageAdapter.class), new InMemoryRecipeSourceCache(),
+                mock(YouTubeRecipeSourceDiscoveryAdapter.class), store, mock(RecipeStepSummarizer.class));
+        ReflectionTestUtils.setField(composite, "webSourceEnabled", true);
+        composite.setNewDishSearchQuota(new NewDishSearchQuota(redis, users,
+                Clock.fixed(Instant.parse("2026-12-27T03:00:00Z"), ZoneOffset.UTC), 5, 3));
+        RecipeResearchPlan plan = new RecipeResearchPlan(
+                "두쫀쿠", "", RecipeRequestMode.CREATE, false, true, List.of("두쫀쿠 레시피"), 3, 5);
+        List<String> key = List.of("salus:new-dish-search:2026-12-27:user:1");
+        when(redis.execute(any(), eq(key), eq("5"), eq("172800"))).thenReturn(1L);
+
+        when(search.search(anyList(), anyInt())).thenReturn(List.of());
+        NewDishSearchQuota.bind("user:1", () -> composite.search(plan, UserRecipeContext.empty(1L)));
+        verify(redis, never()).execute(any(), eq(key));
+
+        when(search.search(anyList(), anyInt())).thenThrow(new WebSearchUnavailableException());
+        assertThat(NewDishSearchQuota.bind("user:1", () -> composite.search(plan, UserRecipeContext.empty(1L)))).isEmpty();
+        verify(redis).execute(any(), eq(key));
+
+        // 같은 질문에서 앞선 검색이 성공했으면 뒤이은 검색이 실패해도 돌려주지 않습니다.
+        org.mockito.Mockito.doReturn(List.of()).doThrow(new WebSearchUnavailableException())
+                .when(search).search(anyList(), anyInt());
+        NewDishSearchQuota.bind("user:1", () -> {
+            composite.search(plan, UserRecipeContext.empty(1L));
+            return composite.search(plan, UserRecipeContext.empty(1L));
+        });
+        verify(redis, times(1)).execute(any(), eq(key));
+    }
+
+    // 앞선 검색에서 유튜브로 찾았으면, 웹 엔진과 뒤이은 검색이 모두 실패해도 횟수를 돌려주지 않습니다.
+    @Test
+    void youtubeResultKeepsTheCountWhenLaterSearchFails() throws Exception {
+        InternalRecipeSourceDiscoveryAdapter internal = mock(InternalRecipeSourceDiscoveryAdapter.class);
+        YouTubeRecipeSourceDiscoveryAdapter youtube = mock(YouTubeRecipeSourceDiscoveryAdapter.class);
+        WebRecipeSearchPort search = mock(WebRecipeSearchPort.class);
+        WebRecipeSourceStore store = mock(WebRecipeSourceStore.class);
+        when(internal.search(any(), any())).thenReturn(List.of());
+        when(store.findFreshWithSupporting(anyString())).thenReturn(List.of());
+        CompositeRecipeSourceDiscoveryAdapter composite = new CompositeRecipeSourceDiscoveryAdapter(
+                internal, search, mock(StructuredRecipePageAdapter.class), new InMemoryRecipeSourceCache(),
+                youtube, store, mock(RecipeStepSummarizer.class));
+        ReflectionTestUtils.setField(composite, "webSourceEnabled", true);
+        composite.setNewDishSearchQuota(new NewDishSearchQuota(redis, users,
+                Clock.fixed(Instant.parse("2026-12-27T03:00:00Z"), ZoneOffset.UTC), 5, 3));
+        RecipeResearchPlan plan = new RecipeResearchPlan(
+                "두쫀쿠", "", RecipeRequestMode.CREATE, false, true, List.of("두쫀쿠 레시피"), 3, 5);
+        List<String> key = List.of("salus:new-dish-search:2026-12-27:user:1");
+        when(redis.execute(any(), eq(key), eq("5"), eq("172800"))).thenReturn(1L);
+        when(search.search(anyList(), anyInt())).thenThrow(new WebSearchUnavailableException());
+        when(youtube.search(any(), any())).thenReturn(List.of(new RecipeSourceDocument(
+                "youtube:1", RecipeSourceType.YOUTUBE_DESCRIPTION, "두쫀쿠 만들기", "", "https://www.youtube.com/watch?v=a", "title: 두쫀쿠",
+                null, 0.8))).thenReturn(List.of());
+
+        NewDishSearchQuota.bind("user:1", () -> {
+            assertThat(composite.search(plan, UserRecipeContext.empty(1L))).hasSize(1);
+            return composite.search(plan, UserRecipeContext.empty(1L));
+        });
+
+        verify(youtube, times(2)).search(any(), any());
+        verify(redis, never()).execute(any(), eq(key));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void usageShowsRemainingSearchesWithoutGuessing() {
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        var timed = new NewDishSearchQuota(redis, users,
+                Clock.fixed(Instant.parse("2026-12-27T15:30:00Z"), ZoneOffset.UTC), 5, 3);
+        var midnight = java.time.LocalDateTime.of(2026, 12, 29, 0, 0);
+
+        assertThat(timed.usage("user:1")).isEqualTo(SearchUsageDto.counted(5, 0, midnight));
+        when(values.get("salus:new-dish-search:2026-12-28:guest:1.2.3.4")).thenReturn("3");
+        assertThat(timed.usage("guest:1.2.3.4").remaining()).isZero();
+
+        // 한도를 낮춘 날에는 쓴 횟수가 한도보다 클 수 있고, 음수처럼 있을 수 없는 값은 확인 안 됨입니다.
+        when(values.get("salus:new-dish-search:2026-12-28:user:2")).thenReturn("9");
+        assertThat(timed.usage("user:2")).isEqualTo(SearchUsageDto.counted(5, 9, midnight));
+        assertThat(timed.usage("user:2").remaining()).isZero();
+        for (String broken : List.of("-1", "x")) {
+            when(values.get("salus:new-dish-search:2026-12-28:user:3")).thenReturn(broken);
+            assertThat(timed.usage("user:3")).isEqualTo(SearchUsageDto.unknown(5, midnight));
+        }
+
+        when(values.get(anyString())).thenThrow(new IllegalStateException("redis down"));
+        assertThat(timed.usage("user:1")).isEqualTo(SearchUsageDto.unknown(5, midnight));
+
+        User plus = new User();
+        plus.setGrade(UserGrade.PLUS);
+        plus.setPlusExpiresAt(java.time.LocalDateTime.of(2027, 1, 5, 0, 0));
+        when(users.findById(7L)).thenReturn(Optional.of(plus));
+        assertThat(timed.usage("user:7").unlimited()).isTrue();
+
+        // 이용권이 끝난 순간이나 환불로 등급이 돌아간 직후에는 바로 무료 한도로 셉니다(등급·만료 시각을 요청마다 다시 읽음).
+        doReturn("2").when(values).get("salus:new-dish-search:2026-12-28:user:7");
+        plus.setPlusExpiresAt(java.time.LocalDateTime.of(2026, 12, 27, 15, 30));
+        assertThat(timed.usage("user:7")).isEqualTo(SearchUsageDto.counted(5, 2, midnight));
+        plus.setPlusExpiresAt(java.time.LocalDateTime.of(2027, 1, 5, 0, 0));
+        plus.setGrade(UserGrade.BASIC);
+        assertThat(timed.usage("user:7")).isEqualTo(SearchUsageDto.counted(5, 2, midnight));
+    }
+
+    // 엔진 오류만 있으면 "검색 못 함"이고, 하나라도 답했으면 결과 0건도 정상 검색입니다.
+    @Test
+    void searchAdapterSeparatesEngineFailureFromNoResults() {
+        SearchEngine engine = mock(SearchEngine.class);
+        var adapter = new SearchEngineWebRecipeSearchAdapter(engine);
+        var failed = new SearchEngine.SearchResponse(SearchEngine.SearchStatus.FAILED, List.of(), "test");
+        var empty = new SearchEngine.SearchResponse(SearchEngine.SearchStatus.EMPTY, List.of(), "test");
+        when(engine.search(anyString())).thenReturn(Mono.just(failed), Mono.error(new IllegalStateException("down")));
+        assertThatThrownBy(() -> adapter.search(List.of("김치찌개 레시피", "김치찌개 만드는 법"), 6))
+                .isInstanceOf(WebSearchUnavailableException.class);
+
+        when(engine.search(anyString())).thenReturn(Mono.just(failed), Mono.just(empty));
+        assertThat(adapter.search(List.of("김치찌개 레시피", "김치찌개 만드는 법"), 6)).isEmpty();
     }
 }

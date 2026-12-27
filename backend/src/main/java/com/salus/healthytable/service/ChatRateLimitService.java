@@ -1,12 +1,11 @@
 package com.salus.healthytable.service;
 
+import com.salus.healthytable.exception.WriteLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.web.util.matcher.IpAddressMatcher;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.util.Arrays;
@@ -71,7 +70,7 @@ public class ChatRateLimitService {
     }
 
     /**
-     * 요청을 허용할지 검사합니다. 한도를 넘으면 429 Too Many Requests 예외를 던집니다.
+     * 요청을 허용할지 검사합니다. 한도를 넘으면 다시 보낼 수 있을 때까지 남은 초를 담아 429 예외를 던집니다.
      */
     public void checkAllowed(Optional<Long> authenticatedUserId, HttpServletRequest request) {
         if (!enabled) {
@@ -101,9 +100,10 @@ public class ChatRateLimitService {
             });
 
             if (counter.requestCount > limit) {
-                throw new ResponseStatusException(
-                        HttpStatus.TOO_MANY_REQUESTS,
-                        "AI 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.");
+                long remainingMillis = counter.windowStartedAtMillis + WINDOW_MILLIS - now;
+                long retryAfterSeconds = Math.max(1, (remainingMillis + 999) / 1000);
+                throw new WriteLimitExceededException(
+                        "AI 요청이 너무 많습니다. " + retryAfterSeconds + "초 후 다시 시도해 주세요.", retryAfterSeconds);
             }
         }
     }

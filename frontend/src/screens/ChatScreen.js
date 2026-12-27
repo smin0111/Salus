@@ -13,6 +13,8 @@ import { getGuestSearchId } from '../utils/guestSearchId';
 import { getApiErrorMessage as getErrorMessage, isAuthError } from '../utils/apiError';
 import { saveCardOnce } from '../features/recipes/cardSave';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
+import { getSearchUsage } from '../api/chat';
+import { searchUsageText } from '../features/chat/usage';
 import { firstEmptyProfileId, readPersonalization } from '../features/chat/personalization';
 import RecipeBasis from '../components/RecipeBasis';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
@@ -600,6 +602,27 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     }, [inputText]);
 
     const [loading, setLoading] = useState(false);
+    // 오늘 남은 새 요리 찾기 횟수. 화면을 열 때와 답변이 끝날 때 다시 읽고, 읽지 못하면 안내를 숨깁니다.
+    // 게스트는 질문을 보내기 전에 저장소 ID를 새로 만들지 않도록 첫 질문 뒤에만 읽습니다.
+    const [searchUsage, setSearchUsage] = useState(null);
+    useEffect(() => {
+        if (!active || authLoading || loading) return undefined;
+        if (!token && !messages.some(message => message.sender === 'user')) {
+            setSearchUsage(null);
+            return undefined;
+        }
+        const controller = new AbortController();
+        const read = async () => {
+            const guestId = token ? null : await getGuestSearchId();
+            if (controller.signal.aborted || (!token && !guestId)) return null;
+            const { data } = await getSearchUsage(token, requestGeneration, guestId, controller.signal);
+            return searchUsageText(data);
+        };
+        read().catch(() => null).then(text => {
+            if (!controller.signal.aborted) setSearchUsage(text);
+        });
+        return () => controller.abort();
+    }, [active, authLoading, loading, token, user?.grade, requestGeneration]);
     // 답변 진행 단계("웹에서 레시피를 검색하고 있어요" 등)와 경과 시간(초). 서버가 알려 주는 실제 단계를 보여 줍니다.
     const [progressStage, setProgressStage] = useState(null);
     const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -1656,6 +1679,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                     <TouchableOpacity onPress={() => onNavigate?.('health')} accessibilityRole="link" style={styles.healthLink}><Text style={styles.healthLinkText}>건강 정보 입력</Text></TouchableOpacity>
                     {['오늘 먹은 식사를 정리하고 싶어'].map(prompt => <TouchableOpacity key={prompt} disabled={authLoading} onPress={() => setInputText(prompt)} style={styles.suggestionPrompt} accessibilityRole="button"><Text style={styles.suggestionPromptText}>{prompt}</Text></TouchableOpacity>)}
                 </View>}
+                {!!searchUsage && <Text style={styles.searchUsage}>{searchUsage}</Text>}
                 <Text style={styles.chatMedicalNotice}>생성된 정보는 확인이 필요하며 의료 조언이 아니에요.</Text>
             </View>
                 </View>
@@ -2139,6 +2163,7 @@ const styles = StyleSheet.create({
             }
         })
     },
+    searchUsage: { color: colors.textSecondary, fontSize: 12, lineHeight: 18, textAlign: 'center', paddingTop: 8 },
     interruptedLabel: {
         marginTop: 4,
         fontSize: 11,

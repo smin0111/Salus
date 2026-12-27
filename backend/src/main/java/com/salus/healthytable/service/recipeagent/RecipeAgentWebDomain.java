@@ -11,7 +11,15 @@ import java.util.List;
 // 웹 검색 포트: 검색어 목록으로 최대 maxResults개의 검색 결과를 반환합니다.
 interface WebRecipeSearchPort {
 
+    /** @throws WebSearchUnavailableException 보낸 검색어가 모두 엔진 오류로 끝나 검색 자체를 하지 못한 경우 */
     List<WebRecipeSearchResult> search(List<String> queries, int maxResults);
+}
+
+/** 검색 엔진이 모두 실패한 경우입니다. "검색했는데 결과가 없음"(빈 목록)과 구분합니다. */
+class WebSearchUnavailableException extends RuntimeException {
+    WebSearchUnavailableException() {
+        super("all web searches failed");
+    }
 }
 
 // 웹 검색 결과 한 건(제목, URL, 요약, 도메인, 순위)
