@@ -357,6 +357,7 @@ jobs:
           # 격리된 CI에서 미등록 주문의 웹훅 수신만 확인합니다.
           export PAYMENT_ENABLED=true PAYMENT_MONTHLY_ENABLED=false
           export PAYMENT_PORTONE_STORE_ID=salus-ci-store PAYMENT_PORTONE_CHANNEL_KEY=salus-ci-channel
+          export PAYMENT_PORTONE_CHANNEL_TYPE=TEST
           export PORTONE_API_SECRET=ci-fixture-no-provider-access
           export PORTONE_WEBHOOK_SECRET="whsec_$(openssl rand -base64 32)"
           override="$(mktemp "$RUNNER_TEMP/salus-startup.XXXXXX")"

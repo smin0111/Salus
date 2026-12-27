@@ -1,6 +1,9 @@
 package com.salus.healthytable.service;
 
 import com.salus.healthytable.config.TimeConfig;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Import({NicknameService.class, TimeConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @EnabledIfEnvironmentVariable(named = "SALUS_IT_MYSQL_URL", matches = "jdbc:mysql:.+")
+@ExtendWith(OutputCaptureExtension.class)
 class NicknameMySqlIT {
 
     private static final String PREFIX = "닉네임 테스트 ";
@@ -123,7 +127,7 @@ class NicknameMySqlIT {
 
     // 6명이 동시에 같은 닉네임을 신청하면 한 명만 통과하고 나머지는 409입니다(미리 확인을 지나쳐도 DB UNIQUE가 막음).
     @Test
-    void concurrentRequestsForSameNicknameAllowOnlyOne() throws Exception {
+    void concurrentRequestsForSameNicknameAllowOnlyOne(CapturedOutput output) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(users.size());
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Boolean>> futures = new ArrayList<>();
@@ -149,6 +153,8 @@ class NicknameMySqlIT {
         assertThat(succeeded).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE nickname_normalized = '동시닉네임'", Integer.class))
                 .isEqualTo(1);
+        // DB 중복 오류 원문("Duplicate entry '동시닉네임' ...")을 로그에 남기지 않습니다.
+        assertThat(output.getAll()).doesNotContain("Duplicate entry");
     }
 
     // 닉네임이 없는 기존 회원(NULL)은 여러 명이어도 UNIQUE에 걸리지 않습니다.
