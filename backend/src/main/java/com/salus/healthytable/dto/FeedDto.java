@@ -158,6 +158,24 @@ public final class FeedDto {
     public record ReportResult(Long reportId, boolean created) {
     }
 
+    /**
+     * 내가 쓴 댓글 한 줄. 공유본을 지금 볼 수 없으면(관리자가 숨김, 내가 차단한 사람의 글) postId·postTitle이 null이고
+     * 내 댓글 내용만 보여 줍니다.
+     */
+    public record MyComment(Long id, Long postId, String postTitle, String content, boolean hidden, LocalDateTime createdAt) {
+    }
+
+    public record MyCommentPage(List<MyComment> items, String nextCursor) {
+    }
+
+    /** 내가 낸 신고 한 줄. status는 OPEN·RESOLVED·DISMISSED입니다. 대상 내용·작성자·관리자 메모·다른 신고 수는 담지 않습니다. */
+    public record MyReport(Long id, String targetType, String reason, String status,
+                           LocalDateTime createdAt, LocalDateTime resolvedAt) {
+    }
+
+    public record MyReportPage(List<MyReport> items, String nextCursor) {
+    }
+
     /** 차단. 상대의 사용자 ID 대신 그 사람이 쓴 대상(FEED_POST·FEED_COMMENT와 ID)을 보내고, 서버가 작성자를 찾습니다. */
     public record BlockRequest(String targetType, Long targetId) {
     }

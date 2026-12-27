@@ -3,6 +3,7 @@ package com.salus.healthytable.controller;
 import com.salus.healthytable.config.CoopHeaderFilter;
 import com.salus.healthytable.config.SecurityConfig;
 import com.salus.healthytable.repository.ActivityLogRepository;
+import com.salus.healthytable.repository.PaymentOrderRepository;
 import com.salus.healthytable.repository.PaymentRepository;
 import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.ApiSecurityErrorHandler;
@@ -68,6 +69,9 @@ class MonitorSecurityTest {
 
     @MockBean
     private PaymentRepository paymentRepository;
+
+    @MockBean
+    private PaymentOrderRepository paymentOrderRepository;
 
     @MockBean
     private HealthEndpoint healthEndpoint;

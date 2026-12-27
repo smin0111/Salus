@@ -81,6 +81,9 @@ class FeedSecurityTest {
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(delete("/api/feed/posts/1")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/feed/posts/popular")).andExpect(status().isUnauthorized());
+        for (String mine : new String[]{"posts", "comments", "reports"}) {
+            mockMvc.perform(get("/api/feed/mine/" + mine)).andExpect(status().isUnauthorized());
+        }
         mockMvc.perform(put("/api/feed/posts/1/like")).andExpect(status().isUnauthorized());
         mockMvc.perform(delete("/api/feed/posts/1/like")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/feed/posts/1/comments")).andExpect(status().isUnauthorized());

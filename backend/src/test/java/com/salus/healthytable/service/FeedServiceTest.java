@@ -206,6 +206,7 @@ class FeedServiceTest {
         for (Runnable call : List.<Runnable>of(
                 () -> off.share(1L, new FeedDto.ShareRequest(5L, null, null)),
                 () -> off.list(1L, null, null),
+                () -> off.search(1L, "두부", null),
                 () -> off.get(1L, 7L),
                 () -> off.delete(1L, 7L),
                 () -> off.like(1L, 7L),
@@ -471,6 +472,18 @@ class FeedServiceTest {
             public Long getCount() { return count; }
             public LocalDateTime getLastLikedAt() { return null; }
         };
+    }
+
+    // 검색어의 와일드카드는 글자로 찾고, JSON 문장 부호로 재료 칸을 넘어 찾지 못하게 합니다.
+    @Test
+    void searchPatternEscapesWildcardsAndRejectsEmptyOrLongWords() {
+        assertThat(FeedService.searchPattern(" 김치 찌개 ")).isEqualTo("%김치찌개%");
+        assertThat(FeedService.searchPattern("100%_!")).isEqualTo("%100!%!_!!%");
+        assertThat(FeedService.searchPattern("두부\",\"간장")).isEqualTo("%두부간장%");
+        assertThat(FeedService.searchPattern("김치".repeat(15))).hasSize(32);
+        for (String word : new String[] {null, "", "  ", "\"[],", "가".repeat(31)}) {
+            assertThatThrownBy(() -> FeedService.searchPattern(word)).isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     // 차단: 내가 차단한 사람의 공유본은 상세·좋아요가 404입니다. 작성자 본인 공유본에는 차단 검사를 하지 않습니다.

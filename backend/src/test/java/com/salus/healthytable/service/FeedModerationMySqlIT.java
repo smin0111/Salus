@@ -295,6 +295,29 @@ class FeedModerationMySqlIT {
                 .containsEntry("admin_id", admin);
     }
 
+    // 이미 처리한 대상이 다시 신고되면 대기열에 처리한 신고 수가 보이고, 상세에는 같은 작성자의 다른 숨긴 글 수가 보입니다.
+    @Test
+    void queueShowsHandledReportsAndDetailShowsOtherHiddenByAuthor() {
+        Long post = sharedPost(author, "다시 신고된 글");
+        Long hidden = sharedPost(author, "이미 숨긴 글");
+        act(hidden, "HIDE", reportPost(reader, hidden));
+        act(post, "DISMISS", reportPost(reader, post));
+        assertThat(moderationService.queue()).noneMatch(item -> item.targetId().equals(post));
+
+        reportPost(other, post);
+
+        assertThat(moderationService.queue()).filteredOn(item -> item.targetId().equals(post)).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.openCount()).isEqualTo(1);
+                    assertThat(item.handledCount()).isEqualTo(1);
+                });
+        assertThat(moderationService.target(FeedReportService.FEED_POST, post).authorHiddenCount()).isEqualTo(1);
+        // 자기 자신은 세지 않고, 지워진 대상은 작성자를 알 수 없어 null입니다.
+        assertThat(moderationService.target(FeedReportService.FEED_POST, hidden).authorHiddenCount()).isZero();
+        jdbc.update("DELETE FROM feed_posts WHERE id = ?", hidden);
+        assertThat(moderationService.target(FeedReportService.FEED_POST, hidden).authorHiddenCount()).isNull();
+    }
+
     // 감사 기록 저장이 실패하면(없는 관리자 ID → FK 위반) 숨김과 신고 처리도 모두 되돌립니다.
     @Test
     void failedAuditRollsBackHideAndReports() {
@@ -312,26 +335,29 @@ class FeedModerationMySqlIT {
     // 작성자가 지운 공유본의 신고를 관리자 5명이 동시에 기각해도 각 신고는 한 번만 처리됩니다(처리 수 합계 = 신고 수).
     @Test
     void concurrentDismissOnRemovedPostResolvesEachReportOnce() throws Exception {
-        Long post = sharedPost(author, "지운 뒤 기각");
-        reportPost(reader, post);
-        reportPost(other, post);
-        Long last = reportPost(third, post);
-        feedService.delete(author, post);
+        // 교착은 드물게만 드러나므로 여러 번 되풀이합니다.
+        for (int round = 0; round < 8; round++) {
+            Long post = sharedPost(author, "지운 뒤 기각 " + round);
+            reportPost(reader, post);
+            reportPost(other, post);
+            Long last = reportPost(third, post);
+            feedService.delete(author, post);
 
-        List<Future<ModerationDto.ActionResult>> futures = concurrently(5, i -> () -> act(post, "DISMISS", last));
+            List<Future<ModerationDto.ActionResult>> futures = concurrently(5, i -> () -> act(post, "DISMISS", last));
 
-        int total = 0;
-        for (Future<ModerationDto.ActionResult> future : futures) {
-            ModerationDto.ActionResult result = future.get();
-            assertThat(result.targetState()).isEqualTo(ModerationService.STATE_REMOVED);
-            total += result.resolvedCount();
+            int total = 0;
+            for (Future<ModerationDto.ActionResult> future : futures) {
+                ModerationDto.ActionResult result = future.get();
+                assertThat(result.targetState()).isEqualTo(ModerationService.STATE_REMOVED);
+                total += result.resolvedCount();
+            }
+            assertThat(total).isEqualTo(3);
+            assertThat(count("SELECT COUNT(*) FROM feed_reports WHERE target_id = ? AND status = 'DISMISSED'", post)).isEqualTo(3);
+            assertThat(count("SELECT COUNT(DISTINCT resolved_by_action_id) FROM feed_reports WHERE target_id = ?", post)).isEqualTo(1);
+            assertThatThrownBy(() -> act(post, "HIDE", last))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
         }
-        assertThat(total).isEqualTo(3);
-        assertThat(count("SELECT COUNT(*) FROM feed_reports WHERE target_id = ? AND status = 'DISMISSED'", post)).isEqualTo(3);
-        assertThat(count("SELECT COUNT(DISTINCT resolved_by_action_id) FROM feed_reports WHERE target_id = ?", post)).isEqualTo(1);
-        assertThatThrownBy(() -> act(post, "HIDE", last))
-                .isInstanceOfSatisfying(ResponseStatusException.class,
-                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
     }
 
     // 관리자 숨김과 작성자 삭제가 동시에 와도 500·교착 없이 끝납니다(숨김이 먼저면 조치 기록, 삭제가 먼저면 409).

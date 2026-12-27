@@ -3,6 +3,7 @@ package com.salus.healthytable.service;
 import com.salus.healthytable.domain.UserGrade;
 import com.salus.healthytable.dto.AdminDashboardDTO;
 import com.salus.healthytable.repository.ActivityLogRepository;
+import com.salus.healthytable.repository.PaymentOrderRepository;
 import com.salus.healthytable.repository.PaymentRepository;
 import com.salus.healthytable.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * 관리자 대시보드와 24시간 관제 화면이 함께 쓰는 집계 통계를 만듭니다.
@@ -25,9 +27,15 @@ import java.util.*;
 @RequiredArgsConstructor
 public class DashboardStatsService {
 
+    static final int UNCONFIRMED_DAYS = 7;
+    static final int UNCONFIRMED_LIMIT = 50;
+    static final int FUNNEL_DAYS = 30;
+    static final int RETURN_DAYS = 7;
+
     private final UserRepository userRepository;
     private final ActivityLogRepository activityLogRepository;
     private final PaymentRepository paymentRepository;
+    private final PaymentOrderRepository paymentOrderRepository;
     private final HealthEndpoint healthEndpoint;
     private final Clock clock;
 
@@ -85,10 +93,10 @@ public class DashboardStatsService {
 
         // ─── 서버 상태 ───
         Map<String, String> serverStatus = new LinkedHashMap<>();
-        serverStatus.put("application", readApplicationHealthStatus());
-        // auth, db는 실제 점검 결과가 아니라 고정값입니다. application만 Actuator 헬스 체크 결과를 반영합니다.
-        serverStatus.put("auth", "healthy");
-        serverStatus.put("db", "healthy");
+        // 실제로 점검한 항목만 담습니다. 점검하지 않는 항목을 정상으로 적지 않습니다.
+        serverStatus.put("application", healthStatus(healthEndpoint::health));
+        serverStatus.put("db", healthStatus(() -> healthEndpoint.healthForPath("db")));
+        serverStatus.put("redis", healthStatus(() -> healthEndpoint.healthForPath("redis")));
 
         return AdminDashboardDTO.builder()
                 .totalUsers(totalUsers)
@@ -104,6 +112,28 @@ public class DashboardStatsService {
                 .monthPaymentAmount(monthPaymentAmount)
                 .dailyPaymentStats(dailyStats)
                 .build();
+    }
+
+    /** 결제창을 닫을 시간이 지났는데도 결과가 확정되지 않은 주문입니다(저장된 주문만 읽고 결제사에는 묻지 않음). */
+    @Transactional(readOnly = true)
+    public AdminDashboardDTO.UnconfirmedOrders unconfirmedOrders() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        var rows = paymentOrderRepository.findUnconfirmed(now.minus(PaymentService.PAYMENT_IN_PROGRESS_WINDOW),
+                now.minusDays(UNCONFIRMED_DAYS), UNCONFIRMED_LIMIT + 1);
+        return new AdminDashboardDTO.UnconfirmedOrders(rows.stream().limit(UNCONFIRMED_LIMIT)
+                .map(row -> new AdminDashboardDTO.UnconfirmedOrder(row.getPaymentId(), row.getMonthly() == 1,
+                        row.getAmount(), row.getOrderedAt()))
+                .toList(), rows.size() > UNCONFIRMED_LIMIT);
+    }
+
+    /** 재이용을 볼 7일이 다 지난 최근 30일 가입자의 이용 흐름입니다. 이미 저장된 기록의 유무만 세며 새로 수집하는 것은 없습니다. */
+    @Transactional(readOnly = true)
+    public AdminDashboardDTO.UsageFunnel usageFunnel() {
+        LocalDate before = LocalDate.now(clock).minusDays(RETURN_DAYS);
+        LocalDate from = before.minusDays(FUNNEL_DAYS);
+        UserRepository.UsageFunnelRow row = userRepository.countUsageFunnel(from.atStartOfDay(), before.atStartOfDay());
+        return new AdminDashboardDTO.UsageFunnel(from, before.minusDays(1), row.getMembers(), row.getViewed(),
+                row.getSaved(), row.getLogged(), row.getReturned());
     }
 
     // 아래 메서드들은 네이티브 집계 결과(Object[])를 안전하게 꺼내기 위한 도우미입니다.
@@ -123,10 +153,11 @@ public class DashboardStatsService {
     }
 
     // Spring Boot Actuator의 헬스 체크 결과를 대시보드용 문자열(healthy/unhealthy/unknown)로 바꿉니다.
-    private String readApplicationHealthStatus() {
+    // 점검 항목이 없거나 결과를 읽지 못하면 unknown입니다.
+    private String healthStatus(Supplier<HealthComponent> check) {
         try {
-            HealthComponent health = healthEndpoint.health();
-            if (health == null || health.getStatus() == null) {
+            HealthComponent health = check.get();
+            if (health == null || health.getStatus() == null || Status.UNKNOWN.equals(health.getStatus())) {
                 return "unknown";
             }
             return Status.UP.equals(health.getStatus()) ? "healthy" : "unhealthy";

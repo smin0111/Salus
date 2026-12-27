@@ -72,6 +72,9 @@ public interface FeedCommentRepository extends JpaRepository<FeedComment, Long> 
 
     List<FeedComment> findByIdIn(Collection<Long> ids);
 
+    /** 내가 쓴 댓글(최신순, 지운 댓글 제외, 숨긴 댓글 포함). 첫 페이지는 before에 Long.MAX_VALUE를 넣습니다. */
+    List<FeedComment> findByUserIdAndStatusAndIdLessThanOrderByIdDesc(Long userId, String status, Long before, Pageable pageable);
+
     /**
      * 수정·삭제용 조회. 행을 잠가(SELECT ... FOR UPDATE) 같은 댓글의 수정·삭제·탈퇴 일괄 삭제를 차례로 처리합니다.
      * 그래서 삭제가 먼저 끝나면 뒤에 온 수정은 삭제 상태를 읽고, 이전 상태로 덮어써 본문을 되살리지 못합니다.

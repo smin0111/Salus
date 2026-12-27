@@ -53,7 +53,7 @@ import static org.mockito.Mockito.when;
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({FeedService.class, FeedCommentService.class, FeedTxHelper.class, FeedWriteQuota.class, UserRecipeService.class, UserRecipeTxHelper.class,
+@Import({FeedService.class, FeedCommentService.class, FeedReportService.class, FeedBlockService.class, FeedTxHelper.class, FeedWriteQuota.class, UserRecipeService.class, UserRecipeTxHelper.class,
         NicknameService.class, UserAccountService.class, AllergenDictionary.class, AllergenMatcher.class, TimeConfig.class,
         JacksonAutoConfiguration.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -86,6 +86,12 @@ class FeedSocialMySqlIT {
 
     @Autowired
     private FeedCommentService commentService;
+
+    @Autowired
+    private FeedReportService reportService;
+
+    @Autowired
+    private FeedBlockService blockService;
 
     @Autowired
     private UserRecipeService userRecipeService;
@@ -180,6 +186,40 @@ class FeedSocialMySqlIT {
 
         assertThat(results).allSatisfy(result -> assertThat(result.liked()).isTrue());
         assertThat(count("SELECT COUNT(*) FROM feed_likes WHERE post_id = ?", post)).isEqualTo(1);
+    }
+
+    // 내 활동: 내 것만 최신순으로 나오고, 볼 수 없게 된 공유본의 제목과 지운 댓글은 나오지 않으며, 신고에는 상태만 담깁니다.
+    @Test
+    void myActivityShowsOnlyOwnItemsAndHidesUnreadablePosts() {
+        Long first = sharedPost(author, "내 활동 하나");
+        Long second = sharedPost(author, "내 활동 둘");
+        Long others = sharedPost(other, "남의 글");
+        Long blockedAuthorPost = sharedPost(insertUser("차단대상", "소셜차단대상"), "차단한 사람 글");
+        Long kept = commentService.create(reader, first, new FeedDto.CommentRequest("첫 댓글", null, null)).comment().id();
+        Long onHidden = commentService.create(reader, second, new FeedDto.CommentRequest("숨길 글 댓글", null, null)).comment().id();
+        Long onBlocked = commentService.create(reader, blockedAuthorPost, new FeedDto.CommentRequest("차단 전 댓글", null, null)).comment().id();
+        Long removed = commentService.create(reader, others, new FeedDto.CommentRequest("지울 댓글", null, null)).comment().id();
+        commentService.create(other, first, new FeedDto.CommentRequest("남의 댓글", null, null));
+        commentService.delete(reader, removed);
+        Long reportId = reportService.report(reader, new FeedDto.ReportRequest("FEED_POST", others, "SPAM", "상세")).reportId();
+        blockService.block(reader, new FeedDto.BlockRequest("FEED_POST", blockedAuthorPost));
+        jdbc.update("UPDATE feed_posts SET hidden = 1 WHERE id = ?", second);
+
+        FeedDto.Page posts = feedService.mine(author, null);
+        assertThat(posts.items()).extracting(FeedDto.Summary::id).containsExactly(second, first);
+        assertThat(posts.items().get(0).moderationHidden()).isTrue();
+        assertThat(feedService.mine(author, String.valueOf(second)).items()).extracting(FeedDto.Summary::id).containsExactly(first);
+
+        List<FeedDto.MyComment> comments = commentService.mine(reader, null).items();
+        assertThat(comments).extracting(FeedDto.MyComment::id).containsExactly(onBlocked, onHidden, kept);
+        assertThat(comments).extracting(FeedDto.MyComment::postTitle).containsExactly(null, null, "내 활동 하나");
+        assertThat(comments).extracting(FeedDto.MyComment::postId).containsExactly(null, null, first);
+
+        assertThat(reportService.mine(reader, null).items()).singleElement().satisfies(report -> {
+            assertThat(report.id()).isEqualTo(reportId);
+            assertThat(report.status()).isEqualTo("OPEN");
+        });
+        assertThat(reportService.mine(author, null).items()).isEmpty();
     }
 
     // 좋아요와 취소가 동시에 섞여 들어오면 최종 상태는 처리 순서에 달려 있지만(그래서 앱은 요청 중 버튼을 잠금),

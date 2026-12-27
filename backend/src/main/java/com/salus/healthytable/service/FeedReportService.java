@@ -6,10 +6,12 @@ import com.salus.healthytable.domain.FeedPost;
 import com.salus.healthytable.domain.FeedReport;
 import com.salus.healthytable.dto.FeedDto;
 import com.salus.healthytable.repository.FeedCommentRepository;
+import com.salus.healthytable.repository.FeedReportRepository;
 import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.util.PublicUserName;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -40,6 +42,7 @@ public class FeedReportService {
     static final List<String> REASONS = List.of(
             "SPAM", "ABUSE", "HARMFUL_HEALTH_INFO", "ALLERGEN_INFO_ERROR", "COPYRIGHT", "PRIVACY", "OTHER");
     static final int MAX_DETAIL = 500;
+    static final int PAGE_SIZE = 20;
     static final String NOT_FOUND_MESSAGE = "신고할 대상을 찾을 수 없습니다.";
     static final String SELF_REPORT_MESSAGE = "내가 쓴 글이나 댓글은 신고할 수 없어요.";
 
@@ -49,6 +52,19 @@ public class FeedReportService {
     private final NicknameService nicknameService;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
+    private final FeedReportRepository reportRepository;
+
+    /** 내가 낸 신고와 처리 상태(최신순). */
+    public FeedDto.MyReportPage mine(Long userId, String cursor) {
+        feedService.requireEnabled();
+        var rows = reportRepository.findMine(userId, FeedService.beforeCursor(cursor), PageRequest.of(0, PAGE_SIZE + 1));
+        boolean hasMore = rows.size() > PAGE_SIZE;
+        var items = (hasMore ? rows.subList(0, PAGE_SIZE) : rows).stream()
+                .map(row -> new FeedDto.MyReport(row.getId(), row.getTargetType(), row.getReason(), row.getStatus(),
+                        row.getCreatedAt(), row.getResolvedAt()))
+                .toList();
+        return new FeedDto.MyReportPage(items, hasMore ? String.valueOf(items.get(items.size() - 1).id()) : null);
+    }
 
     public FeedDto.ReportResult report(Long userId, FeedDto.ReportRequest request) {
         feedService.requireEnabled();

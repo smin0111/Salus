@@ -4,6 +4,7 @@ import com.salus.healthytable.config.CoopHeaderFilter;
 import com.salus.healthytable.config.SecurityConfig;
 import com.salus.healthytable.domain.UserGrade;
 import com.salus.healthytable.repository.ActivityLogRepository;
+import com.salus.healthytable.repository.PaymentOrderRepository;
 import com.salus.healthytable.repository.PaymentRepository;
 import com.salus.healthytable.repository.UserRepository;
 import com.salus.healthytable.security.ApiSecurityErrorHandler;
@@ -70,6 +71,9 @@ class AdminDashboardSecurityTest {
 
     @MockBean
     private PaymentRepository paymentRepository;
+
+    @MockBean
+    private PaymentOrderRepository paymentOrderRepository;
 
     @MockBean
     private HealthEndpoint healthEndpoint;
@@ -145,6 +149,26 @@ class AdminDashboardSecurityTest {
                 .andExpect(jsonPath("$.path").value("/api/admin/dashboard/stats"));
     }
 
+    // 이용 흐름 집계도 관리자만 보고, 재이용 7일이 다 지난 최근 30일 가입자만 셉니다.
+    @Test
+    void onlyAdminCanReadUsageFunnel() throws Exception {
+        mockMvc.perform(get("/api/admin/dashboard/usage-funnel")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/dashboard/usage-funnel").with(user("1").roles("USER"))).andExpect(status().isForbidden());
+
+        com.salus.healthytable.repository.UserRepository.UsageFunnelRow row =
+                org.mockito.Mockito.mock(com.salus.healthytable.repository.UserRepository.UsageFunnelRow.class);
+        when(row.getMembers()).thenReturn(4L);
+        when(row.getReturned()).thenReturn(2L);
+        org.mockito.ArgumentCaptor<LocalDateTime> from = org.mockito.ArgumentCaptor.forClass(LocalDateTime.class);
+        org.mockito.ArgumentCaptor<LocalDateTime> before = org.mockito.ArgumentCaptor.forClass(LocalDateTime.class);
+        when(userRepository.countUsageFunnel(from.capture(), before.capture())).thenReturn(row);
+        mockMvc.perform(get("/api/admin/dashboard/usage-funnel").with(user("1").roles("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.members").value(4))
+                .andExpect(jsonPath("$.returned").value(2));
+        org.assertj.core.api.Assertions.assertThat(from.getValue()).isEqualTo(before.getValue().minusDays(30));
+    }
+
     // 관리자는 통계를 조회할 수 있어야 합니다.
     @Test
     void adminCanReadAdminStats() throws Exception {
@@ -183,15 +207,18 @@ class AdminDashboardSecurityTest {
                 .andExpect(jsonPath("$.errorLogs").doesNotExist());
     }
 
-    // application 상태는 Actuator 헬스 체크 결과를 반영해야 합니다.
+    // 서버 상태는 Actuator 헬스 체크 결과만 반영하고, 점검하지 못한 항목을 정상으로 적지 않아야 합니다.
     @Test
     void adminStatsUsesActuatorHealthForApplicationStatus() throws Exception {
         when(healthEndpoint.health()).thenReturn(Health.down().build());
+        when(healthEndpoint.healthForPath("db")).thenReturn(Health.up().build());
+        when(healthEndpoint.healthForPath("redis")).thenReturn(null);
 
         mockMvc.perform(get("/api/admin/dashboard/stats").with(user("1").roles("ADMIN")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.serverStatus.application").value("unhealthy"))
-                .andExpect(jsonPath("$.serverStatus.auth").value("healthy"))
+                .andExpect(jsonPath("$.serverStatus.auth").doesNotExist())
+                .andExpect(jsonPath("$.serverStatus.redis").value("unknown"))
                 .andExpect(jsonPath("$.serverStatus.db").value("healthy"))
                 .andExpect(jsonPath("$.serverStatus.chat").doesNotExist())
                 .andExpect(jsonPath("$.serverStatus.recipe").doesNotExist())

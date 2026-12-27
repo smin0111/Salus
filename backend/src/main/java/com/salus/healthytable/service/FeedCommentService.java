@@ -110,6 +110,21 @@ public class FeedCommentService {
                 commentCount);
     }
 
+    /** 내가 쓴 댓글·답글(최신순). 지금 볼 수 없는 공유본의 제목은 보내지 않습니다. */
+    public FeedDto.MyCommentPage mine(Long userId, String cursor) {
+        feedService.requireEnabled();
+        List<FeedComment> rows = commentRepository.findByUserIdAndStatusAndIdLessThanOrderByIdDesc(
+                userId, FeedComment.ACTIVE, FeedService.beforeCursor(cursor), PageRequest.of(0, PAGE_SIZE + 1));
+        boolean hasMore = rows.size() > PAGE_SIZE;
+        List<FeedComment> items = hasMore ? rows.subList(0, PAGE_SIZE) : rows;
+        var posts = feedService.readablePosts(userId, items.stream().map(FeedComment::getPostId).collect(Collectors.toSet()));
+        return new FeedDto.MyCommentPage(items.stream().map(comment -> {
+            var post = posts.get(comment.getPostId());
+            return new FeedDto.MyComment(comment.getId(), post == null ? null : post.getId(),
+                    post == null ? null : post.getTitle(), comment.getContent(), comment.isHidden(), comment.getCreatedAt());
+        }).toList(), hasMore ? String.valueOf(items.get(items.size() - 1).getId()) : null);
+    }
+
     /** 답글 더 보기(오래된 순, 커서 = 앞 페이지 마지막 답글 ID). 삭제된 답글은 보내지 않습니다. */
     public FeedDto.ReplyPage replies(Long viewerId, Long rootId, String cursor) {
         feedService.requireEnabled();

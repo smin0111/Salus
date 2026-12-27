@@ -29,7 +29,9 @@ public final class ModerationDto {
             LocalDateTime oldestAt,
             Long lastReportId,
             Map<String, Long> reasons,
-            String targetState) {
+            String targetState,
+            // 이 대상에서 이미 처리(숨김·기각)한 신고 수. 0보다 크면 다시 신고된 대상입니다.
+            long handledCount) {
     }
 
     public record Report(
@@ -62,7 +64,9 @@ public final class ModerationDto {
             String targetState,
             Map<String, Object> current,
             List<Report> reports,
-            List<Action> actions) {
+            List<Action> actions,
+            // 같은 작성자의 다른 공유본·댓글 중 지금 숨겨진 수(참고용, 자동 조치 없음). 대상이나 작성자가 없으면 null입니다.
+            Long authorHiddenCount) {
     }
 
     /**

@@ -36,4 +36,16 @@ public class AdminDashboardController {
     public AdminDashboardDTO getStats() {
         return dashboardStatsService.getStats();
     }
+
+    /** 결제 결과가 확정되지 않은 주문을 조회합니다. 결제 상태를 바꾸지 않습니다. */
+    @GetMapping("/unconfirmed-orders")
+    public AdminDashboardDTO.UnconfirmedOrders getUnconfirmedOrders() {
+        return dashboardStatsService.unconfirmedOrders();
+    }
+
+    /** 가입한 회원이 레시피 → 저장 → 식사 기록으로 이어졌는지 센 집계입니다. 개인별 데이터는 담지 않습니다. */
+    @GetMapping("/usage-funnel")
+    public AdminDashboardDTO.UsageFunnel getUsageFunnel() {
+        return dashboardStatsService.usageFunnel();
+    }
 }

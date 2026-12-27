@@ -47,4 +47,37 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     // 지금 PLUS 이용권이 유효한 회원 수(만료 시각이 지난 PLUS는 세지 않음)
     long countByGradeAndPlusExpiresAtAfter(com.salus.healthytable.domain.UserGrade grade, java.time.LocalDateTime now);
+
+    /**
+     * 가입한 회원이 첫 레시피 → 저장 → 식사 기록으로 이어졌는지 센 집계입니다(관리자용). 이미 저장된 기록의 유무만 세고
+     * 질문·레시피·식사 내용은 읽지 않습니다. 회원이 지운 기록은 셀 수 없어 실제보다 적을 수 있습니다.
+     * returned는 가입 다음 날부터 7일 안에 다시 쓴 회원이라, 7일이 다 지난 가입자만(:before 이전) 넣어야 합니다.
+     */
+    @Query(value = """
+            SELECT COUNT(*) AS members,
+                   COALESCE(SUM(m.viewed), 0) AS viewed,
+                   COALESCE(SUM(m.viewed AND m.saved), 0) AS saved,
+                   COALESCE(SUM(m.viewed AND m.saved AND m.logged), 0) AS logged,
+                   COALESCE(SUM(m.returned), 0) AS returned
+            FROM (
+                SELECT EXISTS (SELECT 1 FROM chat_recipe_cards c WHERE c.user_id = u.id) AS viewed,
+                       EXISTS (SELECT 1 FROM user_recipes r WHERE r.user_id = u.id) AS saved,
+                       EXISTS (SELECT 1 FROM meal_logs l WHERE l.user_id = u.id) AS logged,
+                       EXISTS (SELECT 1 FROM activity_logs a WHERE a.user_id = u.id
+                               AND a.activity_date > DATE(u.created_at)
+                               AND a.activity_date <= DATE(u.created_at) + INTERVAL 7 DAY) AS returned
+                FROM users u
+                WHERE u.role = 'USER' AND u.created_at >= :from AND u.created_at < :before
+            ) m
+            """, nativeQuery = true)
+    UsageFunnelRow countUsageFunnel(@Param("from") java.time.LocalDateTime from,
+                                    @Param("before") java.time.LocalDateTime before);
+
+    interface UsageFunnelRow {
+        long getMembers();
+        long getViewed();
+        long getSaved();
+        long getLogged();
+        long getReturned();
+    }
 }

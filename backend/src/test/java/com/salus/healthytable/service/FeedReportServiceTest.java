@@ -8,6 +8,7 @@ import com.salus.healthytable.domain.RecipeCardProvenance;
 import com.salus.healthytable.domain.UserRecipeOrigin;
 import com.salus.healthytable.dto.FeedDto;
 import com.salus.healthytable.repository.FeedCommentRepository;
+import com.salus.healthytable.repository.FeedReportRepository;
 import com.salus.healthytable.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,7 @@ class FeedReportServiceTest {
     private final NicknameService nicknameService = mock(NicknameService.class);
     private final UserRepository userRepository = mock(UserRepository.class);
     private final FeedReportService service = new FeedReportService(feedService, commentRepository, txHelper,
-            nicknameService, userRepository, new ObjectMapper());
+            nicknameService, userRepository, new ObjectMapper(), mock(FeedReportRepository.class));
 
     @BeforeEach
     void setUp() {

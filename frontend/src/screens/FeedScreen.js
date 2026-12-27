@@ -5,11 +5,13 @@ import * as Crypto from 'expo-crypto';
 import { useAuth } from '../context/AuthContext';
 import {
   blockFeedAuthor, createFeedComment, deleteFeedComment, deleteFeedPost, getFeedBlocks, getFeedComments, getFeedPost,
-  getFeedPosts, getFeedReplies, getFeedStatus, getPopularFeed, likeFeedPost, reportFeedTarget, unblockFeedUser,
-  unlikeFeedPost, updateFeedComment,
+  getFeedPosts, getFeedReplies, getFeedStatus, getPopularFeed, likeFeedPost, reportFeedTarget, searchFeedPosts,
+  unblockFeedUser, unlikeFeedPost, updateFeedComment,
 } from '../api/feed';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
-import { Button, Card, EmptyState, ErrorState, Input, MedicalNotice, Toast } from '../components/common';
+import { Button, Card, EmptyState, ErrorState, FocusKeeper, Input, MedicalNotice, SearchInput, Toast } from '../components/common';
+import MyFeedActivity from '../components/feed/MyFeedActivity';
+import { REPORT_REASONS } from '../features/feed/activity';
 import { colors } from '../theme/colors';
 import { CommunityNicknamePrompt } from './NicknameScreen';
 import { SOURCE_ROLE_LABELS, originLabel } from './MyRecipesScreen';
@@ -51,17 +53,6 @@ const isDefiniteFailure = (error) => {
 };
 const isRateLimited = (error) => error?.response?.status === 429;
 
-// 신고 사유(서버 코드와 같은 순서). 신고는 운영자가 직접 확인하며 자동으로 숨기지 않습니다.
-const REPORT_REASONS = [
-  { code: 'SPAM', label: '광고·도배' },
-  { code: 'ABUSE', label: '욕설·괴롭힘' },
-  { code: 'HARMFUL_HEALTH_INFO', label: '위험한 건강 정보' },
-  { code: 'ALLERGEN_INFO_ERROR', label: '알레르기 정보 오류' },
-  { code: 'COPYRIGHT', label: '저작권 침해' },
-  { code: 'PRIVACY', label: '개인정보 노출' },
-  { code: 'OTHER', label: '기타' },
-];
-
 // 서버와 같은 기준(줄바꿈 통일, 앞뒤 공백 제거)으로 보낼 본문을 정합니다.
 const normalizeComment = (text) => (text || '').replace(/\r\n?/g, '\n').trim();
 
@@ -87,7 +78,10 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
   const { token, user } = useAuth();
   const [nicknameOpen, setNicknameOpen] = useState(false);
   const [enabled, setEnabled] = useState(null); // null: 확인 중
-  const [tab, setTab] = useState('latest'); // latest | popular
+  const [tab, setTab] = useState('latest'); // latest | popular | mine(내 활동은 MyFeedActivity가 따로 불러옵니다)
+  const [activityKind, setActivityKind] = useState('posts');
+  const [searchText, setSearchText] = useState('');
+  const [search, setSearch] = useState(''); // 입력을 멈춘 뒤 실제로 찾는 말(최신 탭에서만 씁니다)
   const [items, setItems] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -168,13 +162,14 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
       const on = !!status.data?.enabled;
       setEnabled(on);
       if (!on) return;
+      if (which === 'mine') return;
       if (which === 'popular') {
         const response = await getPopularFeed(token);
         if (!isCurrent()) return;
         setItems(response.data || []);
         setNextCursor(null);
       } else {
-        const response = await getFeedPosts(token);
+        const response = search ? await searchFeedPosts(search, token) : await getFeedPosts(token);
         if (!isCurrent()) return;
         setItems(response.data?.items || []);
         setNextCursor(response.data?.nextCursor || null);
@@ -184,18 +179,23 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [token, tab]);
+  }, [token, tab, search]);
 
   useEffect(() => {
     loadList(tab);
   }, [loadList, tab]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(searchText.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [searchText]);
 
   const loadMore = async () => {
     if (!nextCursor || loadingMore || tab !== 'latest') return;
     const gen = listGenRef.current; // 탭을 바꾸면 세대가 바뀌어 이 응답은 버려집니다.
     setLoadingMore(true);
     try {
-      const response = await getFeedPosts(token, nextCursor);
+      const response = search ? await searchFeedPosts(search, token, nextCursor) : await getFeedPosts(token, nextCursor);
       if (listGenRef.current !== gen) return;
       setItems(prev => [...prev, ...(response.data?.items || [])]);
       setNextCursor(response.data?.nextCursor || null);
@@ -457,7 +457,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
         detail: reportDetail.trim() || null,
       }, token);
       setReporting(null);
-      showToast(response.data?.created ? '신고를 접수했어요. 운영자가 확인할게요.' : '이미 신고한 대상이에요.');
+      showToast(response.data?.created ? '신고를 접수했어요. 처리 상태는 ‘내 활동’에서 볼 수 있어요.' : '이미 신고한 대상이에요.');
     } catch (e) {
       if (!isAuthError(e)) notify('신고하지 못했어요', getApiErrorMessage(e, '잠시 후 다시 시도해 주세요.'));
       // 확정적인 거절(400·404 등)이면 창을 닫고, 연결 오류면 다시 보낼 수 있게 창을 남깁니다(서버가 중복을 한 건으로 처리).
@@ -562,7 +562,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
         <Card style={styles.modalCard}>
           <Text style={styles.sectionTitleInCard}>차단 목록</Text>
           <Text style={styles.hint}>차단한 사용자의 공유와 댓글은 내 화면에서만 보이지 않아요. 상대에게는 알리지 않아요.</Text>
-          {blockList?.loading ? <ActivityIndicator accessibilityLabel="차단 목록 불러오는 중" color={colors.primary} /> : null}
+          {blockList?.loading ? <ActivityIndicator accessibilityLabel="차단 목록 불러오는 중" color={colors.action} /> : null}
           {blockList?.error ? (
             <ErrorState compact title="차단 목록을 불러오지 못했어요" description={getApiErrorMessage(blockList.error, '')}
               onAction={() => fetchBlockList(blockListGenRef.current)} />
@@ -647,7 +647,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
       <ScrollView contentContainerStyle={styles.content}>
         {enabled ? (
           <View style={styles.tabs}>
-            {[['latest', '최신'], ['popular', '인기']].map(([key, label]) => (
+            {[['latest', '최신'], ['popular', '인기'], ['mine', '내 활동']].map(([key, label]) => (
               <TouchableOpacity key={key} onPress={() => setTab(key)} style={[styles.tab, tab === key && styles.tabActive]}
                 accessibilityRole="tab" accessibilityState={{ selected: tab === key }}>
                 <Text style={[styles.tabText, tab === key && styles.tabTextActive]}>{label}</Text>
@@ -655,14 +655,22 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
             ))}
           </View>
         ) : null}
+        {tab === 'latest' && enabled ? (
+          <SearchInput value={searchText} onChangeText={setSearchText} maxLength={30} style={styles.search}
+            accessibilityLabel="피드 검색" placeholder="요리 이름, 재료, 작성자 검색" />
+        ) : null}
         {tab === 'popular' && enabled ? <Text style={styles.hint}>최근 7일 동안 좋아요를 많이 받은 레시피예요.</Text> : null}
-        {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : null}
+        {loading ? <ActivityIndicator color={colors.action} style={styles.loader} /> : null}
         {!loading && error ? <ErrorState description={getApiErrorMessage(error, '피드를 불러오지 못했어요.')} onAction={() => loadList(tab)} /> : null}
         {!loading && !error && enabled === false ? (
           <EmptyState title="피드가 아직 열리지 않았어요" description="준비가 끝나면 내 레시피를 다른 사람과 나눌 수 있어요." />
         ) : null}
-        {!loading && !error && enabled && items.length === 0 ? (
-          <EmptyState title={tab === 'popular' ? '최근 7일 동안 좋아요를 받은 레시피가 없어요' : '아직 공유된 레시피가 없어요'}
+        {!loading && !error && enabled && tab === 'mine' ? <MyFeedActivity kind={activityKind} onKindChange={setActivityKind} onOpenPost={openDetail} /> : null}
+        {!loading && !error && enabled && tab !== 'mine' && items.length === 0 ? (
+          tab === 'latest' && search ? (
+            <EmptyState title="찾는 레시피가 없어요" description="다른 요리 이름이나 재료로 찾아보세요. 공개된 재료만 검색돼요."
+              actionLabel="검색어 지우기" onAction={() => { setSearchText(''); setSearch(''); }} />
+          ) : <EmptyState title={tab === 'popular' ? '최근 7일 동안 좋아요를 받은 레시피가 없어요' : '아직 공유된 레시피가 없어요'}
             description="내 레시피 상세 화면에서 '피드에 공유'를 눌러 보세요." />
         ) : null}
         {!loading && enabled && items.map(item => (
@@ -819,7 +827,7 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
 
         <Text style={styles.sectionTitle}>댓글{comments.commentCount == null ? '' : ' ' + comments.commentCount}</Text>
         {!!commentsError && <ErrorState description={commentsError} onAction={() => loadComments(detail.id, detail.gen)} />}
-        {commentsLoading && comments.items.length === 0 ? <ActivityIndicator color={colors.primary} /> : null}
+        {commentsLoading && comments.items.length === 0 ? <ActivityIndicator color={colors.action} /> : null}
         {comments.items.map(thread => (
           <View key={`t-${thread.comment.id}`}>
             {renderComment(thread.comment, false)}
@@ -852,22 +860,24 @@ export default function FeedScreen({ onBack, initialPostId, onCloseLinkedPost, w
 
   return (
     <SafeAreaView style={styles.container}>
-      {detail ? renderDetail() : initialPostId ? (
-        <>
-          {header('공유 레시피', closeDetail)}
-          <ScrollView contentContainerStyle={styles.content}>
-            {linkedPostError?.response?.status === 404 ? (
-              <EmptyState title="이 공유 레시피를 볼 수 없어요"
-                description="다른 공유 레시피는 피드에서 볼 수 있어요." actionLabel="피드 목록 보기" onAction={closeDetail} />
-            ) : linkedPostError ? (
-              <ErrorState description={getApiErrorMessage(linkedPostError, '공유 레시피를 불러오지 못했어요.')}
-                onAction={() => openDetail(initialPostId, true)} />
-            ) : (
-              <ActivityIndicator accessibilityLabel="공유 레시피 불러오는 중" color={colors.primary} />
-            )}
-          </ScrollView>
-        </>
-      ) : renderList()}
+      <FocusKeeper style={styles.container} fallback="heading">
+        {detail ? renderDetail() : initialPostId ? (
+          <>
+            {header('공유 레시피', closeDetail)}
+            <ScrollView contentContainerStyle={styles.content}>
+              {linkedPostError?.response?.status === 404 ? (
+                <EmptyState title="이 공유 레시피를 볼 수 없어요"
+                  description="다른 공유 레시피는 피드에서 볼 수 있어요." actionLabel="피드 목록 보기" onAction={closeDetail} />
+              ) : linkedPostError ? (
+                <ErrorState description={getApiErrorMessage(linkedPostError, '공유 레시피를 불러오지 못했어요.')}
+                  onAction={() => openDetail(initialPostId, true)} />
+              ) : (
+                <ActivityIndicator accessibilityLabel="공유 레시피 불러오는 중" color={colors.action} />
+              )}
+            </ScrollView>
+          </>
+        ) : renderList()}
+      </FocusKeeper>
       {renderReportModal()}
       {renderBlockListModal()}
       <CommunityNicknamePrompt open={nicknameOpen} onClose={() => setNicknameOpen(false)} />
@@ -887,6 +897,7 @@ const styles = StyleSheet.create({
   tabActive: { backgroundColor: colors.secondaryLight },
   tabText: { fontSize: 14, color: colors.textSecondary, fontWeight: '700' },
   tabTextActive: { color: colors.secondary },
+  search: { marginBottom: 12 },
   hint: { fontSize: 13, color: colors.textSecondary, marginBottom: 8 },
   loader: { marginTop: 24 },
   listItem: { marginBottom: 0, borderWidth: 0, borderBottomWidth: 1, borderBottomColor: colors.divider, borderRadius: 0, paddingVertical: 24, paddingHorizontal: 4 },
@@ -902,7 +913,7 @@ const styles = StyleSheet.create({
   badge: { alignSelf: 'flex-start', fontSize: 12, fontWeight: '700', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, overflow: 'hidden', marginTop: 4 },
   originBadge: { alignSelf: 'flex-start', fontSize: 12, fontWeight: '700', color: colors.secondary, backgroundColor: colors.secondaryLight, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, overflow: 'hidden', marginBottom: 6 },
   allergenCard: { marginTop: 8, marginBottom: 12 },
-  notice: { fontSize: 13, color: colors.warning, backgroundColor: colors.warningLight, padding: 10, borderRadius: 10, lineHeight: 19, marginBottom: 12 },
+  notice: { fontSize: 13, color: colors.textSecondary, backgroundColor: colors.warningLight, padding: 10, borderRadius: 10, lineHeight: 19, marginBottom: 12 },
   body: { fontSize: 15, color: colors.text, lineHeight: 22, marginTop: 6, marginBottom: 8 },
   sectionTitle: { fontSize: 16, fontWeight: '600', color: colors.text, marginTop: 16, marginBottom: 8 },
   sectionTitleInCard: { fontSize: 15, fontWeight: '600', color: colors.text },

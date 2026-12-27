@@ -9,6 +9,11 @@ export const getFeedPosts = (token, cursor) => apiClient.get('/feed/posts', {
   params: cursor ? { cursor } : {},
   headers: authHeaders(token),
 });
+// 요리 이름·재료·작성자 닉네임 검색(최신순). 서버는 비공개일 수 있는 조리 단계와 설명은 찾지 않습니다.
+export const searchFeedPosts = (query, token, cursor) => apiClient.get('/feed/posts/search', {
+  params: cursor ? { q: query, cursor } : { q: query },
+  headers: authHeaders(token),
+});
 // 상세. 조리 단계를 공개하지 않는 레시피는 steps가 null입니다.
 export const getFeedPost = (id, token) => apiClient.get(`/feed/posts/${id}`, { headers: authHeaders(token) });
 // 내 레시피 공유. 서버가 요청한 recipeVersion으로 공유본을 만듭니다. 새로 만들면 201, 재전송이면 200, 버전이 달라졌으면 412입니다.
@@ -33,6 +38,12 @@ export const getFeedReplies = (rootId, token, cursor) => apiClient.get(`/feed/co
 export const createFeedComment = (postId, body, token) => apiClient.post(`/feed/posts/${postId}/comments`, body, { headers: authHeaders(token) });
 export const updateFeedComment = (id, body, token) => apiClient.patch(`/feed/comments/${id}`, body, { headers: authHeaders(token) });
 export const deleteFeedComment = (id, token) => apiClient.delete(`/feed/comments/${id}`, { headers: authHeaders(token) });
+
+// 내 활동: kind는 posts(내가 공유한 글)·comments(내 댓글)·reports(내 신고). 응답 { items, nextCursor }
+export const getMyFeedActivity = (kind, token, cursor) => apiClient.get(`/feed/mine/${kind}`, {
+  params: cursor ? { cursor } : {},
+  headers: authHeaders(token),
+});
 
 // 신고. 같은 대상을 다시 신고하면 기존 신고를 돌려줍니다(created=false). 내 글·댓글은 400, 숨겼거나 지운 대상은 404입니다.
 export const reportFeedTarget = (body, token) => apiClient.post('/feed/reports', body, { headers: authHeaders(token) });

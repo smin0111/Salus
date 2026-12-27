@@ -159,6 +159,42 @@ class FeedMySqlIT {
         assertThat(detail.mine()).isFalse();
     }
 
+    // 검색은 요리 이름·재료·닉네임만 보고, 보이는 범위(숨김·차단)는 목록과 같습니다.
+    @Test
+    void searchFindsTitleIngredientAndNicknameWithinVisiblePosts() {
+        Long stew = shareManual("김치 찌개", List.of("돼지고기 앞다리 200g", "두부 1/2모"));
+        Long salad = shareManual("Tofu 샐러드 100%", List.of("두부", "상추_모둠"));
+
+        assertThat(searchIds(viewerId, "김치찌개")).containsExactly(stew);
+        assertThat(searchIds(viewerId, "돼지고기앞다리")).containsExactly(stew);
+        assertThat(searchIds(viewerId, " 두 부 ")).containsExactly(salad, stew);
+        assertThat(searchIds(viewerId, "TOFU")).containsExactly(salad);
+        assertThat(searchIds(viewerId, "피드작성")).containsExactly(salad, stew);
+        // 와일드카드는 글자 그대로 찾습니다.
+        assertThat(searchIds(viewerId, "100%")).containsExactly(salad);
+        assertThat(searchIds(viewerId, "추_모")).containsExactly(salad);
+        assertThat(searchIds(viewerId, "김_찌")).isEmpty();
+        // 조리 단계("볶는다")와 설명("설명")은 찾지 않습니다.
+        assertThat(searchIds(viewerId, "볶는다")).isEmpty();
+        assertThat(searchIds(viewerId, "설명")).isEmpty();
+        assertThat(feedService.search(viewerId, "두부", String.valueOf(salad)).items())
+                .extracting(FeedDto.Summary::id).containsExactly(stew);
+
+        jdbc.update("UPDATE feed_posts SET hidden = 1 WHERE id = ?", salad);
+        assertThat(searchIds(viewerId, "두부")).containsExactly(stew);
+        assertThat(searchIds(authorId, "두부")).containsExactly(salad, stew);
+        jdbc.update("INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, NOW())", viewerId, authorId);
+        assertThat(searchIds(viewerId, "두부")).isEmpty();
+    }
+
+    private Long shareManual(String title, List<String> ingredients) {
+        return feedService.share(authorId, new FeedDto.ShareRequest(manualRecipe(title, ingredients), null, null)).postId();
+    }
+
+    private List<Long> searchIds(Long userId, String query) {
+        return feedService.search(userId, query, null).items().stream().map(FeedDto.Summary::id).toList();
+    }
+
     // 같은 공유 요청이 동시에 6번 들어와도 한 건만 저장되고 모두 같은 공유본 ID를 받습니다.
     @Test
     void shareRacingDeletionLeavesEitherSnapshotOrNotFound() throws Exception {

@@ -55,6 +55,13 @@ public class FeedController {
         return feedService.popular(authenticatedUserProvider.requireUserId());
     }
 
+    /** 요리 이름·재료·작성자 닉네임 검색. 조리 단계와 설명은 찾지 않습니다. 검색어가 비었거나 30자를 넘으면 400입니다. */
+    @GetMapping("/posts/search")
+    public FeedDto.Page search(@RequestParam(name = "q", required = false) String query,
+                               @RequestParam(required = false) String cursor) {
+        return feedService.search(authenticatedUserProvider.requireUserId(), query, cursor);
+    }
+
     @GetMapping("/posts/{id}")
     public FeedDto.Detail get(@PathVariable Long id) {
         return feedService.get(authenticatedUserProvider.requireUserId(), id);
@@ -120,6 +127,22 @@ public class FeedController {
     public ResponseEntity<FeedDto.ReportResult> report(@RequestBody FeedDto.ReportRequest request) {
         FeedDto.ReportResult result = feedReportService.report(authenticatedUserProvider.requireUserId(), request);
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result);
+    }
+
+    /** 내 활동: 내가 공유한 글, 쓴 댓글, 낸 신고(각각 최신순, 커서로 다음 페이지). */
+    @GetMapping("/mine/posts")
+    public FeedDto.Page myPosts(@RequestParam(required = false) String cursor) {
+        return feedService.mine(authenticatedUserProvider.requireUserId(), cursor);
+    }
+
+    @GetMapping("/mine/comments")
+    public FeedDto.MyCommentPage myComments(@RequestParam(required = false) String cursor) {
+        return feedCommentService.mine(authenticatedUserProvider.requireUserId(), cursor);
+    }
+
+    @GetMapping("/mine/reports")
+    public FeedDto.MyReportPage myReports(@RequestParam(required = false) String cursor) {
+        return feedReportService.mine(authenticatedUserProvider.requireUserId(), cursor);
     }
 
     /** 작성자 차단(대상 공유본·댓글로 지정). 새로 차단하면 201, 이미 차단한 사람이면 200과 기존 차단 ID입니다. 500명 초과는 409. */

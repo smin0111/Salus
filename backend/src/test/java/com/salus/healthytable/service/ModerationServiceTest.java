@@ -181,6 +181,7 @@ class ModerationServiceTest {
             public Long getOpenCount() { return count; }
             public LocalDateTime getOldestAt() { return oldest; }
             public Long getLastReportId() { return last; }
+            public Long getHandledCount() { return 0L; }
         };
     }
 }

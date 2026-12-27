@@ -29,12 +29,14 @@ import org.springframework.web.server.ResponseStatusException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -68,6 +70,7 @@ public class FeedService {
     static final int TITLE_COLUMN_LENGTH = 200;
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 50;
+    static final int MAX_SEARCH_LENGTH = 30;
     static final int POPULAR_DAYS = 7;
     static final int POPULAR_LIMIT = 30;
     static final int MAX_LIKE_ATTEMPTS = 3;
@@ -209,6 +212,54 @@ public class FeedService {
         List<FeedPost> items = hasMore ? rows.subList(0, pageSize) : rows;
         return new FeedDto.Page(summaries(viewerId, items),
                 hasMore ? String.valueOf(items.get(items.size() - 1).getId()) : null);
+    }
+
+    /** 요리 이름·재료·작성자 닉네임으로 찾습니다(최신순). 띄어쓰기와 영문 대소문자는 구분하지 않습니다. */
+    public FeedDto.Page search(Long viewerId, String query, String cursor) {
+        requireEnabled();
+        List<FeedPost> rows = feedPostRepository.search(viewerId, searchPattern(query), beforeCursor(cursor), DEFAULT_PAGE_SIZE + 1);
+        boolean hasMore = rows.size() > DEFAULT_PAGE_SIZE;
+        List<FeedPost> items = hasMore ? rows.subList(0, DEFAULT_PAGE_SIZE) : rows;
+        return new FeedDto.Page(summaries(viewerId, items),
+                hasMore ? String.valueOf(items.get(items.size() - 1).getId()) : null);
+    }
+
+    // "%"나 "_"를 적어도 글자 그대로 찾습니다. JSON 문장 부호(따옴표·대괄호·쉼표)는 재료 칸을 넘어 맞지 않게 뺍니다.
+    static String searchPattern(String query) {
+        String word = query == null ? "" : Normalizer.normalize(query, Normalizer.Form.NFC)
+                .replaceAll("[\\s\\p{Cc}\"\\[\\],\\\\]", "").toLowerCase(Locale.ROOT);
+        if (word.isEmpty() || word.codePointCount(0, word.length()) > MAX_SEARCH_LENGTH) {
+            throw new IllegalArgumentException("검색어는 1~" + MAX_SEARCH_LENGTH + "자로 입력해 주세요.");
+        }
+        return "%" + word.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    }
+
+    /** 내가 공유한 글(최신순). 숨긴 글도 표시와 함께 나옵니다. */
+    public FeedDto.Page mine(Long userId, String cursor) {
+        requireEnabled();
+        List<FeedPost> rows = feedPostRepository.findByUserIdAndIdLessThanOrderByIdDesc(
+                userId, beforeCursor(cursor), PageRequest.of(0, DEFAULT_PAGE_SIZE + 1));
+        boolean hasMore = rows.size() > DEFAULT_PAGE_SIZE;
+        List<FeedPost> items = hasMore ? rows.subList(0, DEFAULT_PAGE_SIZE) : rows;
+        return new FeedDto.Page(summaries(userId, items),
+                hasMore ? String.valueOf(items.get(items.size() - 1).getId()) : null);
+    }
+
+    /** 최신순 목록의 커서(이 ID보다 앞). 비어 있으면 처음부터입니다. */
+    static long beforeCursor(String cursor) {
+        return cursor == null || cursor.isBlank() ? Long.MAX_VALUE : parseCursor(cursor);
+    }
+
+    /** ids 가운데 지금 볼 수 있는 공유본(숨긴 글은 작성자 본인만, 내가 차단한 사람의 글 제외). readablePost와 같은 기준입니다. */
+    Map<Long, FeedPost> readablePosts(Long viewerId, Set<Long> ids) {
+        List<FeedPost> posts = ids.isEmpty() ? List.of() : feedPostRepository.findAllById(ids);
+        Set<Long> authorIds = posts.stream().map(FeedPost::getUserId).filter(id -> !id.equals(viewerId))
+                .collect(Collectors.toSet());
+        Set<Long> blocked = authorIds.isEmpty() ? Set.of()
+                : Set.copyOf(userBlockRepository.findBlockedAmong(viewerId, authorIds));
+        return posts.stream()
+                .filter(post -> post.getUserId().equals(viewerId) || !(post.isHidden() || blocked.contains(post.getUserId())))
+                .collect(Collectors.toMap(FeedPost::getId, Function.identity()));
     }
 
     /**

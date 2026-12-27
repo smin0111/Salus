@@ -27,6 +27,12 @@ const STATUS_LABELS = { OPEN: '미처리', RESOLVED: '처리(숨김)', DISMISSED
 
 const ACTION_LABELS = { HIDE: '숨김', UNHIDE: '숨김 해제', DISMISS: '기각' };
 
+// 가장 오래된 미처리 신고가 기다린 날 수. 하루가 안 됐거나 시각을 읽을 수 없으면 표시하지 않습니다.
+const waitedDays = (value) => {
+    const days = Math.floor((Date.now() - new Date(value).getTime()) / 86400000);
+    return days > 0 ? days : 0;
+};
+
 const formatTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '-');
 
 /**
@@ -239,11 +245,12 @@ const Moderation = ({ adminToken, onAuthError }) => {
                                 <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                                     <strong>{TYPE_LABELS[item.targetType]} #{item.targetId}</strong>
                                     {item.priority && <Badge tone="danger">우선</Badge>}
-                                    {item.longOpen && <Badge tone="warning">30일 이상</Badge>}
+                                    {waitedDays(item.oldestAt) > 0 && <Badge tone={item.longOpen ? 'warning' : undefined}>{waitedDays(item.oldestAt)}일째</Badge>}
+                                    {item.handledCount > 0 && <Badge tone="warning">재신고</Badge>}
                                     <Badge>{STATE_LABELS[item.targetState] || item.targetState}</Badge>
                                 </div>
                                 <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                                    미처리 {item.openCount}건 · 가장 오래된 신고 {formatTime(item.oldestAt)}
+                                    미처리 {item.openCount}건{item.handledCount > 0 ? ` · 이전 처리 ${item.handledCount}건` : ''} · 가장 오래된 신고 {formatTime(item.oldestAt)}
                                 </div>
                                 <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
                                     {Object.entries(item.reasons || {}).map(([reason, count]) => `${REASON_LABELS[reason] || reason} ${count}`).join(' · ')}
@@ -263,6 +270,12 @@ const Moderation = ({ adminToken, onAuthError }) => {
                                 <h3>{TYPE_LABELS[detail.targetType]} #{detail.targetId}</h3>
                                 <Badge>{STATE_LABELS[detail.targetState] || detail.targetState}</Badge>
                             </div>
+
+                            {detail.authorHiddenCount > 0 && (
+                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+                                    같은 작성자의 다른 글·댓글 {detail.authorHiddenCount}건이 지금 숨김 상태입니다. 참고용이며 이 신고는 내용으로 따로 판단하세요.
+                                </span>
+                            )}
 
                             <Section title="지금 내용">
                                 {detail.current ? <Snapshot value={detail.current} /> : <span style={{ color: 'var(--text-secondary)' }}>내용이 없습니다(삭제됨).</span>}
@@ -336,20 +349,68 @@ const Section = ({ title, children }) => (
     </div>
 );
 
-// 공개 필드만 담긴 복사본(제목·본문·재료·출처 등)을 그대로 보여 줍니다.
+const asList = (value) => (Array.isArray(value) ? value : []);
+
+// 신고 내용은 회원이 쓴 글이라 글자로만 보여 줍니다. 출처 주소도 누를 수 있는 링크로 만들지 않습니다.
+const sourceText = (source) => (typeof source === 'string' ? source
+    : [source?.title, source?.url].filter(Boolean).join(' · ') || JSON.stringify(source));
+
+/**
+ * 공개 필드만 담긴 복사본(제목·본문·재료·출처 등)을 읽기 쉬운 글로 보여 줍니다.
+ * 여기서 다루지 않는 값이 빠져 보이지 않도록 원본 데이터는 접어서 함께 둡니다.
+ */
 const Snapshot = ({ value }) => (
-    <pre style={{
-        whiteSpace: 'pre-wrap',
-        wordBreak: 'break-word',
+    <div style={{
         background: 'var(--surface-alt)',
         border: '1px solid var(--border)',
         borderRadius: 'var(--radius-sm)',
-        padding: '0.6rem',
-        fontSize: '0.8rem',
-        maxHeight: '260px',
+        padding: '0.8rem',
+        fontSize: '0.9rem',
+        lineHeight: 1.6,
+        maxHeight: '420px',
         overflow: 'auto',
-    }}>{JSON.stringify(value, null, 2)}</pre>
+        overflowWrap: 'anywhere',
+    }}>
+        {value.type === 'FEED_COMMENT' ? (
+            <p style={{ whiteSpace: 'pre-wrap' }}>{value.content ?? '내용이 없습니다(삭제됨).'}</p>
+        ) : (
+            <>
+                <strong style={{ fontSize: '1rem' }}>{value.title || '제목 없음'}</strong>
+                <Field label="공개 메모" text={value.note} />
+                <Field label="설명" text={value.description} />
+                <Field label="재료" lines={asList(value.ingredients)} />
+                {value.stepsPublic === false
+                    ? <Field label="조리 순서" text="작성자가 공개하지 않았습니다." />
+                    : <Field label="조리 순서" lines={asList(value.steps)} ordered
+                        text={asList(value.steps).length ? undefined : '순서가 없거나 읽지 못했습니다. 원본 데이터를 확인하세요.'} />}
+                <Field label="출처" lines={asList(value.sources).map(sourceText)} />
+            </>
+        )}
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '8px' }}>
+            {value.authorName || '작성자 정보 없음'} · {formatTime(value.createdAt)}
+            {value.type === 'FEED_COMMENT' && value.postId ? ` · 공유 레시피 #${value.postId}에 단 댓글` : ''}
+        </p>
+        <details style={{ marginTop: '6px' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>원본 데이터</summary>
+            <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.75rem', marginTop: '6px' }}>{JSON.stringify(value, null, 2)}</pre>
+        </details>
+    </div>
 );
+
+const Field = ({ label, text, lines, ordered }) => {
+    if (!text && !(lines && lines.length)) return null;
+    const List = ordered ? 'ol' : 'ul';
+    return (
+        <div style={{ marginTop: '8px' }}>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{label}</div>
+            {text
+                ? <p style={{ whiteSpace: 'pre-wrap' }}>{text}</p>
+                : <List style={{ paddingLeft: '1.2rem' }}>{lines.map((line, index) => (
+                    <li key={index}>{typeof line === 'string' ? line : JSON.stringify(line)}</li>
+                ))}</List>}
+        </div>
+    );
+};
 
 const Badge = ({ tone, children }) => {
     const colors = {

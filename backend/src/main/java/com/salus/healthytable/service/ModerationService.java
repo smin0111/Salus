@@ -71,7 +71,7 @@ public class ModerationService {
                 .map(row -> new ModerationDto.QueueItem(row.getTargetType(), row.getTargetId(), row.getOpenCount(),
                         row.getOpenCount() >= PRIORITY_REPORTS, row.getOldestAt().isBefore(longOpenBefore),
                         row.getOldestAt(), row.getLastReportId(), reasons(row.getTargetType(), row.getTargetId()),
-                        state(row.getTargetType(), row.getTargetId())))
+                        state(row.getTargetType(), row.getTargetId()), row.getHandledCount()))
                 .sorted(Comparator.comparing((ModerationDto.QueueItem item) -> !item.priority())
                         .thenComparing(ModerationDto.QueueItem::oldestAt))
                 .limit(MAX_QUEUE)
@@ -97,7 +97,8 @@ public class ModerationService {
                         report.getPurgedAt() != null)).toList(),
                 actions.stream().map(action -> new ModerationDto.Action(action.getId(), action.getAdminId(), action.getAction(),
                         action.getNote(), action.getReportCutoffId(), action.getResolvedCount(), action.getCreatedAt(),
-                        action.getNotePurgedAt() != null)).toList());
+                        action.getNotePurgedAt() != null)).toList(),
+                authorHiddenCount(type, id));
     }
 
     /**
@@ -138,6 +139,9 @@ public class ModerationService {
                 if (ModerationAction.HIDE.equals(request.action())) target.hide(now); else target.unhide();
             }
         }
+        // 대상이 지워져 잠글 행이 없으면 동시 조치가 신고 인덱스에서 서로를 기다리다 교착될 수 있습니다.
+        // 같은 대상의 조치는 언제나 첫 신고 행부터 잠가 차례로 처리합니다.
+        reportRepository.lockRow(reportRepository.findFirstId(type, id));
         // 2) 기준 ID 이하의 미처리 신고를 ID 순서로 잠급니다(대상이 없어도 같은 순서라 동시 조치가 같은 신고를 두 번 처리하지 않음).
         List<FeedReport> reports = reportRepository.lockOpenUpTo(type, id, request.reportCutoffId());
         // 3) 감사 기록을 저장하고(한 번만 쓰고 고치지 않음), 4) 잠근 신고를 그 조치로 처리합니다. 모두 같은 트랜잭션입니다.
@@ -165,6 +169,13 @@ public class ModerationService {
         return commentRepository.findById(id)
                 .map(comment -> !comment.isActive() ? STATE_DELETED_BY_AUTHOR : comment.isHidden() ? STATE_HIDDEN : STATE_PUBLIC)
                 .orElse(STATE_REMOVED);
+    }
+
+    private Long authorHiddenCount(String type, Long id) {
+        Optional<Long> authorId = FeedReportService.FEED_POST.equals(type)
+                ? postRepository.findById(id).map(FeedPost::getUserId)
+                : commentRepository.findById(id).map(FeedComment::getUserId);
+        return authorId.map(author -> reportRepository.countOtherHiddenByAuthor(author, type, id)).orElse(null);
     }
 
     // 관리자 화면의 지금 내용(공개 필드 기준, 숨김이어도 표시). 작성자가 지운 댓글은 본문이 없습니다.
