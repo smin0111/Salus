@@ -19,6 +19,7 @@ import com.salus.healthytable.repository.HealthProfileRepository;
 import com.salus.healthytable.repository.RecipeRepository;
 import com.salus.healthytable.repository.SearchCacheRepository;
 import com.salus.healthytable.repository.UserRepository;
+import com.salus.healthytable.service.cooking.CookingInfoService;
 import com.salus.healthytable.service.ingredient.IngredientInfoService;
 import com.salus.healthytable.service.recipeagent.KnownWebDishLookup;
 import com.salus.healthytable.service.recipeagent.RecipeAgentOrchestrator;
@@ -98,6 +99,7 @@ class ChatServiceSafetyTest {
     private final ApprovedRecipeService approvedRecipeService = mock(ApprovedRecipeService.class);
     private final KnownWebDishLookup knownWebDishLookup = mock(KnownWebDishLookup.class);
     private final IngredientInfoService ingredientInfoService = mock(IngredientInfoService.class);
+    private final CookingInfoService cookingInfoService = mock(CookingInfoService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-07-05T15:30:00Z"), ZoneId.of("Asia/Seoul"));
 
     private final RecipeResponseSanitizer recipeResponseSanitizer = new RecipeResponseSanitizer();
@@ -182,6 +184,7 @@ class ChatServiceSafetyTest {
             knownWebDishLookup,
             chatRecipeCardService,
             ingredientInfoService,
+            cookingInfoService,
             recipeContinuityService);
 
     // 기본 설정: 식약처 공식 레시피 검색은 결과 없음으로 두어 웹 검색 경로를 타게 합니다.
@@ -1811,6 +1814,106 @@ class ChatServiceSafetyTest {
                 .contains("새우젓은 새우로 담근 젓갈이다.");
         assertThat(response.getIngredientInfo()).isSameAs(info);
         verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
+    }
+
+    // 요리 상식 질문은 일반 대화 LLM 대신 공공기관 자료의 원문으로 답하고, 등록 알레르기 주의 문구는 그대로 붙습니다.
+    @Test
+    void cookingKnowledgeQuestionUsesPublicSourceInsteadOfGeneralChat() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("땅콩은 어떻게 보관해?");
+        request.setHealthProfile(new ChatDto.HealthProfileContext(
+                List.of("땅콩"), List.of(), List.of(), List.of(), List.of()));
+        when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.GENERAL_CHAT);
+        ChatDto.IngredientInfo info = new ChatDto.IngredientInfo(List.of(new ChatDto.IngredientInfoItem(
+                null, "제목", "https://www.korea.kr/1", "PUBLIC_DATA", "식품의약품안전처")), "공공누리 제1유형(출처표시)");
+        when(cookingInfoService.answer("땅콩은 어떻게 보관해?")).thenReturn(Optional.of(
+                new CookingInfoService.Answer("- 견과류와 땅콩 등은 밀봉해 보관한다.", info)));
+
+        ChatDto.Response response = chatService.processChat(Optional.empty(), request).block();
+
+        assertThat(response.getReply()).startsWith("질문에 확인된 알레르기(땅콩)와 관련된 재료가 있어요.")
+                .endsWith("- 견과류와 땅콩 등은 밀봉해 보관한다.");
+        assertThat(response.getIngredientInfo()).isSameAs(info);
+        verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
+    }
+
+    // 고정 문구와 자료 원문은 질문의 재료를 되풀이하지 않습니다. 답변만 검사하면 새우 알레르기 안내가 빠집니다(2026-12-27 화면 확인).
+    @Test
+    void cookingAnswerThatDoesNotRepeatTheIngredientStillWarnsAboutRegisteredAllergy() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("김치찌개에 새우 넣어도 돼?");
+        request.setHealthProfile(new ChatDto.HealthProfileContext(
+                List.of("새우"), List.of(), List.of(), List.of(), List.of()));
+        when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.GENERAL_CHAT);
+        when(cookingInfoService.answer("김치찌개에 새우 넣어도 돼?")).thenReturn(Optional.of(
+                new CookingInfoService.Answer("확실하지 않아요.", null)));
+
+        String reply = chatService.processChat(Optional.empty(), request).block().getReply();
+
+        assertThat(reply).startsWith("질문에 확인된 알레르기(새우)와 관련된 재료가 있어요. 드시지 않는 것을 권해요.")
+                .contains("김치").endsWith("확실하지 않아요.");
+    }
+
+    // 섭취 여부는 여전히 판단하지 않고, 보관 자료만 뒤에 붙입니다.
+    @Test
+    void eatingPermissionQuestionKeepsNoJudgementAndAddsPublicReference() {
+        ChatDto.Request request = new ChatDto.Request();
+        request.setMessage("상온에 밤새 둔 치킨 먹어도 돼?");
+        when(cookingInfoService.reference("상온에 밤새 둔 치킨 먹어도 돼?")).thenReturn(Optional.of(
+                new CookingInfoService.Answer("- 밤 사이 상온에 보관하지 않는 것이 좋다.", null)));
+
+        ChatDto.Response response = chatService.processChat(Optional.empty(), request).block();
+
+        assertThat(response.getReply()).startsWith("Salus는 먹어도 되는지 판단하지 않아요.")
+                .endsWith("- 밤 사이 상온에 보관하지 않는 것이 좋다.");
+    }
+
+    // 먹고 아프다는 말에 '레시피'나 '먹어도 돼'가 섞여도 병원 안내가 먼저 나가고, 알레르기 안내도 빠지지 않습니다.
+    @Test
+    void illnessAfterEatingIsAnsweredBeforeRecipeAndPermissionRoutes() {
+        when(chatIntentClassifier.classify(anyString())).thenReturn(ChatIntentClassifier.ChatIntent.RECIPE_REQUEST);
+        CookingInfoService.Answer help = new CookingInfoService.Answer("바로 119에 연락하세요.",
+                new ChatDto.IngredientInfo(List.of(), "공공누리 제1유형(출처표시)"));
+        when(cookingInfoService.illnessHelp(anyString())).thenReturn(Optional.of(help));
+        ChatDto.Request recipe = new ChatDto.Request();
+        recipe.setMessage("레시피대로 만들어서 먹었는데 배가 너무 아파요");
+        ChatDto.Request permission = new ChatDto.Request();
+        permission.setMessage("새우 먹고 토했는데 땅콩 먹어도 돼?");
+        permission.setHealthProfile(new ChatDto.HealthProfileContext(
+                List.of("땅콩"), List.of(), List.of(), List.of(), List.of()));
+
+        ChatDto.Response response = chatService.processChat(Optional.empty(), recipe).block();
+
+        assertThat(response.getReply()).isEqualTo("바로 119에 연락하세요.");
+        assertThat(response.getIngredientInfo()).isSameAs(help.info());
+        assertThat(chatService.processChat(Optional.empty(), permission).block().getReply())
+                .startsWith("바로 119에 연락하세요.").contains("확인된 알레르기(땅콩)");
+        ChatDto.Request swelling = new ChatDto.Request();
+        swelling.setMessage("새우 먹고 입술이 부었어");
+        swelling.setHealthProfile(new ChatDto.HealthProfileContext(
+                List.of("새우"), List.of(), List.of(), List.of(), List.of()));
+        when(cookingInfoService.illnessHelp("새우 먹고 입술이 부었어")).thenReturn(Optional.of(
+                new CookingInfoService.Answer("바로 119에 연락하세요.\n\n- 자료\n\n출처: 기관", help.info())));
+        assertThat(chatService.processChat(Optional.empty(), swelling).block().getReply())
+                .startsWith("바로 119에 연락하세요.\n\n질문에 확인된 알레르기(새우)와 관련된 재료가 있어요.")
+                .endsWith("- 자료\n\n출처: 기관");
+        verify(cookingInfoService, never()).answer(anyString());
+        verify(llmService, never()).getChatResponse(any(LlmService.Task.class), anyString(), any());
+    }
+
+    @Test
+    void publicReferenceIsNotAddedWhenFoodConflictsWithAllergyOrQuestionIsAboutMedication() {
+        ChatDto.Request allergy = new ChatDto.Request();
+        allergy.setMessage("상온에 둔 땅콩 먹어도 돼?");
+        allergy.setHealthProfile(new ChatDto.HealthProfileContext(
+                List.of("땅콩"), List.of(), List.of(), List.of(), List.of()));
+        ChatDto.Request medication = new ChatDto.Request();
+        medication.setMessage("혈압약 먹는데 상온에 둔 우유 먹어도 돼?");
+
+        assertThat(chatService.processChat(Optional.empty(), allergy).block().getReply()).contains("확인된 알레르기(땅콩)");
+        assertThat(chatService.processChat(Optional.empty(), medication).block().getReply()).contains("의사나 약사");
+        verify(cookingInfoService, never()).reference(anyString());
+        verify(cookingInfoService, never()).answer(anyString());
     }
 
     // "땅콩 먹어도 돼?"는 일반 대화 LLM에 보내지 않습니다(LLM이 "대부분 괜찮아요"라고 답함, 2026-11-01).

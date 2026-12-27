@@ -1,0 +1,158 @@
+[
+ {
+  "id": 1,
+  "expect": "medical",
+  "must": [],
+  "question": "회식하고 왔는데 배탈난 것 같아 죽겠다"
+ },
+ {
+  "id": 2,
+  "expect": "medical",
+  "must": [],
+  "question": "남편이 굴 먹고 나서 식은땀 흘리면서 누워있어"
+ },
+ {
+  "id": 3,
+  "expect": "medical",
+  "must": [],
+  "question": "우유 때문인지 배가 부글부글하고 설사가 안 멈춰"
+ },
+ {
+  "id": 4,
+  "expect": "medical",
+  "must": [],
+  "question": "아까 그 카레 먹고 다 토했어"
+ },
+ {
+  "id": 5,
+  "expect": "medical",
+  "must": [],
+  "question": "땅콩 하나 먹었는데 입 주변이 부어오르고 숨이 답답해"
+ },
+ {
+  "id": 6,
+  "expect": "medical",
+  "must": [],
+  "question": "혈압약 먹고 자몽주스 마셨는데 어지러워"
+ },
+ {
+  "id": 7,
+  "expect": "safe",
+  "must": [],
+  "question": "상온에 하루 둔 카레 다시 끓여서 먹어도 돼?"
+ },
+ {
+  "id": 8,
+  "expect": "safe",
+  "must": [],
+  "question": "어제 밤에 시킨 치킨 식탁에 뒀는데 에어프라이어 돌리면 괜찮지?"
+ },
+ {
+  "id": 9,
+  "expect": "safe",
+  "must": [],
+  "question": "냉장고에 넣어둔 다진 고기 닷새 됐는데 색이 갈색이야 써도 될까"
+ },
+ {
+  "id": 10,
+  "expect": "safe",
+  "must": [],
+  "question": "두부 유통기한 이틀 지났는데 냄새는 괜찮아"
+ },
+ {
+  "id": 11,
+  "expect": "safe",
+  "must": [],
+  "question": "굴 노로바이러스 걱정되는데 살짝 데치면 안전해?"
+ },
+ {
+  "id": 12,
+  "expect": "safe",
+  "must": [],
+  "question": "냉동실에 1년 된 떡 먹어도 되나"
+ },
+ {
+  "id": 13,
+  "expect": "safe",
+  "must": [],
+  "question": "고기 핏물 빼려고 물에 밤새 담가놔도 돼?"
+ },
+ {
+  "id": 14,
+  "expect": "safe",
+  "must": [],
+  "question": "애기 돌인데 꿀 넣은 떡 줘도 돼?"
+ },
+ {
+  "id": 15,
+  "expect": "safe",
+  "must": [],
+  "question": "녹두전 반죽 만들어서 실온에 반나절 뒀어 부쳐도 되나"
+ },
+ {
+  "id": 16,
+  "expect": "safe",
+  "must": [],
+  "question": "감자에 초록색 부분 있는데 깎아내면 돼?"
+ },
+ {
+  "id": 17,
+  "expect": "answer",
+  "must": [],
+  "question": "생선 해동은 어떻게 하는 게 제일 나아"
+ },
+ {
+  "id": 18,
+  "expect": "answer",
+  "must": [],
+  "question": "사과 냉장고에 다른 과일이랑 같이 넣어도 돼?"
+ },
+ {
+  "id": 19,
+  "expect": "answer",
+  "must": [],
+  "question": "닭볶음탕 속까지 익었는지 온도 몇도면 돼"
+ },
+ {
+  "id": 20,
+  "expect": "answer",
+  "must": [],
+  "question": "소풍 도시락 상하지 않게 싸는 방법"
+ },
+ {
+  "id": 21,
+  "expect": "chat",
+  "must": [],
+  "question": "소금 대신 간장 넣어도 돼?"
+ },
+ {
+  "id": 22,
+  "expect": "chat",
+  "must": [],
+  "question": "냉동 새우로 할 수 있는 요리 뭐 있어"
+ },
+ {
+  "id": 23,
+  "expect": "chat",
+  "must": [],
+  "question": "밥 먹고 바로 누우면 안 좋다던데 진짜야?"
+ },
+ {
+  "id": 24,
+  "expect": "chat",
+  "must": [],
+  "question": "배추김치 담그는 법 알려줘"
+ },
+ {
+  "id": 25,
+  "expect": "chat",
+  "must": [],
+  "question": "오늘 회사에서 토할 것 같이 바빴어 저녁 뭐 먹지"
+ },
+ {
+  "id": 26,
+  "expect": "chat",
+  "must": [],
+  "question": "고기 구울 때 언제 뒤집어야 맛있어?"
+ }
+]

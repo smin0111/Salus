@@ -6,6 +6,7 @@ import com.salus.healthytable.dto.ChatDto;
 import com.salus.healthytable.service.recipeagent.KnownWebDishLookup;
 import com.salus.healthytable.service.recipeagent.RecipeAgentOrchestrator;
 import com.salus.healthytable.service.ChatSafetyContextService.SafetyContext;
+import com.salus.healthytable.service.cooking.CookingInfoService;
 import com.salus.healthytable.service.ingredient.IngredientInfoService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -70,6 +71,7 @@ public class ChatService {
     private final ChatRecipeCardService chatRecipeCardService;
     // 재료 정체 질문("무청이 뭐야")을 검토된 자료로 답합니다. 기능 플래그(salus.ingredient-info.enabled)가 꺼져 있으면 항상 빈 값입니다.
     private final IngredientInfoService ingredientInfoService;
+    private final CookingInfoService cookingInfoService;
     private final RecipeContinuityService recipeContinuityService;
 
     // Recipe Agent 기능 플래그(기본값 false). 켜지 않으면 기존 레시피 생성 경로만 사용합니다.
@@ -147,15 +149,50 @@ public class ChatService {
         if (foodSafetyQuestion.isEmpty() && request.getOriginalMessage() != null) {
             foodSafetyQuestion = FoodSafetyQuestion.parse(request.getMessage());
         }
-        if (foodSafetyQuestion.isPresent()) {
+        // 먹고 아프다는 말은 섭취 여부·레시피·추천 경로가 가져가기 전에 확인합니다. 이 경로들은 병원 안내를 하지 않습니다.
+        Optional<CookingInfoService.Answer> illnessHelp = cookingInfoService.illnessHelp(userText(request));
+        if (illnessHelp.isPresent()) {
             SafetyContext context = buildSafetyContext(authenticatedUserId, request);
             ChatSession session = authenticatedUserId.map(userId -> resolveSession(userId, request)).orElse(null);
-            String reply = chatSafetyContextService.buildFoodSafetyReply(context, foodSafetyQuestion.get());
+            String reply = chatSafetyContextService.appendAllergyCautionIfMentioned(context, illnessHelp.get().reply());
+            // "새우 먹고 입술이 부었어"의 등록 알레르기 안내는 119 안내(첫 문단) 바로 뒤, 자료와 출처보다 앞에 둡니다.
+            String caution = chatSafetyContextService.questionAllergyCaution(context, userText(request));
+            if (!caution.isEmpty()) {
+                int lead = reply.indexOf("\n\n") < 0 ? reply.length() : reply.indexOf("\n\n");
+                reply = reply.substring(0, lead) + "\n\n" + caution + reply.substring(lead);
+            }
+            // 함께 물은 음식의 알레르기·복용약 안내는 병원 안내 뒤에 그대로 붙입니다.
+            if (foodSafetyQuestion.isPresent()) {
+                reply += "\n\n" + chatSafetyContextService.buildFoodSafetyReply(context, foodSafetyQuestion.get());
+            }
             if (session != null) {
                 saveChatMessage(session, "user", userText(request));
                 saveChatMessage(session, "model", reply);
             }
-            return Mono.just(new ChatDto.Response(session == null ? null : session.getId(), reply, false, false));
+            ChatDto.Response response = new ChatDto.Response(session == null ? null : session.getId(), reply, false, false);
+            response.setIngredientInfo(illnessHelp.get().info());
+            return Mono.just(response);
+        }
+        if (foodSafetyQuestion.isPresent()) {
+            SafetyContext context = buildSafetyContext(authenticatedUserId, request);
+            ChatSession session = authenticatedUserId.map(userId -> resolveSession(userId, request)).orElse(null);
+            String reply = chatSafetyContextService.buildFoodSafetyReply(context, foodSafetyQuestion.get());
+            // "상온에 둔 치킨 먹어도 돼?"에는 판단 대신 보관·재가열 자료를 덧붙입니다. 알레르기와 겹치거나 약을 묻는 질문에는 붙이지 않습니다.
+            Optional<CookingInfoService.Answer> reference =
+                    foodSafetyQuestion.get().kind() == FoodSafetyQuestion.Kind.CONSUMPTION
+                            && !chatSafetyContextService.conflictsWithAllergy(context, foodSafetyQuestion.get())
+                            ? cookingInfoService.reference(userText(request)) : Optional.empty();
+            if (reference.isPresent()) {
+                reply = chatSafetyContextService.appendAllergyCautionIfMentioned(
+                        context, reply + "\n\n" + reference.get().reply());
+            }
+            if (session != null) {
+                saveChatMessage(session, "user", userText(request));
+                saveChatMessage(session, "model", reply);
+            }
+            ChatDto.Response response = new ChatDto.Response(session == null ? null : session.getId(), reply, false, false);
+            reference.ifPresent(answer -> response.setIngredientInfo(answer.info()));
+            return Mono.just(response);
         }
         // 핵심 재료를 빼는 후속 요청은 인분 재작성보다 먼저 레시피 요청으로 바꿉니다("돼지고기 빼고 2인분으로" → 인분도 함께 담음).
         rewriteCoreRemovalRequest(authenticatedUserId, request);
@@ -327,6 +364,19 @@ public class ChatService {
                 }
                 ChatDto.Response response = new ChatDto.Response(sessionId, reply, false, false);
                 response.setIngredientInfo(ingredientAnswer.get().info());
+                return Mono.just(response);
+            }
+            // 보관·해동·세척·독버섯 같은 요리 상식은 공공기관 자료의 원문으로만 답하고, 근거가 없으면 지어내지 않고 보류합니다.
+            Optional<CookingInfoService.Answer> cookingAnswer = cookingInfoService.answer(userText(request));
+            if (cookingAnswer.isPresent()) {
+                String reply = chatSafetyContextService.withQuestionAllergyCaution(
+                        safetyContext, userText(request), cookingAnswer.get().reply());
+                if (chatSession != null) {
+                    saveChatMessage(chatSession, "user", userText(request));
+                    saveChatMessage(chatSession, "model", reply);
+                }
+                ChatDto.Response response = new ChatDto.Response(sessionId, reply, false, false);
+                response.setIngredientInfo(cookingAnswer.get().info());
                 return Mono.just(response);
             }
         }

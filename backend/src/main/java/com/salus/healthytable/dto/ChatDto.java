@@ -79,7 +79,7 @@ public class ChatDto {
         // 이번 요청으로 식단 캘린더에 저장되었는지 여부
         private boolean mealSaved;
         private RecipeCard recipe;
-        // 재료 정보 답변일 때 출처(검토된 자료의 문서 제목·링크). 다른 답변에서는 null입니다.
+        // 재료 정보·요리 상식 답변일 때 출처(검토된 자료의 문서 제목·링크). 다른 답변에서는 null입니다.
         private IngredientInfo ingredientInfo;
         private Long cookingFeedbackProposalId;
         private Boolean cookingFeedbackCanSaveCooked;
@@ -144,7 +144,14 @@ public class ChatDto {
         private String title;
         private String url;
         // NAME(같은 제목) / RELATED_NAMED·TEXT_NAMED(본문이 그 이름을 직접 부름) / RELATED(넘겨주기만 있음, 같은 것이라는 근거 아님)
+        // / PUBLIC_DATA(요리 상식 답변의 공공기관 자료, 이때 asked는 null)
         private String basis;
+        // 자료를 낸 곳. 위키백과 자료면 null입니다.
+        private String publisher;
+
+        public IngredientInfoItem(String asked, String title, String url, String basis) {
+            this(asked, title, url, basis, null);
+        }
     }
 
     /** 채팅 화면에 표시할 구조화된 레시피 카드입니다. */

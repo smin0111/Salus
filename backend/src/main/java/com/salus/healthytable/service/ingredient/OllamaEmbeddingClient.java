@@ -71,7 +71,7 @@ public class OllamaEmbeddingClient {
         }
     }
 
-    static double cosine(float[] a, float[] b) {
+    public static double cosine(float[] a, float[] b) {
         if (a.length != b.length || a.length == 0) {
             return 0;
         }

@@ -29,7 +29,7 @@ import ChatHistorySidebar from '../components/ChatHistorySidebar';
  * 사용자가 메시지를 보내면 백엔드(POST /api/chat/message)가 건강 프로필을 반영해 답변하고,
  * 레시피가 포함되면 답변 본문에 재료와 조리 순서를 보여 줍니다. 로그인 사용자는 대화 세션 관리, 음성 읽기(TTS), 식단 저장을 쓸 수 있습니다.
  */
-// 재료 정보 답변 본문 끝의 "출처: 위키백과 「…」 일부 발췌 (…)"와 그 아래 주소 줄을 화면 표시에서만 뺍니다.
+// 재료 정보·요리 상식 답변 본문 끝의 "출처: 위키백과 「…」 일부 발췌 (…)"와 그 아래 주소 줄을 화면 표시에서만 뺍니다.
 // 뒤에 알레르기 주의 문구가 붙어 있어도 출처 묶음만 뺍니다. 주소 줄은 http(s)로 시작하는 줄만 봅니다
 // (공백 없는 아무 줄이나 지우면 바로 아래 주의 문구가 사라질 수 있음).
 const stripIngredientSourceLines = (text) => (text || '').replace(/\n\n출처: [^\n]*(?:\n(?=https?:\/\/)[^\s]+(?=\n|$))*/, '');
@@ -57,7 +57,7 @@ const IngredientSourceList = ({ items, sourceLabel }) => (
                 <Ionicons name="link-outline" size={14} color={colors.primary} />
                 <View style={styles.recipeSourceTextGroup}>
                     <Text style={[styles.recipeSourceTitle, styles.recipeSourceLink]} numberOfLines={1}>
-                        위키백과 「{source.title}」
+                        {source.publisher || '위키백과'} 「{source.title}」
                     </Text>
                     {source.asked && source.asked !== source.title && (
                         <Text style={styles.recipeSourceBadge}>‘{source.asked}’{withRo(source.asked)} 찾은 문서</Text>

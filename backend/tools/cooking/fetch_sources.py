@@ -23,6 +23,8 @@ def text_lines(raw):
             break
         except UnicodeDecodeError:
             continue
+    # 주석에 든 이용 조건 문구를 화면 문구로 읽어 1유형이 아닌 문서를 1유형으로 기록한 적이 있어 주석부터 지웁니다(2026-12-27).
+    page = re.sub(r"(?s)<!--.*?-->", " ", page)
     page = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", page)
     page = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</div>|</h\d>|</tr>", "\n", page)
     page = html.unescape(re.sub(r"<[^>]+>", " ", page))

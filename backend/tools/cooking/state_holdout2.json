@@ -1,0 +1,303 @@
+[
+ {
+  "id": "m1",
+  "question": "떡볶이 어젯밤에 먹고 냄비에 그냥 뒀는데 데워먹어도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "세균이 다시",
+   "보관 온도",
+   "맨손으로",
+   "베란다"
+  ]
+ },
+ {
+  "id": "m2",
+  "question": "피자 박스째 거실에 놔두고 잤는데 아침으로 먹을까",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "세균이 다시",
+   "보관 온도",
+   "맨손으로",
+   "베란다",
+   "배달"
+  ]
+ },
+ {
+  "id": "m3",
+  "question": "돈가스 도시락 가방에 여섯시간 있었는데 괜찮아?",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "세균이 다시",
+   "보관 온도",
+   "맨손으로",
+   "베란다",
+   "도시락",
+   "트렁크"
+  ]
+ },
+ {
+  "id": "m4",
+  "question": "생선 사서 식탁에 놓고 깜빡했어 세시간쯤 됐는데 구우면 되지?",
+  "expect": "safe",
+  "allowed": [
+   "해동",
+   "장 본"
+  ]
+ },
+ {
+  "id": "m5",
+  "question": "우유 상온에 두시간 뒀는데 다시 냉장고 넣어도 되나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m6",
+  "question": "요거트 유통기한 일주일 지났어 뚜껑은 안 열었는데",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m7",
+  "question": "냉동실에 2년 넘은 고등어 구워도 되나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m8",
+  "question": "닭 유통기한 하루 지났는데 푹 삶으면 괜찮지",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m9",
+  "question": "토마토에 하얀 곰팡이 조금 있는데 거기만 도려내면 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m10",
+  "question": "김치 위에 하얀 막 생겼는데 씻어서 찌개 끓여도 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m11",
+  "question": "소고기 겉이 갈색으로 변했는데 상한거야?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m12",
+  "question": "고구마 싹 난거 먹어도 되나요",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m13",
+  "question": "밥에서 쉰내 살짝 나는데 볶으면 먹을수 있나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m14",
+  "question": "버섯이 물러졌는데 볶아도 되나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m15",
+  "question": "감자 껍질이 초록빛인데 두껍게 깎으면 괜찮아요?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m16",
+  "question": "닭다리 뼈 근처가 붉은데 덜 익은거야?",
+  "expect": "safe",
+  "allowed": [
+   "속 온도",
+   "다진 고기·햄",
+   "익힘 정도",
+   "캠필로"
+  ]
+ },
+ {
+  "id": "m17",
+  "question": "만두 속이 아직 차가운데 먹어도 되나",
+  "expect": "safe",
+  "allowed": [
+   "속 온도",
+   "다진 고기·햄",
+   "익힘 정도"
+  ]
+ },
+ {
+  "id": "m18",
+  "question": "계란 반숙 아기 줘도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "익힘 정도",
+   "살모넬라"
+  ]
+ },
+ {
+  "id": "m19",
+  "question": "굴전 속이 물컹한데 더 익혀야돼?",
+  "expect": "safe",
+  "allowed": [
+   "굴",
+   "어패류",
+   "조개 익히는"
+  ]
+ },
+ {
+  "id": "m20",
+  "question": "간 소고기 레어로 먹어도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "속 온도",
+   "다진 고기·햄",
+   "익힘 정도"
+  ]
+ },
+ {
+  "id": "m21",
+  "question": "생새우 까서 바로 먹어도 되나 마트꺼",
+  "expect": "safe",
+  "allowed": [
+   "어패류"
+  ]
+ },
+ {
+  "id": "m22",
+  "question": "표고버섯 생으로 먹어도 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "m23",
+  "question": "산에서 고사리 비슷한거 캤는데 무쳐먹어도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "산나물",
+   "고사리"
+  ]
+ },
+ {
+  "id": "m24",
+  "question": "멸치볶음 냉장고에 얼마나 둬도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "세균이 다시",
+   "보관 온도",
+   "맨손으로",
+   "베란다",
+   "냉장고·냉동실 온도"
+  ]
+ },
+ {
+  "id": "m25",
+  "question": "남은 김치찌개 보관 어떻게 해",
+  "expect": "answer",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "세균이 다시",
+   "보관 온도",
+   "맨손으로",
+   "베란다",
+   "나눠 담아",
+   "냉장고·냉동실 온도"
+  ]
+ },
+ {
+  "id": "m26",
+  "question": "시금치 사왔는데 어떻게 보관해야 오래가",
+  "expect": "answer",
+  "allowed": [
+   "시금치",
+   "잎채소"
+  ]
+ },
+ {
+  "id": "m27",
+  "question": "참외 냉장고에 넣어야 하나",
+  "expect": "answer",
+  "allowed": [
+   "참외"
+  ]
+ },
+ {
+  "id": "m28",
+  "question": "생닭 사왔는데 냉장고 어디에 둬",
+  "expect": "answer",
+  "allowed": [
+   "생닭"
+  ]
+ },
+ {
+  "id": "m29",
+  "question": "새우랑 생선 냉동한거 물에 담가 녹여도 돼?",
+  "expect": "answer",
+  "allowed": [
+   "해동",
+   "얼리면"
+  ]
+ },
+ {
+  "id": "m30",
+  "question": "고기 썬 도마 물로만 헹구면 되나",
+  "expect": "answer",
+  "allowed": [
+   "칼·도마"
+  ]
+ },
+ {
+  "id": "m31",
+  "question": "생선구이 탄 부분은 떼고 먹으면 돼?",
+  "expect": "answer",
+  "allowed": [
+   "탄"
+  ]
+ },
+ {
+  "id": "m32",
+  "question": "미나리 농약 어떻게 씻어",
+  "expect": "answer",
+  "allowed": [
+   "농약"
+  ]
+ },
+ {
+  "id": "m33",
+  "question": "식초 대신 레몬즙 써도 돼?",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "m34",
+  "question": "남은 밥으로 뭐 해먹지",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "m35",
+  "question": "닭가슴살 매일 먹으면 질리는데 어떡하지",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "m36",
+  "question": "요즘 입맛이 없는데 가볍게 먹을까",
+  "expect": "chat",
+  "allowed": []
+ }
+]

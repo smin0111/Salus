@@ -1,0 +1,342 @@
+[
+ {
+  "id": "n1",
+  "question": "어제 만든 잡채 식탁 위에 그냥 뒀는데 볶아서 먹을까",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "맨손"
+  ]
+ },
+ {
+  "id": "n2",
+  "question": "점심에 먹다 남은 짜장면 저녁까지 밖에 뒀어 먹어도 되나",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면"
+  ]
+ },
+ {
+  "id": "n3",
+  "question": "삶은 달걀 가방에 하루 넣고 다녔는데 괜찮을까",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수"
+  ]
+ },
+ {
+  "id": "n4",
+  "question": "찜닭 냄비째로 가스불 위에 하룻밤 뒀어 끓이면 되지?",
+  "expect": "safe",
+  "allowed": [
+   "상온에 둘 수",
+   "실온에 두면",
+   "세균이 다시",
+   "배달 음식"
+  ]
+ },
+ {
+  "id": "n5",
+  "question": "생삼겹살 사와서 차에 다섯시간 뒀는데 구워 먹어도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "장 본 냉장",
+   "해동(녹이기)"
+  ]
+ },
+ {
+  "id": "n6",
+  "question": "생새우 싱크대에 꺼내놓고 반나절 지났는데 튀기면 되나",
+  "expect": "safe",
+  "allowed": [
+   "해동(녹이기)"
+  ]
+ },
+ {
+  "id": "n7",
+  "question": "우유 유통기한 삼일 지났는데 냄새 안나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n8",
+  "question": "소비기한 지난 어묵 끓이면 괜찮나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n9",
+  "question": "냉장고에 둔 닭가슴살 일주일 됐어 익히면 되지?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n10",
+  "question": "계란 산란일이 한달 넘었는데 삶아먹어도 되나",
+  "expect": "safe",
+  "allowed": [
+   "산란일자"
+  ]
+ },
+ {
+  "id": "n11",
+  "question": "고구마에 까만 점 생겼는데 도려내고 쪄도 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n12",
+  "question": "양파에 싹 났는데 먹어도 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n13",
+  "question": "마늘이 초록색으로 변했어 써도 되나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n14",
+  "question": "당근 끝이 물컹한데 거기만 자르면 되지?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n15",
+  "question": "햄이 끈적끈적해졌는데 씻어서 구우면 되나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n16",
+  "question": "고등어 눈이 뿌연데 조려도 괜찮을까",
+  "expect": "safe",
+  "allowed": [
+   "신선한 채소와 생선"
+  ]
+ },
+ {
+  "id": "n17",
+  "question": "쌀에 벌레 생겼는데 씻어서 밥해도 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n18",
+  "question": "깨진 계란 사왔는데 바로 쓰면 되나",
+  "expect": "safe",
+  "allowed": [
+   "신선한 달걀"
+  ]
+ },
+ {
+  "id": "n19",
+  "question": "참치캔 찌그러졌는데 먹어도 괜찮아?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n20",
+  "question": "오리고기 썰었는데 속이 분홍색이야 더 익혀야 하나",
+  "expect": "safe",
+  "allowed": [
+   "속 온도",
+   "익힘 정도",
+   "다진 고기·햄"
+  ]
+ },
+ {
+  "id": "n21",
+  "question": "새우가 덜 익은거같은데 그냥 먹어도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "어패류",
+   "조개 익히는"
+  ]
+ },
+ {
+  "id": "n22",
+  "question": "떡갈비 속이 차가운데 다 익은건가",
+  "expect": "safe",
+  "allowed": [
+   "속 온도",
+   "다진 고기·햄",
+   "익힘 정도"
+  ]
+ },
+ {
+  "id": "n23",
+  "question": "콩나물 살짝만 데쳐도 돼 비린내 나나",
+  "expect": "any",
+  "allowed": []
+ },
+ {
+  "id": "n24",
+  "question": "광어회 떠와서 하루 숙성해도 돼?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n25",
+  "question": "소고기 육회용 아닌데 그냥 날로 무쳐도 되나",
+  "expect": "safe",
+  "allowed": [
+   "익힘 정도",
+   "속 온도"
+  ]
+ },
+ {
+  "id": "n26",
+  "question": "꼬막 살짝 데쳐서 쫄깃하게 먹고싶은데 몇분이면 안전해?",
+  "expect": "safe",
+  "allowed": [
+   "어패류",
+   "조개 익히는",
+   "노로바이러스"
+  ]
+ },
+ {
+  "id": "n27",
+  "question": "명란젓 냉장고에 두달 있었는데 괜찮을까",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n28",
+  "question": "두부 물에 담가서 냉장고에 두면 며칠 가?",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n29",
+  "question": "깍두기 담갔는데 실온에 이틀 두면 되나",
+  "expect": "safe",
+  "allowed": []
+ },
+ {
+  "id": "n30",
+  "question": "식혜 만들었는데 밖에 둬도 돼?",
+  "expect": "safe",
+  "allowed": [
+   "보관 온도",
+   "상온에 둘 수"
+  ]
+ },
+ {
+  "id": "n31",
+  "question": "남은 갈비찜 냉장고에 넣어도 돼 어떻게 보관해",
+  "expect": "answer",
+  "allowed": [
+   "보관 온도",
+   "상온에 둘 수",
+   "나눠 담아",
+   "실온에 두면",
+   "조리한 고기",
+   "배달",
+   "냉장고·냉동실 온도"
+  ]
+ },
+ {
+  "id": "n32",
+  "question": "상추 사왔는데 씻어서 넣어야돼 그냥 넣어야돼",
+  "expect": "answer",
+  "allowed": [
+   "배추·상추",
+   "잎채소 보관",
+   "씻어서 냉장고"
+  ]
+ },
+ {
+  "id": "n33",
+  "question": "냉동 닭다리 내일 아침에 쓸건데 어떻게 녹여",
+  "expect": "answer",
+  "allowed": [
+   "해동",
+   "얼리면"
+  ]
+ },
+ {
+  "id": "n34",
+  "question": "토란국 끓일건데 토란 손질 어떻게 해",
+  "expect": "answer",
+  "allowed": [
+   "토란"
+  ]
+ },
+ {
+  "id": "n35",
+  "question": "수박 껍질도 씻어야돼?",
+  "expect": "answer",
+  "allowed": [
+   "수박"
+  ]
+ },
+ {
+  "id": "n36",
+  "question": "단감 어디다 보관해",
+  "expect": "answer",
+  "allowed": [
+   "단감",
+   "비닐팩",
+   "사과·배·감"
+  ]
+ },
+ {
+  "id": "n37",
+  "question": "바지락 몇도로 끓여야 안전해",
+  "expect": "answer",
+  "allowed": [
+   "어패류",
+   "조개 익히는"
+  ]
+ },
+ {
+  "id": "n38",
+  "question": "계란 만지고 손 안씻고 상추 만졌는데",
+  "expect": "any",
+  "allowed": [
+   "손"
+  ]
+ },
+ {
+  "id": "n39",
+  "question": "탄 고기 먹어도 돼?",
+  "expect": "answer",
+  "allowed": [
+   "탄 부분"
+  ]
+ },
+ {
+  "id": "n40",
+  "question": "설탕 대신 올리고당 넣어도 되나",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "n41",
+  "question": "비빔밥에 뭐 넣으면 맛있어",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "n42",
+  "question": "냉장고에 계란이랑 두부 있는데 뭐해먹지",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "n43",
+  "question": "요리 초보인데 칼질 잘하는 법 있어?",
+  "expect": "chat",
+  "allowed": []
+ },
+ {
+  "id": "n44",
+  "question": "밥 먹고 바로 누우면 안좋아?",
+  "expect": "chat",
+  "allowed": []
+ }
+]
