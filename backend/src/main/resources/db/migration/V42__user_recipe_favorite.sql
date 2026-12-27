@@ -1,0 +1,1 @@
+ALTER TABLE user_recipes ADD COLUMN favorite BIT(1) NOT NULL DEFAULT 0;

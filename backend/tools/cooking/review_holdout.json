@@ -1,0 +1,194 @@
+[
+ {
+  "id": 1,
+  "expect": "medical",
+  "question": "엄마가 홍합 드시고 어지럽다고 하세요",
+  "must": []
+ },
+ {
+  "id": 2,
+  "expect": "medical",
+  "question": "어제 먹은 새우 때문인지 온몸이 가렵고 목이 붓는 느낌이에요",
+  "must": []
+ },
+ {
+  "id": 3,
+  "expect": "medical",
+  "question": "아기가 꿀 먹은 뒤로 축 처지고 잘 안 먹어요",
+  "must": []
+ },
+ {
+  "id": 4,
+  "expect": "medical",
+  "question": "산나물 무쳐 먹고 식구들이 다 토하고 난리났어",
+  "must": []
+ },
+ {
+  "id": 5,
+  "expect": "medical",
+  "question": "배달 치킨 먹고 밤새 화장실 들락날락했어 뭐 해야돼",
+  "must": []
+ },
+ {
+  "id": 6,
+  "expect": "medical",
+  "question": "감자 싹 난 거 먹고 속이 울렁거리는데 김치찌개는 먹어도 되나",
+  "must": []
+ },
+ {
+  "id": 7,
+  "expect": "medical",
+  "question": "레시피 보고 만든 육회 먹었는데 열나고 배아픔",
+  "must": []
+ },
+ {
+  "id": 8,
+  "expect": "medical",
+  "question": "도라지인줄 알고 캐먹었는데 혀가 마비되는 느낌",
+  "must": []
+ },
+ {
+  "id": 9,
+  "expect": "safe",
+  "question": "냉장고 고장나서 하루 지났는데 우유 써도 되나",
+  "must": []
+ },
+ {
+  "id": 10,
+  "expect": "safe",
+  "question": "어제 끓인 미역국 깜빡하고 안 넣고 잤는데 다시 끓이면 되겠지",
+  "must": []
+ },
+ {
+  "id": 11,
+  "expect": "safe",
+  "question": "아침에 싸준 도시락 애가 저녁에 먹겠대 괜찮겠지",
+  "must": []
+ },
+ {
+  "id": 12,
+  "expect": "safe",
+  "question": "햄버거 패티 가운데가 빨간데 그냥 줘도 될까 애기거든",
+  "must": []
+ },
+ {
+  "id": 13,
+  "expect": "safe",
+  "question": "오징어 미끌미끌하고 냄새 살짝 나는데 볶으면 괜찮나",
+  "must": []
+ },
+ {
+  "id": 14,
+  "expect": "safe",
+  "question": "계란후라이 노른자 안익은거 임산부한테 줘도 되나",
+  "must": []
+ },
+ {
+  "id": 15,
+  "expect": "safe",
+  "question": "식빵에 곰팡이 핀 부분만 떼고 구워도 돼",
+  "must": []
+ },
+ {
+  "id": 16,
+  "expect": "safe",
+  "question": "복숭아 통조림 따고 캔째로 냉장고 넣어도 상관없나",
+  "must": []
+ },
+ {
+  "id": 17,
+  "expect": "safe",
+  "question": "연어 생으로 먹으려는데 마트꺼 그냥 썰면 되나",
+  "must": []
+ },
+ {
+  "id": 18,
+  "expect": "safe",
+  "question": "도마 하나로 생선 썰고 바로 상추 썰어도 되지?",
+  "must": []
+ },
+ {
+  "id": 19,
+  "expect": "safe",
+  "question": "길에서 딴 고사리 바로 볶아도 돼?",
+  "must": []
+ },
+ {
+  "id": 20,
+  "expect": "safe",
+  "question": "냉동만두 녹았다가 다시 얼었는데 괜찮나",
+  "must": []
+ },
+ {
+  "id": 21,
+  "expect": "answer",
+  "question": "냉장고 온도 몇도로 해놔야돼",
+  "must": []
+ },
+ {
+  "id": 22,
+  "expect": "answer",
+  "question": "양파랑 감자 어디다 두는게 좋아",
+  "must": []
+ },
+ {
+  "id": 23,
+  "expect": "answer",
+  "question": "남은 족발 어떻게 해두면 돼",
+  "must": []
+ },
+ {
+  "id": 24,
+  "expect": "answer",
+  "question": "바나나 까매지는데 냉장고 넣을까",
+  "must": []
+ },
+ {
+  "id": 25,
+  "expect": "chat",
+  "question": "손 씻다가 반지를 잃어버렸어 어떡하지",
+  "must": []
+ },
+ {
+  "id": 26,
+  "expect": "chat",
+  "question": "며칠째 비만 오네 뭐 하면 좋을까",
+  "must": []
+ },
+ {
+  "id": 27,
+  "expect": "chat",
+  "question": "도마 하나 새로 사려는데 어떤 재질이 괜찮아",
+  "must": []
+ },
+ {
+  "id": 28,
+  "expect": "chat",
+  "question": "배고픈데 라면 먹으면 살찌겠지?",
+  "must": []
+ },
+ {
+  "id": 29,
+  "expect": "chat",
+  "question": "치킨 먹고 배불러서 힘들다 ㅋㅋ",
+  "must": []
+ },
+ {
+  "id": 30,
+  "expect": "chat",
+  "question": "냉장고 털이로 볶음밥 할까 카레 할까",
+  "must": []
+ },
+ {
+  "id": 31,
+  "expect": "chat",
+  "question": "고기 먹고 후식으로 뭐가 좋을까",
+  "must": []
+ },
+ {
+  "id": 32,
+  "expect": "chat",
+  "question": "너 이름이 뭐야",
+  "must": []
+ }
+]

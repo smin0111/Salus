@@ -13,17 +13,21 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * {@link ActivityLogService} 테스트입니다.
+ */
 class ActivityLogServiceTest {
 
     private final ActivityLogRepository activityLogRepository = mock(ActivityLogRepository.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-07-05T03:00:00Z"), ZoneId.of("Asia/Seoul"));
     private final ActivityLogService service = new ActivityLogService(activityLogRepository, clock);
 
+    // 활동 기록 조회는 해당 사용자의 기록만 읽어야 합니다.
     @Test
     void getActivityLogsReadsOnlyCurrentUsersLogs() {
         User user = user(1L);
@@ -37,70 +41,20 @@ class ActivityLogServiceTest {
     }
 
     @Test
-    void logActivityCreatesTodayLogForCurrentUser() {
+    void logActivityWritesSeoulDateAndReturnsThePersistedRow() {
         User user = user(1L);
-        LocalDate today = LocalDate.now(clock);
-
-        when(activityLogRepository.findByUserAndActivityDate(user, today)).thenReturn(Optional.empty());
-        when(activityLogRepository.save(any(ActivityLog.class))).thenAnswer(invocation -> invocation.getArgument(0));
-
-        ActivityLog saved = service.logActivity(user, false);
-
-        assertThat(saved.getUser()).isSameAs(user);
-        assertThat(saved.getActivityDate()).isEqualTo(today);
-        assertThat(saved.getHasAiInteraction()).isFalse();
-    }
-
-    @Test
-    void logActivityMarksExistingLogAsAiWhenAiInteractionOccurs() {
-        User user = user(1L);
-        LocalDate today = LocalDate.now(clock);
-        ActivityLog existing = new ActivityLog();
-        existing.setUser(user);
-        existing.setActivityDate(today);
-        existing.setHasAiInteraction(false);
-
-        when(activityLogRepository.findByUserAndActivityDate(user, today)).thenReturn(Optional.of(existing));
-        when(activityLogRepository.save(any(ActivityLog.class))).thenAnswer(invocation -> invocation.getArgument(0));
-
-        ActivityLog saved = service.logActivity(user, true);
-
-        assertThat(saved).isSameAs(existing);
-        assertThat(saved.getHasAiInteraction()).isTrue();
-        verify(activityLogRepository).save(existing);
-    }
-
-    @Test
-    void logActivityDoesNotDowngradeExistingAiLog() {
-        User user = user(1L);
-        LocalDate today = LocalDate.now(clock);
-        ActivityLog existing = new ActivityLog();
-        existing.setUser(user);
-        existing.setActivityDate(today);
-        existing.setHasAiInteraction(true);
-
-        when(activityLogRepository.findByUserAndActivityDate(user, today)).thenReturn(Optional.of(existing));
-        when(activityLogRepository.save(any(ActivityLog.class))).thenAnswer(invocation -> invocation.getArgument(0));
-
-        ActivityLog saved = service.logActivity(user, false);
-
-        assertThat(saved.getHasAiInteraction()).isTrue();
-    }
-
-    @Test
-    void logActivityUsesConfiguredClockZoneForActivityDate() {
-        User user = user(1L);
+        LocalDate seoulDate = LocalDate.of(2026, 7, 6);
         Clock seoulClock = Clock.fixed(Instant.parse("2026-07-05T15:30:00Z"), ZoneId.of("Asia/Seoul"));
         ActivityLogService seoulService = new ActivityLogService(activityLogRepository, seoulClock);
+        ActivityLog stored = new ActivityLog();
+        when(activityLogRepository.findByUserAndActivityDate(user, seoulDate)).thenReturn(Optional.of(stored));
 
-        when(activityLogRepository.findByUserAndActivityDate(user, LocalDate.of(2026, 7, 6)))
-                .thenReturn(Optional.empty());
-        when(activityLogRepository.save(any(ActivityLog.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        ActivityLog saved = seoulService.logActivity(user, true);
 
-        ActivityLog saved = seoulService.logActivity(user, false);
-
-        assertThat(saved.getActivityDate()).isEqualTo(LocalDate.of(2026, 7, 6));
-        verify(activityLogRepository).findByUserAndActivityDate(user, LocalDate.of(2026, 7, 6));
+        assertThat(saved).isSameAs(stored);
+        var calls = inOrder(activityLogRepository);
+        calls.verify(activityLogRepository).recordDay(user.getId(), seoulDate, true);
+        calls.verify(activityLogRepository).findByUserAndActivityDate(user, seoulDate);
     }
 
     private User user(Long id) {

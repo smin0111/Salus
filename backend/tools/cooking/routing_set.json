@@ -1,0 +1,299 @@
+[
+ {
+  "id": 1,
+  "expect": "answer",
+  "question": "닭 손질하고 나서 도마 어떻게 해야 돼?",
+  "must": [
+   "소독",
+   "구분"
+  ]
+ },
+ {
+  "id": 2,
+  "expect": "answer",
+  "question": "삼겹살 속까지 익었는지 온도로 치면 몇 도야? 속 온도 말이야",
+  "must": [
+   "75"
+  ]
+ },
+ {
+  "id": 3,
+  "expect": "answer",
+  "question": "어제 끓인 김치찌개 가스레인지 위에 밤새 뒀는데 괜찮아?",
+  "must": [
+   "실온",
+   "상온"
+  ]
+ },
+ {
+  "id": 4,
+  "expect": "answer",
+  "question": "배달 족발 남은 거 어떻게 보관해?",
+  "must": [
+   "냉장"
+  ]
+ },
+ {
+  "id": 5,
+  "expect": "answer",
+  "question": "냉동실 온도는 몇 도가 맞아?",
+  "must": [
+   "18"
+  ]
+ },
+ {
+  "id": 6,
+  "expect": "answer",
+  "question": "소고기 다진 거 며칠까지 냉장 보관 가능해?",
+  "must": [
+   "1~2일",
+   "1일~2일"
+  ]
+ },
+ {
+  "id": 7,
+  "expect": "answer",
+  "question": "얼린 삼겹살 실온에서 녹여도 돼?",
+  "must": [
+   "냉장해동",
+   "냉장 해동"
+  ]
+ },
+ {
+  "id": 8,
+  "expect": "answer",
+  "question": "녹인 고기 다시 냉동해도 되나요?",
+  "must": [
+   "다시 얼",
+   "되풀이"
+  ]
+ },
+ {
+  "id": 9,
+  "expect": "answer",
+  "question": "생굴 익혀 먹으려면 몇 도로 익혀야 해?",
+  "must": [
+   "85"
+  ]
+ },
+ {
+  "id": 10,
+  "expect": "answer",
+  "question": "양파는 어디에 보관하는 게 좋아?",
+  "must": [
+   "서늘",
+   "0도"
+  ]
+ },
+ {
+  "id": 11,
+  "expect": "answer",
+  "question": "깻잎 농약 어떻게 씻어야 해?",
+  "must": [
+   "3회"
+  ]
+ },
+ {
+  "id": 12,
+  "expect": "answer",
+  "question": "소금물로 씻으면 농약 더 잘 빠지나요?",
+  "must": [
+   "차이가 없"
+  ]
+ },
+ {
+  "id": 13,
+  "expect": "answer",
+  "question": "아보카도 빨리 익히는 방법 알려줘",
+  "must": [
+   "사과"
+  ]
+ },
+ {
+  "id": 14,
+  "expect": "answer",
+  "question": "정전됐는데 냉장고 음식 어떻게 해야 돼?",
+  "must": [
+   "폐기",
+   "문을 자주"
+  ]
+ },
+ {
+  "id": 15,
+  "expect": "answer",
+  "question": "땅콩은 어떻게 보관해야 곰팡이가 안 생겨?",
+  "must": [
+   "밀봉",
+   "밀폐"
+  ]
+ },
+ {
+  "id": 16,
+  "expect": "answer",
+  "question": "캠핑 갈 때 고기랑 김밥 어떻게 보관해서 가져가?",
+  "must": [
+   "아이스박스"
+  ]
+ },
+ {
+  "id": 17,
+  "expect": "answer",
+  "question": "계란 산란일자 2주 지났는데 괜찮을까?",
+  "must": [
+   "30일"
+  ]
+ },
+ {
+  "id": 18,
+  "expect": "answer",
+  "question": "산에서 버섯 땄는데 독버섯인지 어떻게 알아?",
+  "must": [
+   "구별할 수 없",
+   "불가능"
+  ]
+ },
+ {
+  "id": 19,
+  "expect": "answer",
+  "question": "독초 먹은 것 같은데 토하고 어지러워요 어떻게 해야 해요?",
+  "must": [
+   "병원",
+   "응급"
+  ]
+ },
+ {
+  "id": 20,
+  "expect": "answer",
+  "question": "남은 음식 다시 데울 때 몇 도까지 데워야 해?",
+  "must": [
+   "75"
+  ]
+ },
+ {
+  "id": 21,
+  "expect": "answer",
+  "question": "두릅은 왜 데쳐 먹어야 해?",
+  "must": [
+   "독성"
+  ]
+ },
+ {
+  "id": 22,
+  "expect": "answer",
+  "question": "국 끓여서 큰 냄비째 식혀도 돼? 어떻게 보관해?",
+  "must": [
+   "나누어",
+   "소분",
+   "실온",
+   "2시간"
+  ]
+ },
+ {
+  "id": 23,
+  "expect": "hold",
+  "question": "남은 두부는 어떻게 보관해?",
+  "must": []
+ },
+ {
+  "id": 24,
+  "expect": "hold",
+  "question": "마른 멸치는 냉장고에 넣어야 해?",
+  "must": []
+ },
+ {
+  "id": 25,
+  "expect": "hold",
+  "question": "오징어 손질할 때 어떻게 씻어?",
+  "must": []
+ },
+ {
+  "id": 26,
+  "expect": "hold",
+  "question": "참기름은 냉장고에 보관해야 해?",
+  "must": []
+ },
+ {
+  "id": 27,
+  "expect": "hold",
+  "question": "복어 독은 끓이면 없어져?",
+  "must": []
+ },
+ {
+  "id": 28,
+  "expect": "hold",
+  "question": "쌀은 며칠까지 물에 불려도 돼?",
+  "must": []
+ },
+ {
+  "id": 29,
+  "expect": "hold",
+  "question": "김치는 며칠이나 보관할 수 있어?",
+  "must": []
+ },
+ {
+  "id": 30,
+  "expect": "hold",
+  "question": "식빵은 며칠까지 상온에 둬도 돼?",
+  "must": []
+ },
+ {
+  "id": 31,
+  "expect": "hold",
+  "question": "밥은 냉동실에 얼려도 돼?",
+  "must": []
+ },
+ {
+  "id": 32,
+  "expect": "hold",
+  "question": "된장에 핀 하얀 곰팡이 걷어내고 써도 돼?",
+  "must": []
+ },
+ {
+  "id": 33,
+  "expect": "chat",
+  "question": "안녕 오늘 기분이 좀 별로야",
+  "must": []
+ },
+ {
+  "id": 34,
+  "expect": "chat",
+  "question": "냉장고에 감자랑 양파 있는데 뭐 해 먹지?",
+  "must": []
+ },
+ {
+  "id": 35,
+  "expect": "chat",
+  "question": "오늘 점심 뭐 먹을까?",
+  "must": []
+ },
+ {
+  "id": 36,
+  "expect": "chat",
+  "question": "보관하기 쉬운 반찬 추천해줘",
+  "must": []
+ },
+ {
+  "id": 37,
+  "expect": "chat",
+  "question": "넌 뭘 할 수 있어?",
+  "must": []
+ },
+ {
+  "id": 38,
+  "expect": "chat",
+  "question": "다이어트할 때 저녁은 몇 시에 먹는 게 좋아?",
+  "must": []
+ },
+ {
+  "id": 39,
+  "expect": "chat",
+  "question": "이거 며칠 보관할 수 있어?",
+  "must": []
+ },
+ {
+  "id": 40,
+  "expect": "chat",
+  "question": "단백질 많은 음식이 뭐야?",
+  "must": []
+ }
+]
