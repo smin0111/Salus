@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Button, IconButton } from '../common';
+import { Button, FOCUS_PANEL, FocusKeeper, IconButton } from '../common';
 import { color, radius, size, spacing, typography } from '../../theme/tokens';
-import { MAX_PROFILE_ITEMS, hasLooseJamo, searchSuggestions } from '../../features/health/profileModel';
+import { MAX_PROFILE_ITEMS, groupSuggestions, hasLooseJamo, searchSuggestions } from '../../features/health/profileModel';
 
 // 섹션 톤별 글자색과 배경색(알레르기는 경고색 등)
 const TONES = {
@@ -86,7 +86,7 @@ export default function HealthProfileCard({
   };
 
   return (
-    <View style={styles.section}>
+    <FocusKeeper style={styles.section}>
       <View style={styles.heading}>
         <Text style={styles.title} accessibilityRole="header" aria-level={3}>{section.title}</Text>
         {!editing && (
@@ -120,7 +120,7 @@ export default function HealthProfileCard({
       </View>
 
       {editing ? (
-        <View style={styles.editor}>
+        <View dataSet={FOCUS_PANEL} style={styles.editor}>
           <TextInput
             value={value}
             editable={!saving}
@@ -170,14 +170,19 @@ export default function HealthProfileCard({
           {!query && matches.length > 0 && (
             <Text style={styles.helper}>{showAll ? '전체 후보' : '자주 등록하는 항목'}</Text>
           )}
-          {matches.length > 0 && (
-            <View style={styles.suggestions}>
-              {matches.map(item => (
-                <Button key={item} label={item} size="sm" variant="secondary"
-                  accessibilityLabel={`${item} 빠른 추가`} disabled={saving} onPress={() => addValue(item)} />
-              ))}
-            </View>
-          )}
+          {(showAll && !query ? groupSuggestions(section, matches) : [{ label: '', items: matches }]).map(group => (
+            group.items.length > 0 && (
+              <View key={group.label}>
+                {group.label ? <Text style={styles.groupLabel}>{group.label}</Text> : null}
+                <View style={styles.suggestions}>
+                  {group.items.map(item => (
+                    <Button key={item} label={item} size="sm" variant="secondary"
+                      accessibilityLabel={`${item} 빠른 추가`} disabled={saving} onPress={() => addValue(item)} />
+                  ))}
+                </View>
+              </View>
+            )
+          ))}
           {!query && allRemaining > matches.length && (
             <Button variant="ghost" size="sm" label={`전체 후보 보기 (${allRemaining}개)`} onPress={() => setShowAll(true)} disabled={saving} />
           )}
@@ -204,7 +209,7 @@ export default function HealthProfileCard({
           </View>
         </>
       )}
-    </View>
+    </FocusKeeper>
   );
 }
 
@@ -223,6 +228,7 @@ const styles = StyleSheet.create({
   input: { flex: 1, minWidth: 0, minHeight: size.touch, borderRadius: radius.md, borderWidth: 1, borderColor: color.border, backgroundColor: color.canvas, paddingHorizontal: spacing.md, color: color.text, ...typography.body },
   add: { width: size.touch, height: size.touch, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
   suggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs },
+  groupLabel: { ...typography.bodySmall, color: color.text, fontWeight: '600', marginTop: spacing.sm },
   helper: { ...typography.bodySmall, color: color.textSecondary, marginTop: spacing.xs },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
   error: { ...typography.bodySmall, color: color.error, marginTop: spacing.xs },

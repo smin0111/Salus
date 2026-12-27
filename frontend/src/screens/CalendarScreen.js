@@ -10,6 +10,8 @@ import { addSnackItem, deleteMealSlot, deleteSnackItem, getActivities, getMealLo
 import { getMyRecipes } from '../api/myRecipes';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import {
+  FOCUS_PANEL,
+  FocusKeeper,
   Button,
   Card,
   Chip,
@@ -634,7 +636,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     if (!action) return null;
     const isEdit = action.mode === 'edit';
     return (
-      <View style={styles.inlineRecipe} accessibilityLabel={isEdit ? '간식 고치기' : '간식 삭제 확인'}>
+      <View dataSet={FOCUS_PANEL} style={styles.inlineRecipe} accessibilityLabel={isEdit ? '간식 고치기' : '간식 삭제 확인'}>
         <Text style={styles.mealTitle}>{isEdit ? `‘${action.name}’ 고치기` : `‘${action.name}’을(를) 삭제할까요?`}</Text>
         {!isEdit && !action.stale && <Text style={styles.inlineRecipeText}>다른 간식은 그대로 있어요.</Text>}
         {isEdit && (
@@ -718,7 +720,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     const title = `${dateLabel(selectedDate)} ${slot.label} 기록하기`;
     const recipes = entry.recipes;
     return (
-      <View style={styles.inlineRecipe} accessibilityLabel={title}>
+      <View dataSet={FOCUS_PANEL} style={styles.inlineRecipe} accessibilityLabel={title}>
         <Text style={styles.mealTitle}>{title}</Text>
         {entry.mode === 'choose' && (
           <View style={styles.confirmActions}>
@@ -857,7 +859,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
     const key = entryKey(selectedKey, slot.id);
     const entry = mealEntries[key]?.generation === requestGeneration ? mealEntries[key] : null;
     return (
-      <View key={slot.id} style={styles.mealRow}>
+      <FocusKeeper key={slot.id} style={styles.mealRow}>
         <View style={styles.mealTop}>
           <Ionicons name={slot.icon} size={21} color={color.brandText} style={styles.mealIcon} />
           <View style={styles.mealCopy}>
@@ -912,7 +914,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
           )}
         </View>
         {deletion && (
-          <View style={styles.inlineRecipe}>
+          <View dataSet={FOCUS_PANEL} style={styles.inlineRecipe}>
             <Text style={styles.mealTitle}>{dateLabel(selectedDate)} {slot.label} 기록을 삭제할까요?</Text>
             {slot.id === 'snacks' && <Text style={styles.inlineRecipeText}>이날 저장한 간식을 모두 삭제해요.</Text>}
             {!!deletion.error && <Text accessibilityRole="alert" style={styles.inlineRecipeText}>{deletion.error}</Text>}
@@ -931,7 +933,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
             <Text style={styles.inlineRecipeText}>{fullText}</Text>
           </View>
         )}
-      </View>
+      </FocusKeeper>
     );
   };
 
@@ -959,7 +961,7 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
           <View style={styles.partialNotice}>
             <Ionicons name="cloud-offline-outline" size={18} color={color.info} />
             <Text accessibilityLiveRegion="polite" style={styles.partialText}>{partialNotice}</Text>
-            <Text accessibilityRole="button" style={styles.retry} onPress={loadData}>재시도</Text>
+            <TouchableOpacity accessibilityRole="button" style={styles.retryButton} onPress={loadData}><Text style={styles.retry}>재시도</Text></TouchableOpacity>
           </View>
         ) : null}
 
@@ -1024,8 +1026,8 @@ export default function CalendarScreen({ mealData, mealWriteVersion, onMealsLoad
                         accessibilityLabel={`${dateLabel(date)}${meal ? ', 식사 기록 있음' : ', 기록 없음'}${ai ? ', AI 활동 기록 있음' : ''}`}>
                         <Text style={[styles.monthDay, selected && styles.dayTextSelected]}>{date.getDate()}</Text>
                         <View style={styles.monthMarkers}>
-                          {meal && <View style={styles.mealMarker} />}
-                          {ai && <View style={styles.aiMarker} />}
+                          {meal && <View style={[styles.mealMarker, selected && styles.recordDotSelected]} />}
+                          {ai && <View style={[styles.aiMarker, selected && styles.aiMarkerSelected]} />}
                         </View>
                       </TouchableOpacity>
                     );
@@ -1104,6 +1106,7 @@ const styles = StyleSheet.create({
   viewTabs: { width: '100%', maxWidth: 360 },
   partialNotice: { minHeight: 48, marginBottom: spacing.md, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: color.safety.partialBg, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   partialText: { ...typography.bodySmall, color: color.textSecondary, flex: 1 },
+  retryButton: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
   retry: { ...typography.label, color: color.info },
   loading: { marginTop: spacing.md },
   datePicker: { marginBottom: spacing.md, padding: spacing.sm, borderColor: color.border },
@@ -1132,7 +1135,9 @@ const styles = StyleSheet.create({
   monthDay: { ...typography.body, color: color.text },
   monthMarkers: { flexDirection: 'row', gap: 3, marginTop: 3 },
   mealMarker: { width: 5, height: 5, borderRadius: 3, backgroundColor: color.success },
-  aiMarker: { width: 5, height: 5, borderRadius: 3, backgroundColor: color.accent },
+  // 색만으로 구분하지 않게 식사는 채운 점, AI 추천은 빈 고리로 그립니다.
+  aiMarker: { width: 7, height: 7, borderRadius: 4, borderWidth: 1.5, borderColor: color.textSecondary, marginTop: -1 },
+  aiMarkerSelected: { borderColor: color.inverse },
   calendarLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   legendLabel: { ...typography.bodySmall, color: color.textSecondary },

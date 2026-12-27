@@ -119,6 +119,13 @@ export default function EmailAuthForm({ disabled = false, onBusy }) {
         setNotice('비밀번호를 바꿨어요. 모든 기기에서 새 비밀번호로 다시 로그인해 주세요.');
     });
 
+    // 입력칸에서 엔터(완료)를 누르면 지금 보이는 주 버튼과 같은 일을 합니다.
+    const submit = () => {
+        if (mode === 'login') return submitLogin();
+        if (!codeSent) return sendCode(mode === 'signup' ? 'SIGNUP' : 'PASSWORD_RESET');
+        return mode === 'signup' ? submitSignup() : submitReset();
+    };
+
     const emailInput = (
         <Input
             label="이메일"
@@ -130,21 +137,23 @@ export default function EmailAuthForm({ disabled = false, onBusy }) {
             autoComplete="email"
             textContentType="emailAddress"
             maxLength={254}
+            onSubmitEditing={submit}
             editable={!busy && !disabled && (!codeSent || mode === 'login')}
         />
     );
     const newPasswordInputs = (
         <>
             <Input label={mode === 'reset' ? '새 비밀번호' : '비밀번호'} value={password} onChangeText={setPassword} editable={!busy && !disabled} secureTextEntry
-                autoComplete="new-password" textContentType="newPassword" help="8자 이상, 서로 다른 문자 4개 이상으로 이메일과 다르게 정해 주세요." maxLength={72} />
+                autoComplete="new-password" textContentType="newPassword" help="8자 이상, 서로 다른 문자 4개 이상으로 이메일과 다르게 정해 주세요." maxLength={72} onSubmitEditing={submit} />
             <Input label="비밀번호 확인" value={passwordConfirm} onChangeText={setPasswordConfirm} editable={!busy && !disabled} secureTextEntry
-                autoComplete="new-password" textContentType="newPassword" maxLength={72} />
+                autoComplete="new-password" textContentType="newPassword" maxLength={72} onSubmitEditing={submit} />
         </>
     );
     const codeInput = (
         <Input label="인증 코드" value={code} onChangeText={value => setCode(value.replace(/[^0-9]/g, ''))}
             keyboardType="number-pad" autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={6}
             editable={!busy && !disabled}
+            onSubmitEditing={submit}
             help={expires ? `최근 메일의 6자리 숫자 · 남은 시간 ${Math.floor(expires / 60)}:${String(expires % 60).padStart(2, '0')}`
                 : '인증 시간이 지났어요. 새 코드를 받아 주세요.'} />
     );
@@ -154,7 +163,7 @@ export default function EmailAuthForm({ disabled = false, onBusy }) {
             {mode === 'login' && <>
                 {emailInput}
                 <Input label="비밀번호" value={password} onChangeText={setPassword} editable={!busy && !disabled} secureTextEntry autoComplete="current-password"
-                    textContentType="password" maxLength={72} onSubmitEditing={submitLogin} />
+                    textContentType="password" maxLength={72} onSubmitEditing={submit} />
                 <Button label="이메일로 로그인" onPress={submitLogin} loading={busy} disabled={disabled} />
                 <View style={styles.links}>
                     <Link disabled={busy || disabled} label="이메일로 가입하기" onPress={() => switchMode('signup')} />
@@ -176,7 +185,7 @@ export default function EmailAuthForm({ disabled = false, onBusy }) {
                     {codeInput}
                     {mode === 'reset' && <Text style={styles.notice}>비밀번호를 바꾸면 모든 기기에서 다시 로그인해야 해요.</Text>}
                     {newPasswordInputs}
-                    {mode === 'signup' && <Input label="이름 (선택)" value={name} onChangeText={setName} editable={!busy && !disabled} maxLength={50}
+                    {mode === 'signup' && <Input label="이름 (선택)" value={name} onChangeText={setName} editable={!busy && !disabled} maxLength={50} onSubmitEditing={submit}
                         help="공개되지 않아요. 비워 두면 이메일 앞부분을 써요." />}
                     <Button label={mode === 'signup' ? '가입하기' : '비밀번호 바꾸기'} onPress={mode === 'signup' ? submitSignup : submitReset}
                         loading={busy} disabled={disabled || !expires} />
@@ -203,7 +212,7 @@ const styles = StyleSheet.create({
     links: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap' },
     link: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
     linkFocused: { opacity: 0.7 },
-    linkText: { fontSize: 14, color: colors.primary, textDecorationLine: 'underline' },
+    linkText: { fontSize: 14, color: colors.action, textDecorationLine: 'underline' },
     notice: { fontSize: 13, lineHeight: 20, color: colors.textSecondary },
     error: { fontSize: 13, lineHeight: 20, color: colors.error },
 });

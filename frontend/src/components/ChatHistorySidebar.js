@@ -147,7 +147,7 @@ const styles = StyleSheet.create({
     errorBox: { marginHorizontal: 12, marginTop: 12, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
     errorText: { flex: 1, fontSize: 13, lineHeight: 19, color: colors.textSecondary },
     retry: { minHeight: 36, paddingHorizontal: 10, justifyContent: 'center', borderRadius: 6 },
-    retryText: { fontSize: 13, fontWeight: '600', color: colors.primary },
+    retryText: { fontSize: 13, fontWeight: '600', color: colors.action },
     sectionLabel: { fontSize: 12, color: colors.textTertiary, marginTop: 18, marginBottom: 6, paddingHorizontal: 12 },
     list: { flex: 1 },
     listContent: { paddingHorizontal: 12, paddingBottom: 20 },
@@ -166,5 +166,5 @@ const styles = StyleSheet.create({
     menuText: { color: colors.text, fontSize: 14 },
     deleteText: { color: colors.error },
     pressed: { backgroundColor: colors.surfaceStrong },
-    focused: Platform.select({ web: { outlineStyle: 'solid', outlineWidth: 2, outlineColor: colors.primary, outlineOffset: -2 }, default: { borderWidth: 1, borderColor: colors.primary } }),
+    focused: Platform.select({ web: { outlineStyle: 'solid', outlineWidth: 2, outlineColor: colors.action, outlineOffset: -2 }, default: { borderWidth: 1, borderColor: colors.action } }),
 });

@@ -235,7 +235,7 @@ export function AppModal({ visible, onClose, title, children, footer, presentati
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="모달 닫기" />
         <View style={[styles.modalSurface, presentation === 'bottom' && styles.modalBottom]} accessibilityViewIsModal>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle} accessibilityRole="header">{title}</Text>
+            <Text style={styles.modalTitle} accessibilityRole="header" aria-level={2}>{title}</Text>
             <IconButton icon="close" label="닫기" onPress={onClose} />
           </View>
           <View style={styles.modalBody}>{children}</View>
@@ -251,7 +251,7 @@ export function SectionHeader({ eyebrow, title, description, action, style }) {
   return (
     <View style={[styles.sectionHeader, style]}>
       <View style={styles.sectionCopy}>
-        <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text>
+        <Text style={styles.sectionTitle} accessibilityRole="header" aria-level={2}>{title}</Text>
         {!!description && <Text style={styles.sectionDescription}>{description}</Text>}
       </View>
       {!!action && <View>{action}</View>}

@@ -45,7 +45,7 @@ export default function AppShell({ children, currentScreen, onNavigate, onOpenHi
                 <Pressable onPress={() => onNavigate('chat')} accessibilityRole="link" accessibilityLabel="Salus 채팅 홈"><ServiceBrand /></Pressable>
                 <View style={styles.spacer} />
                 {!(dockedHistory && currentScreen === 'chat' && historyExpanded) && <Pressable onPress={onNewChat} accessibilityRole="button" accessibilityLabel="새 채팅" style={({ focused }) => [styles.newChat, !wide && styles.mobileNewChat, focused && styles.focused]}>
-                    <Ionicons name="create-outline" size={21} color={colors.primary} />{wide && <Text style={styles.newChatText}>새 채팅</Text>}
+                    <Ionicons name="create-outline" size={21} color={colors.action} />{wide && <Text style={styles.newChatText}>새 채팅</Text>}
                 </Pressable>}
                 <Pressable onPress={() => isLoggedIn ? setProfileOpen(true) : onNavigate('login')} accessibilityRole="button" accessibilityLabel={isLoggedIn ? '프로필과 설정 열기' : '로그인'} style={({ focused }) => [styles.avatar, focused && styles.focused]}>
                     <Text style={styles.avatarText}>{isLoggedIn ? (user?.nickname || user?.name || '나').slice(0, 1) : '로그인'}</Text>
@@ -61,7 +61,7 @@ export default function AppShell({ children, currentScreen, onNavigate, onOpenHi
                     <View style={styles.profileMenu}>
                         <Text style={styles.profileName}>{user?.nickname || user?.name || '내 계정'}</Text>
                         {[['account-settings', '계정과 개인정보'], ['upgrade', 'PLUS 이용하기'], ['about', '서비스 소개']].map(([screen, label]) => <Pressable key={screen} onPress={() => go(screen)} style={styles.menuItem} accessibilityRole="button"><Text style={styles.menuText}>{label}</Text></Pressable>)}
-                        <ThemeCycleButton showLabel style={styles.menuItem} labelStyle={styles.menuText} />
+                        <ThemeCycleButton showLabel style={[styles.menuItem, styles.themeItem]} labelStyle={styles.menuText} />
                         <Pressable onPress={() => { setProfileOpen(false); onLogout(); }} style={styles.menuItem} accessibilityRole="button"><Text style={styles.menuText}>로그아웃</Text></Pressable>
                     </View>
                 </View>
@@ -90,14 +90,15 @@ const styles = StyleSheet.create({
     spacer: { flex: 1 },
     newChat: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 10, borderRadius: 8 },
     mobileNewChat: { paddingHorizontal: 6 },
-    newChatText: { fontSize: 14, color: colors.primary, fontWeight: '600' },
+    newChatText: { fontSize: 14, color: colors.action, fontWeight: '600' },
     avatar: { minWidth: 40, height: 40, paddingHorizontal: 8, borderRadius: 20, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' },
     avatarText: { color: colors.text, fontSize: 12 },
     main: { flex: 1, minHeight: 0 },
-    focused: { borderWidth: 2, borderColor: colors.primary },
+    focused: { borderWidth: 2, borderColor: colors.action },
     menuOverlay: { flex: 1, backgroundColor: colors.overlay, alignItems: 'flex-end', paddingTop: 68, paddingHorizontal: 16 },
     profileMenu: { width: 260, maxWidth: '100%', backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, padding: 12 },
     profileName: { fontSize: 16, color: colors.text, fontWeight: '600', padding: 12 },
     menuItem: { minHeight: 48, paddingHorizontal: 12, justifyContent: 'center' },
+    themeItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 8 },
     menuText: { fontSize: 14, color: colors.text },
 });

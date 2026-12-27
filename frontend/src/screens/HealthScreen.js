@@ -4,13 +4,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { getHealthProfile, updateHealthProfileSection } from '../api/health';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
-import { Button, Card, ErrorState, IconButton, MEDICAL_NOTICE_TEXT, SectionHeader, Skeleton, Toast } from '../components/common';
+import { eun } from '../utils/josa';
+import { Button, Card, ErrorState, FocusKeeper, IconButton, MEDICAL_NOTICE_TEXT, SectionHeader, Skeleton, Toast } from '../components/common';
 import HealthProfileCard from '../components/health/HealthProfileCard';
 import useResponsive from '../hooks/useResponsive';
 import {
   MAX_PROFILE_ITEM_LENGTH,
   MAX_PROFILE_ITEMS,
+  goalPriorityNotice,
   hasLooseJamo,
+  needsFirstSetup,
   normalizeHealthProfile,
   readProfileResponse,
   PROFILE_SECTIONS,
@@ -28,6 +31,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
   const [draftItems, setDraftItems] = useState([]);
   const [originalItems, setOriginalItems] = useState([]);
   const [editConflict, setEditConflict] = useState(false);
+  const [setupSkipped, setSetupSkipped] = useState(false);
   const [reviewNotice, setReviewNotice] = useState('');
   const [loading, setLoading] = useState(Boolean(isLoggedIn && token));
   const [saving, setSaving] = useState(false);
@@ -150,7 +154,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
       return null;
     }
     if (draftItems.length >= MAX_PROFILE_ITEMS) {
-      setEditError(`${section.title}는 ${MAX_PROFILE_ITEMS}개까지 등록할 수 있어요.`);
+      setEditError(`${section.title}${eun(section.title)} ${MAX_PROFILE_ITEMS}개까지 등록할 수 있어요.`);
       return null;
     }
     return [...draftItems, value];
@@ -238,7 +242,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
     const items = appendItem(section, pendingValue);
     if (!items) return;
     if (items.length > MAX_PROFILE_ITEMS) {
-      setEditError(`${section.title}는 ${MAX_PROFILE_ITEMS}개까지 저장할 수 있어요.`);
+      setEditError(`${section.title}${eun(section.title)} ${MAX_PROFILE_ITEMS}개까지 저장할 수 있어요.`);
       return;
     }
     await runEditRequest(async current => {
@@ -276,7 +280,7 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
         <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={personalPage.content}>
           <View>
             <Text accessibilityRole="header" aria-level={1} style={personalPage.title}>건강 정보</Text>
-            <Text style={personalPage.description}>알레르기, 복용약, 식단 제한 등을 등록하면 식사를 추천할 때 참고해요.</Text>
+            <Text style={personalPage.description}>알레르기, 식단 제한, 건강 목표 등을 등록하면 식사를 추천할 때 참고해요.</Text>
           </View>
           <View style={styles.healthNotice}>
             <Ionicons name="information-circle-outline" size={18} color={color.brandText} />
@@ -297,6 +301,21 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
           ) : loadError ? (
             <ErrorState description={getApiErrorMessage(loadError, '건강 정보를 불러오지 못했어요. 다시 불러온 뒤 수정할 수 있어요.')} onAction={loadProfile} />
           ) : (
+            <FocusKeeper>
+            {!setupSkipped && !editingKey && needsFirstSetup(healthProfile) && (
+              <View style={[personalPage.section, styles.firstSetup]}>
+                <Text accessibilityRole="header" aria-level={2} style={personalPage.sectionTitle}>피할 재료가 있나요?</Text>
+                <Text style={styles.checkupText}>알레르기가 있는 재료를 등록하면 레시피를 보여 주기 전에 그 재료가 있는지 따로 검사해요.</Text>
+                <Text style={styles.checkupText}>싫어하는 재료는 알레르기로 등록하지 말고, 대화에서 ‘오이 빼고 알려줘’처럼 말해 주세요.</Text>
+                <View style={styles.firstSetupActions}>
+                  <Button label="피할 재료 등록" onPress={() => startEditing(PROFILE_SECTIONS.find(section => section.key === 'allergies'))} />
+                  <Button variant="secondary" label="나중에" onPress={() => setSetupSkipped(true)} />
+                </View>
+              </View>
+            )}
+            {setupSkipped && needsFirstSetup(healthProfile) && (
+              <Text accessibilityLiveRegion="polite" style={styles.setupNote}>아직 등록한 정보가 없어요. 알레르기가 없다고 저장한 것은 아니에요.</Text>
+            )}
             <Card style={styles.profileList}>
               {PROFILE_SECTIONS.map(section => (
                 <HealthProfileCard
@@ -322,6 +341,8 @@ export default function HealthScreen({ healthProfile, setHealthProfile, onToggle
                 />
               ))}
             </Card>
+            {!!goalPriorityNotice(healthProfile) && <Text style={[styles.setupNote, styles.goalNote]}>{goalPriorityNotice(healthProfile)}</Text>}
+            </FocusKeeper>
           )}
 
           <View style={[personalPage.section, styles.checkupCta, isTablet && styles.checkupCtaWide]}>
@@ -350,6 +371,10 @@ const styles = StyleSheet.create({
   healthNoticeText: { ...typography.bodySmall, color: color.textSecondary, flex: 1 },
   sectionIntro: { marginTop: spacing.xl, marginBottom: spacing.md },
   profileList: { paddingVertical: 0, borderColor: color.border },
+  firstSetup: { gap: spacing.xs, marginBottom: spacing.md },
+  firstSetupActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm },
+  setupNote: { ...typography.bodySmall, color: color.textSecondary, marginBottom: spacing.md },
+  goalNote: { marginTop: spacing.sm, marginBottom: 0 },
   skeletonRow: { marginBottom: spacing.xs },
   checkupCta: { marginTop: spacing.xl, gap: spacing.sm },
   checkupCtaWide: { flexDirection: 'row', alignItems: 'center' },

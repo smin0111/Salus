@@ -29,7 +29,7 @@ export default function PolicyDocument({ title, lead, sections, onNavigate, onBa
 
                 <Text style={styles.title} accessibilityRole="header">{title}</Text>
                 <View style={styles.draft}>
-                    <Ionicons name="alert-circle-outline" size={16} color={colors.primary} />
+                    <Ionicons name="alert-circle-outline" size={16} color={colors.action} />
                     <Text style={styles.draftText}>
                         베타 서비스용 문서입니다. 법률 자문을 거치지 않았으며, 정식 출시 전에 다시 검토합니다.
                     </Text>
@@ -38,7 +38,7 @@ export default function PolicyDocument({ title, lead, sections, onNavigate, onBa
 
                 {sections.map(section => (
                     <View key={section.title} style={styles.section}>
-                        <Text style={styles.sectionTitle} accessibilityRole="header">{section.title}</Text>
+                        <Text style={styles.sectionTitle} accessibilityRole="header" aria-level={2}>{section.title}</Text>
                         {section.items.map(item => (
                             <View key={item} style={styles.item}>
                                 <View style={styles.bullet} />
@@ -63,7 +63,7 @@ const styles = StyleSheet.create({
     brand: { color: colors.text, fontSize: 14, fontWeight: '600', letterSpacing: 1.6 },
     title: { color: colors.text, fontSize: 32, lineHeight: 42, fontWeight: '600', letterSpacing: -1.2, marginTop: 32 },
     draft: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 14, padding: 12, borderRadius: 6, backgroundColor: colors.primaryLight },
-    draftText: { flex: 1, color: colors.primary, fontSize: 13, lineHeight: 20, fontWeight: '700' },
+    draftText: { flex: 1, color: colors.action, fontSize: 13, lineHeight: 20, fontWeight: '700' },
     lead: { color: colors.textSecondary, fontSize: 15, lineHeight: 26, marginTop: 18, ...landingType.keepKorean },
     section: { marginTop: 30, paddingTop: 20, borderTopWidth: 1, borderTopColor: colors.border },
     sectionTitle: { color: colors.text, fontSize: 18, fontWeight: '600', letterSpacing: -0.4, marginBottom: 6 },

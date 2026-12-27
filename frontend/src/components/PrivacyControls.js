@@ -14,7 +14,7 @@ function Action({ label, onPress, expanded, icon }) {
       accessibilityState={expanded == null ? undefined : { expanded }}
       style={styles.action} onPress={onPress}>
       <Text style={styles.link}>{label}</Text>
-      <Ionicons name={icon || (expanded ? 'chevron-up' : 'chevron-down')} size={16} color={colors.primary} />
+      <Ionicons name={icon || (expanded ? 'chevron-up' : 'chevron-down')} size={16} color={colors.action} />
     </TouchableOpacity>
   );
 }
@@ -104,5 +104,5 @@ const styles = StyleSheet.create({
   title: { ...typography.label, color: colors.text },
   detail: { ...typography.bodySmall, color: colors.textSecondary },
   action: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
-  link: { ...typography.label, color: colors.primary, flex: 1 },
+  link: { ...typography.label, color: colors.action, flex: 1 },
 });

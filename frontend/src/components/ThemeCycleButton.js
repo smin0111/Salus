@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Text, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { ro } from '../utils/josa';
 import { colors } from '../theme/colors';
 import {
     THEME_PREFERENCES,
@@ -34,7 +35,7 @@ export default function ThemeCycleButton({ style, labelStyle, iconColor = colors
             style={style}
             onPress={() => setThemePreference(next)}
             accessibilityRole="button"
-            accessibilityLabel={`화면 테마: ${current.label}. 누르면 ${THEME_META[next].label}(으)로 바뀝니다`}
+            accessibilityLabel={`화면 테마: ${current.label}. 누르면 ${THEME_META[next].label}${ro(THEME_META[next].label)} 바뀝니다`}
         >
             <Ionicons name={current.icon} size={iconSize} color={iconColor} />
             {showLabel && <Text style={labelStyle}>화면 테마: {current.label}</Text>}

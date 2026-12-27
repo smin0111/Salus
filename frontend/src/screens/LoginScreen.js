@@ -207,7 +207,7 @@ const styles = StyleSheet.create({
     appleButton: { height: 50, width: '100%' },
     buttonText: { fontSize: 15, fontWeight: '600' },
     footer: { marginTop: 0 },
-    guestLink: { color: colors.primary, fontSize: 15, lineHeight: 22, textDecorationLine: 'underline', paddingVertical: 12 },
+    guestLink: { color: colors.action, fontSize: 15, lineHeight: 22, textDecorationLine: 'underline', paddingVertical: 12 },
     privacyLinkButton: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
     privacyLink: { color: colors.textSecondary, fontSize: 13, textDecorationLine: 'underline' },
     privacyHelp: { fontSize: 13, lineHeight: 21, color: colors.textTertiary, marginTop: 12 },

@@ -144,7 +144,7 @@ const styles = StyleSheet.create({
   item: { marginBottom: 4 },
   detail: { fontSize: 12, color: colors.textTertiary, lineHeight: 18, marginLeft: 32, marginBottom: 4 },
   linkButton: { marginLeft: 32, paddingVertical: 2, alignSelf: 'flex-start' },
-  link: { fontSize: 12, color: colors.primary, textDecorationLine: 'underline' },
+  link: { fontSize: 12, color: colors.action, textDecorationLine: 'underline' },
   error: { fontSize: 13, color: colors.error, marginTop: 8 },
   action: { marginTop: 14, marginBottom: 4 },
   accountLink: { alignSelf: 'center', minHeight: 48, paddingVertical: 10 },

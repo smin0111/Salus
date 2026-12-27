@@ -384,7 +384,7 @@ export default function VoiceCookingDialog({
                 <TouchableOpacity ref={primaryVoiceControl} style={launcherStyle}
                     accessibilityRole="button" accessibilityLabel="실시간 음성 대화"
                     onPress={() => { moveVoiceFocus.current = true; onOpen(); void start(); }}>
-                    <Ionicons name="mic-outline" size={20} color={colors.primary} />
+                    <Ionicons name="mic-outline" size={20} color={colors.action} />
                 </TouchableOpacity>
             );
         }
@@ -398,7 +398,7 @@ export default function VoiceCookingDialog({
                 <TouchableOpacity ref={primaryVoiceControl} style={styles.inlineButton} accessibilityRole="button"
                     accessibilityLabel={status === 'ready' ? '마이크 켜기' : '마이크 끄기'}
                     onPress={status === 'ready' ? start : stop}>
-                    <Ionicons name={status === 'ready' ? 'mic-off-outline' : 'mic-outline'} size={21} color={colors.primary} />
+                    <Ionicons name={status === 'ready' ? 'mic-off-outline' : 'mic-outline'} size={21} color={colors.action} />
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.inlineButton} accessibilityRole="button" accessibilityLabel="음성 대화 종료"
                     onPress={() => { moveVoiceFocus.current = true; stop(); onClose(); }}>
@@ -411,7 +411,7 @@ export default function VoiceCookingDialog({
         <Modal visible onRequestClose={onClose} animationType="fade" transparent>
             <View style={styles.backdrop}>
                 <View style={[styles.card, styles.controls]}>
-                    <Text accessibilityRole="header" style={styles.title}>{cooking ? '실시간 음성 요리' : '실시간 음성 대화'}</Text>
+                    <Text accessibilityRole="header" aria-level={2} style={styles.title}>{cooking ? '실시간 음성 요리' : '실시간 음성 대화'}</Text>
                     {recipe && <Text style={styles.text}>{recipe.title} · {step + 1}/{recipe.steps.length}단계</Text>}
                     <Text style={styles.text} accessibilityLiveRegion="polite">{statusText}</Text>
                     {!!message && <Text style={styles.text} accessibilityLiveRegion="polite">{message}</Text>}

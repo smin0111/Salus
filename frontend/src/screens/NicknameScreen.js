@@ -59,6 +59,7 @@ export default function NicknameScreen({ mode = 'onboarding', onDone, onSkip }) 
 
   const isEdit = mode === 'edit';
   const unchanged = isEdit && value.trim() === (user?.nickname || '');
+  const canSubmit = !saving && !!value.trim() && !unchanged && checkResult?.available !== false;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -78,6 +79,8 @@ export default function NicknameScreen({ mode = 'onboarding', onDone, onSkip }) 
             autoCapitalize="none"
             autoCorrect={false}
             placeholder="2~12자, 한글·영문·숫자·밑줄(_)"
+            returnKeyType="done"
+            onSubmitEditing={() => { if (canSubmit) submit(); }}
           />
           {!!checkResult && !unchanged && (
             <Text style={[styles.hint, checkResult.available ? styles.ok : styles.bad]} accessibilityLiveRegion="polite">
@@ -88,7 +91,7 @@ export default function NicknameScreen({ mode = 'onboarding', onDone, onSkip }) 
           <Button
             label={isEdit ? '저장' : '시작하기'}
             loading={saving}
-            disabled={!value.trim() || unchanged || checkResult?.available === false}
+            disabled={!canSubmit}
             onPress={submit}
             style={styles.action}
           />

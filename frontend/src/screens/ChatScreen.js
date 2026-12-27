@@ -1,3 +1,4 @@
+import { ro } from '../utils/josa';
 import { dayStamp } from '../features/meals/editModel';
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, KeyboardAvoidingView, Platform, SafeAreaView, ActivityIndicator, Modal, ScrollView, Pressable, Alert, Switch, Animated, Dimensions, Linking, Share, useWindowDimensions } from 'react-native';
@@ -15,6 +16,7 @@ import { saveCardOnce } from '../features/recipes/cardSave';
 import { saveMyRecipeFromCard } from '../api/myRecipes';
 import { getSearchUsage } from '../api/chat';
 import { searchUsageText } from '../features/chat/usage';
+import { takeStoppedQuestion } from '../features/chat/stoppedQuestion';
 import { firstEmptyProfileId, readPersonalization } from '../features/chat/personalization';
 import RecipeBasis from '../components/RecipeBasis';
 import MedicalNotice, { MEDICAL_NOTICE_TEXT } from '../components/common/MedicalNotice';
@@ -36,14 +38,6 @@ import ChatHistorySidebar from '../components/ChatHistorySidebar';
 // (공백 없는 아무 줄이나 지우면 바로 아래 주의 문구가 사라질 수 있음).
 const stripIngredientSourceLines = (text) => (text || '').replace(/\n\n출처: [^\n]*(?:\n(?=https?:\/\/)[^\s]+(?=\n|$))*/, '');
 
-// 받침이 있으면 '으로', 없거나 ㄹ 받침이면 '로'를 붙입니다("광어로", "무청으로", "달로").
-const withRo = (word) => {
-    const code = (word || '').charCodeAt(word.length - 1) - 0xAC00;
-    if (code < 0 || code > 11171) return '(으)로';
-    const finalConsonant = code % 28;
-    return finalConsonant === 0 || finalConsonant === 8 ? '로' : '으로';
-};
-
 // 재료 정보 답변의 출처 목록. 답변 문장은 이 문서들의 원문을 그대로 옮긴 것입니다.
 const IngredientSourceList = ({ items, sourceLabel }) => (
     <View style={styles.ingredientSources}>
@@ -56,13 +50,13 @@ const IngredientSourceList = ({ items, sourceLabel }) => (
                 accessibilityRole="link"
                 accessibilityLabel={`출처 ${source.title} 열기`}
             >
-                <Ionicons name="link-outline" size={14} color={colors.primary} />
+                <Ionicons name="link-outline" size={14} color={colors.action} />
                 <View style={styles.recipeSourceTextGroup}>
                     <Text style={[styles.recipeSourceTitle, styles.recipeSourceLink]} numberOfLines={1}>
                         {source.publisher || '위키백과'} 「{source.title}」
                     </Text>
                     {source.asked && source.asked !== source.title && (
-                        <Text style={styles.recipeSourceBadge}>‘{source.asked}’{withRo(source.asked)} 찾은 문서</Text>
+                        <Text style={styles.recipeSourceBadge}>‘{source.asked}’{ro(source.asked)} 찾은 문서</Text>
                     )}
                 </View>
             </TouchableOpacity>
@@ -173,7 +167,7 @@ const RecipeReply = ({ recipe }) => {
 
     return (
         <View style={styles.recipeReply}>
-            <Text accessibilityRole="header" selectable style={styles.recipeTitle}>{recipe.title || '레시피'}</Text>
+            <Text accessibilityRole="header" aria-level={2} selectable style={styles.recipeTitle}>{recipe.title || '레시피'}</Text>
             {!!recipe.description && <Text selectable style={styles.recipeDescription}>{recipe.description}</Text>}
             {metaItems.length > 0 && (
                 <Text selectable style={styles.recipeMeta}>{metaItems.join(' · ')}</Text>
@@ -183,7 +177,7 @@ const RecipeReply = ({ recipe }) => {
             {recipe.notices?.length > 0 && (
                 <View style={styles.recipeNoticeBox}>
                     <View style={styles.recipeSectionTitleRow}>
-                        <Ionicons name="information-circle-outline" size={16} color={colors.primary} />
+                        <Ionicons name="information-circle-outline" size={16} color={colors.action} />
                         <Text style={styles.recipeNoticeTitle}>안내</Text>
                     </View>
                     {recipe.notices.map((note, index) => (
@@ -206,7 +200,7 @@ const RecipeReply = ({ recipe }) => {
 
             {recipe.ingredients?.length > 0 && (
                 <View style={styles.recipeSection}>
-                    <Text accessibilityRole="header" style={styles.recipeSectionTitle}>재료</Text>
+                    <Text accessibilityRole="header" aria-level={3} style={styles.recipeSectionTitle}>재료</Text>
                     <View style={styles.ingredientList}>
                         {recipe.ingredients.map((ingredient, index) => (
                             <View key={index} style={styles.recipeStepRow}>
@@ -220,7 +214,7 @@ const RecipeReply = ({ recipe }) => {
 
             {recipe.steps?.length > 0 && (
                 <View style={styles.recipeSection}>
-                    <Text accessibilityRole="header" style={styles.recipeSectionTitle}>조리 순서</Text>
+                    <Text accessibilityRole="header" aria-level={3} style={styles.recipeSectionTitle}>조리 순서</Text>
                     {recipe.steps.map((step, index) => {
                         const { text, heat, time, doneness } = splitStepAnnotation(step);
                         const tip = recipe.stepTips?.[index];
@@ -246,7 +240,7 @@ const RecipeReply = ({ recipe }) => {
             {/* 이 레시피를 만들 때 참고한 출처. 누르면 원문이 열립니다. */}
             {recipe.sources?.length > 0 && (
                 <View style={styles.recipeSection}>
-                    <Text accessibilityRole="header" style={styles.recipeSectionTitle}>참고한 출처</Text>
+                    <Text accessibilityRole="header" aria-level={3} style={styles.recipeSectionTitle}>참고한 출처</Text>
                     {recipe.sources.map((source, index) => (
                         <TouchableOpacity
                             key={`${source.url || source.title}-${index}`}
@@ -254,7 +248,7 @@ const RecipeReply = ({ recipe }) => {
                             onPress={() => source.url && Linking.openURL(source.url).catch(() => {})}
                             style={styles.recipeSourceRow}
                         >
-                            <Ionicons name={source.url ? 'link-outline' : 'document-text-outline'} size={14} color={colors.primary} />
+                            <Ionicons name={source.url ? 'link-outline' : 'document-text-outline'} size={14} color={colors.action} />
                             <View style={styles.recipeSourceTextGroup}>
                                 <Text style={[styles.recipeSourceTitle, source.url && styles.recipeSourceLink]} numberOfLines={2}>
                                     {source.title || source.url}
@@ -340,7 +334,7 @@ const recipeToPlainText = (recipe, includeReferences = true) => {
     return lines.join('\n');
 };
 
-const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking, showSetup, onNavigate }) => {
+const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, openPlanModal, copiedMessageId, setCopiedMessageId, saveToMyRecipes, savingRecipeId, openVoiceCooking, editStopped, showSetup, onNavigate }) => {
     const scaleAnim = useRef(new Animated.Value(0.95)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
     const isHovered = useRef(new Animated.Value(1)).current;
@@ -447,7 +441,7 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                         {openVoiceCooking && recipe?.cardId && recipe.steps?.length > 0 && (
                             <TouchableOpacity style={styles.addToPlanButton} accessibilityRole="button" accessibilityLabel="실시간 음성 요리"
                                 onPress={() => openVoiceCooking(recipe.cardId)}>
-                                <Ionicons name="mic-outline" size={16} color={colors.primary} />
+                                <Ionicons name="mic-outline" size={16} color={colors.action} />
                                 <Text style={styles.addToPlanText}>실시간 음성 요리</Text>
                             </TouchableOpacity>
                         )}
@@ -531,6 +525,13 @@ const AnimatedMessageBubble = ({ item, speakingMessageId, speak, isLoggedIn, ope
                 {item.sender === 'user' && item.interrupted && (
                     <Text style={styles.interruptedLabel}>멈춤 · 다음 메시지와 함께 답해요</Text>
                 )}
+                {editStopped && (
+                    <TouchableOpacity accessibilityRole="button" accessibilityLabel="멈춘 질문 수정"
+                        style={styles.editStopped} onPress={() => editStopped(item.id)}>
+                        <Ionicons name="create-outline" size={14} color={colors.action} />
+                        <Text style={styles.editStoppedText}>질문 수정</Text>
+                    </TouchableOpacity>
+                )}
                 {item.sender === 'user' && item.sendFailure && (
                     <Text accessibilityRole="alert" style={styles.interruptedLabel}>{item.sendFailure}</Text>
                 )}
@@ -556,6 +557,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
     const [voiceMode, setVoiceMode] = useState(null);
     const [voiceDraft, setVoiceDraft] = useState('');
     const [streamReply, setStreamReply] = useState(null);
+    // 한 번에 도착한 답과 그 질문의 ID. 글이 흘러나온 답은 끝을 따라 읽고 있었으므로 비워 둡니다.
+    const replyAnchorRef = useRef(null);
+    const scrollSettleUntilRef = useRef(0);
     const chatVoiceOpen = active && voiceCookingAvailable && voiceMode?.cardId === null;
     const closeVoiceMode = () => {
         setVoiceMode(null);
@@ -962,6 +966,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         // 화면에는 먼저 사용자 메시지를 반영해 응답 대기 상태를 자연스럽게 보여줍니다.
         // 실제 저장과 세션 관리는 백엔드가 담당하고, 프론트는 sessionId를 받아 이어 붙입니다.
         const userMessage = { id: progressId, text: messageText, sender: 'user' };
+        replyAnchorRef.current = null;
         setMessages(prev => {
             const last = prev[prev.length - 1];
             return last?.sendFailure && last.text === messageText
@@ -998,8 +1003,10 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
             const guestSearchId = token ? null : await getGuestSearchId();
             if (abortController.signal.aborted || !isCurrentSend()) return;
 
+            let replyWasLive = false;
             const stream = Platform.OS === 'web' ? createChatStream(delta => {
                 if (!isCurrentSend() || abortController.signal.aborted) return;
+                replyWasLive = true;
                 setStreamReply(current => ({
                     id: replyId, sender: 'ai', isStreaming: true,
                     text: (current?.id === replyId ? current.text : '') + delta,
@@ -1068,6 +1075,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 isMealSaved: Boolean(response.data.mealSaved),
             };
 
+            replyAnchorRef.current = replyWasLive ? null : { questionId: userMessage.id, replyId };
             const spokenRecipe = voiceSignal ? aiMessage.recipe || parseRecipeFromText(replyText) : null;
             setMessages(prev => {
                 const nextMessages = response.data.mealSaved ? markLatestAiRecipeSaved(prev) : prev;
@@ -1203,10 +1211,29 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         }
     };
 
-    // 메시지가 추가되면 목록 맨 아래로 스크롤합니다.
+    // 메시지가 추가되면 목록 끝으로 스크롤합니다. 한 번에 도착한 답은 그 질문을 화면 맨 위로 올립니다.
+    // 답이 짧으면 목록 끝에서 멈춰 전체가 보이고, 길면 119 안내 같은 첫 줄부터 읽을 수 있습니다.
+    const scrollToLatest = () => {
+        const animated = !chatVoiceOpen;
+        // 그 답 뒤에 다른 메시지(요리 피드백 확인 등)가 붙으면 질문으로 되돌아가지 않고 끝을 보여 줍니다.
+        const target = !chatVoiceOpen && messages[messages.length - 1]?.id === replyAnchorRef.current?.replyId
+            ? replyAnchorRef.current : null;
+        const anchor = target
+            ? messages.filter(message => message.id !== initialGreeting.id).findIndex(message => message.id === target.questionId) : -1;
+        if (anchor >= 0) flatListRef.current?.scrollToIndex({ index: anchor, animated });
+        else flatListRef.current?.scrollToEnd({ animated });
+    };
+    // 새 메시지의 높이는 화면에 그려진 뒤에야 정해지므로 잠깐 동안만 다시 맞춥니다.
+    // 계속 맞추면 사용자가 지난 대화를 보거나 카드를 펼칠 때 화면이 끌려갑니다.
+    const keepLatestInView = () => {
+        if (chatVoiceOpen || Date.now() < scrollSettleUntilRef.current) scrollToLatest();
+    };
+    const lastMessage = messages[messages.length - 1];
+    const lastMessageState = `${lastMessage?.id}:${Boolean(lastMessage?.interrupted)}:${Boolean(lastMessage?.sendFailure)}`;
     useEffect(() => {
-        flatListRef.current?.scrollToEnd({ animated: !chatVoiceOpen });
-    }, [messages, streamReply, voiceDraft, chatVoiceOpen]);
+        scrollSettleUntilRef.current = Date.now() + 800;
+        scrollToLatest();
+    }, [lastMessageState, streamReply, voiceDraft, chatVoiceOpen]);
 
     // 음성 읽기(TTS) 토글. 같은 메시지를 다시 누르면 멈추고, 다른 메시지를 누르면 이전 읽기를 멈춘 뒤 새로 읽습니다.
     const speak = (text, id) => {
@@ -1473,7 +1500,16 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
         }
     };
 
+    // 멈춘 질문을 입력창으로 옮깁니다. 고쳐 보내면 원래 질문은 함께 보내지 않습니다.
     const emptyProfileMessageId = firstEmptyProfileId(messages);
+    const editStoppedQuestion = id => {
+        const taken = takeStoppedQuestion(messages, id);
+        if (!taken || loading || inputText.trim()) return;
+        setMessages(taken.messages);
+        setInputText(taken.text);
+        if (Platform.OS === 'web') setTimeout(() => inputRef.current?.focus?.(), 0);
+    };
+
     const renderItem = ({ item }) => (
         <View>
             <AnimatedMessageBubble
@@ -1486,6 +1522,8 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 setCopiedMessageId={setCopiedMessageId}
                 saveToMyRecipes={saveToMyRecipes}
                 savingRecipeId={savingRecipeId}
+                editStopped={!inputText.trim() && !loading && !chatVoiceOpen && takeStoppedQuestion(messages, item.id)
+                    ? editStoppedQuestion : null}
                 showSetup={isLoggedIn && emptyProfileMessageId === item.id}
                 onNavigate={onNavigate}
                 openVoiceCooking={voiceCookingAvailable ? cardId => {
@@ -1585,8 +1623,9 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                                     </View>
                                 </View>
                             ) : null}
-                            onContentSizeChange={chatVoiceOpen ? () => flatListRef.current?.scrollToEnd({ animated: false }) : undefined} />
-                        {loading && !streamReply && <View style={styles.loadingContainer}><ActivityIndicator size="small" color={colors.primary} /><Text style={styles.loadingText}>{progressStage || '답변을 생각하고 있어요'}{elapsedSeconds > 0 ? ` (${elapsedSeconds}초)` : ''}</Text></View>}
+                            onContentSizeChange={keepLatestInView} onLayout={keepLatestInView}
+                            onScrollToIndexFailed={() => flatListRef.current?.scrollToEnd({ animated: false })} />
+                        {loading && !streamReply && <View style={styles.loadingContainer}><ActivityIndicator size="small" color={colors.action} /><Text style={styles.loadingText}>{progressStage || '답변을 생각하고 있어요'}{elapsedSeconds > 0 ? ` (${elapsedSeconds}초)` : ''}</Text></View>}
                     </>
                 )}
             <KeyboardAvoidingView
@@ -1705,7 +1744,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 <View style={styles.modalOverlay}>
                     <View style={styles.renameModalContent}>
                         <View style={styles.modalHeaderTitleRow}>
-                            <Ionicons name="create-outline" size={24} color={colors.primary} />
+                            <Ionicons name="create-outline" size={24} color={colors.action} />
                             <Text style={styles.modalTitle}>대화 제목 수정</Text>
                         </View>
                         <TextInput
@@ -1744,7 +1783,7 @@ export default function ChatScreen({ messages, setMessages, healthProfile, onMea
                 <View style={styles.modalOverlay}>
                     <View style={styles.modalContent}>
                         <View style={styles.modalHeaderTitleRow}>
-                            <Ionicons name="calendar" size={24} color={colors.primary} />
+                            <Ionicons name="calendar" size={24} color={colors.action} />
                             <Text style={styles.modalTitle}>식단 기록하기</Text>
                         </View>
 
@@ -1846,13 +1885,13 @@ const styles = StyleSheet.create({
     conversationTitle: { color: colors.text, fontSize: 23, lineHeight: 31, fontWeight: '600', paddingTop: 24, paddingBottom: 12 },
     chatSuggestions: { alignItems: 'center', marginTop: 8 },
     healthLink: { paddingVertical: 12, minHeight: 44 },
-    healthLinkText: { color: colors.primary, fontSize: 14, textDecorationLine: 'underline' },
+    healthLinkText: { color: colors.action, fontSize: 14, textDecorationLine: 'underline' },
     suggestionPrompt: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10 },
     suggestionPromptText: { fontSize: 14, color: colors.textSecondary, textAlign: 'center' },
     chatMedicalNotice: { color: colors.textTertiary, fontSize: 11, lineHeight: 18, textAlign: 'center', paddingVertical: 10 },
     emptyInputContainer: { paddingBottom: 0 },
     emptyInputWrapper: { minHeight: 64, alignItems: 'center' },
-    composerFocused: { borderColor: colors.primary, borderWidth: 2 },
+    composerFocused: { borderColor: colors.action, borderWidth: 2 },
     historyOverlay: { flex: 1, backgroundColor: colors.overlay },
     historyDrawer: { height: '100%', width: 300, maxWidth: '88%', backgroundColor: colors.surfaceAlt },
     header: { padding: 16, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: Platform.OS === 'android' ? 40 : 16, borderBottomWidth: 1, borderBottomColor: colors.border },
@@ -2011,7 +2050,7 @@ const styles = StyleSheet.create({
         gap: 4,
     },
     recipeNoticeTitle: {
-        color: colors.primary,
+        color: colors.action,
         fontSize: 13,
         fontWeight: '600',
     },
@@ -2037,7 +2076,7 @@ const styles = StyleSheet.create({
         lineHeight: 19,
     },
     recipeSourceLink: {
-        color: colors.primary,
+        color: colors.action,
         textDecorationLine: 'underline',
     },
     recipeSourceBadge: {
@@ -2078,7 +2117,7 @@ const styles = StyleSheet.create({
         lineHeight: 18,
     },
     recipeStepTip: {
-        color: colors.primary,
+        color: colors.action,
         fontSize: 12,
         lineHeight: 18,
         marginTop: 2,
@@ -2094,7 +2133,7 @@ const styles = StyleSheet.create({
     },
     gradeBadgePlus: {
         backgroundColor: colors.warningLight,
-        borderColor: colors.warning,
+        borderColor: colors.borderHighlight,
     },
     gradeBadgeBasic: {
         backgroundColor: colors.surfaceAlt,
@@ -2105,7 +2144,7 @@ const styles = StyleSheet.create({
         fontWeight: 'bold',
     },
     gradeBadgeTextPlus: {
-        color: colors.warning,
+        color: colors.text,
     },
     gradeBadgeTextBasic: {
         color: colors.textSecondary,
@@ -2119,7 +2158,7 @@ const styles = StyleSheet.create({
     },
     sessionLoadErrorText: { color: colors.textSecondary, flexGrow: 1, paddingVertical: 8, fontSize: 14 },
     sessionLoadErrorAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
-    sessionLoadErrorActionText: { color: colors.primary, fontSize: 14, fontWeight: '600' },
+    sessionLoadErrorActionText: { color: colors.action, fontSize: 14, fontWeight: '600' },
     inputContainerWrapper: {
         width: '100%',
         paddingBottom: Platform.OS === 'ios' ? 16 : 10,
@@ -2163,6 +2202,8 @@ const styles = StyleSheet.create({
             }
         })
     },
+    editStopped: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, minHeight: 44 },
+    editStoppedText: { fontSize: 13, color: colors.action },
     searchUsage: { color: colors.textSecondary, fontSize: 12, lineHeight: 18, textAlign: 'center', paddingTop: 8 },
     interruptedLabel: {
         marginTop: 4,
@@ -2211,11 +2252,11 @@ const styles = StyleSheet.create({
         borderRadius: 8,
         backgroundColor: colors.primaryLight,
         borderWidth: 1,
-        borderColor: colors.primary,
+        borderColor: colors.borderHighlight,
         marginBottom: 18,
     },
     webHeroBadgeText: {
-        color: colors.primary,
+        color: colors.action,
         fontSize: 12,
         fontWeight: '600',
     },
@@ -2237,7 +2278,7 @@ const styles = StyleSheet.create({
     renameModalContent: { backgroundColor: colors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 40 },
     modalHeaderTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 },
     modalTitle: { fontSize: 20, fontWeight: 'bold', color: colors.text },
-    recipeCard: { backgroundColor: colors.surfaceAlt, padding: 16, borderRadius: 12, borderLeftWidth: 4, borderLeftColor: colors.primary, marginBottom: 20 },
+    recipeCard: { backgroundColor: colors.surfaceAlt, padding: 16, borderRadius: 12, borderLeftWidth: 4, borderLeftColor: colors.borderHighlight, marginBottom: 20 },
     titleInput: { fontSize: 16, color: colors.text, fontWeight: 'bold', borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: 4, marginBottom: 8 },
     recipePreviewHint: { fontSize: 12, color: colors.textSecondary, marginTop: 4 },
     mealSaveError: { color: colors.error, fontSize: 14, marginTop: 12 },
@@ -2264,7 +2305,7 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
         borderWidth: 2,
-        borderColor: colors.primary,
+        borderColor: colors.borderHighlight,
         position: 'relative',
     },
     activeBadge: {

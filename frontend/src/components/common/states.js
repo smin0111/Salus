@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, Platform, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import useReducedMotion from '../../hooks/useReducedMotion';
 import { color, radius, spacing, typography } from '../../theme/tokens';
@@ -34,7 +34,7 @@ function StateCard({ icon, title, description, actionLabel, onAction, tone = 'ne
       <View style={[styles.stateIcon, tone === 'error' && styles.stateIconError, tone === 'offline' && styles.stateIconOffline]}>
         <Ionicons name={icon} size={24} color={tone === 'error' ? color.error : tone === 'offline' ? color.info : color.brandText} />
       </View>
-      <Text style={styles.stateTitle} accessibilityRole="header">{title}</Text>
+      <Text style={styles.stateTitle} accessibilityRole="header" aria-level={2}>{title}</Text>
       {!!description && <Text style={styles.stateDescription}>{description}</Text>}
       {!!actionLabel && !!onAction && <Button variant="secondary" label={actionLabel} onPress={onAction} style={styles.stateAction} />}
     </Card>
@@ -63,7 +63,7 @@ export function Toast({ visible, message, tone = 'neutral', actionLabel, onActio
     <View style={styles.toast} accessibilityRole="alert" accessibilityLiveRegion="polite">
       <Ionicons name={tone === 'success' ? 'checkmark-circle' : tone === 'error' ? 'alert-circle' : 'information-circle'} size={19} color={color.onInk} />
       <Text style={styles.toastText}>{message}</Text>
-      {!!actionLabel && <Text onPress={onAction} style={styles.toastAction} accessibilityRole="button">{actionLabel}</Text>}
+      {!!actionLabel && <TouchableOpacity onPress={onAction} style={styles.toastButton} accessibilityRole="button"><Text style={styles.toastAction}>{actionLabel}</Text></TouchableOpacity>}
     </View>
   );
 }
@@ -80,5 +80,6 @@ const styles = StyleSheet.create({
   stateAction: { marginTop: spacing.lg },
   toast: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: 88, minHeight: 52, borderRadius: radius.lg, backgroundColor: color.inkSurface, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md, zIndex: 120 },
   toastText: { ...typography.bodySmall, color: color.onInk, flex: 1 },
-  toastAction: { ...typography.label, color: color.accentSoft, paddingVertical: spacing.sm },
+  toastButton: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  toastAction: { ...typography.label, color: color.onInk, textDecorationLine: 'underline' },
 });

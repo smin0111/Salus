@@ -44,7 +44,7 @@ export function ProblemSection({ width }) {
                     <View style={styles.problemAside}>
                         <Text style={styles.problemAsideLead}>같은 메뉴라도</Text>
                         <Text style={styles.problemAsideText}>
-                            알레르기와 만성질환, 복용 중인 약, 지키는 식단은 사람마다 다릅니다. SALUS는 메뉴 이름보다 먼저 그 차이를 봅니다.
+                            알레르기와 만성질환, 지키는 식단은 사람마다 다릅니다. SALUS는 메뉴 이름보다 먼저 그 차이를 봅니다.
                         </Text>
                     </View>
                 </View>
@@ -86,7 +86,7 @@ const EXPERIENCE_ITEMS = [
     {
         icon: 'person-outline',
         title: '건강 프로필에서 시작합니다',
-        body: '알레르기, 만성질환, 식단 제한, 복용 중인 약과 건강 목표를 한곳에 등록하고 한 끼의 기준으로 사용합니다.',
+        body: '알레르기, 만성질환, 식단 제한과 건강 목표를 한곳에 등록하고 한 끼의 기준으로 사용합니다.',
     },
     {
         icon: 'options-outline',
@@ -201,7 +201,7 @@ export function UseCaseSection({ width }) {
         <View style={styles.useCaseSection}>
             <View style={[styles.inner, { paddingHorizontal: gutter }]}>
                 <SectionLabel number="05">USE CASES</SectionLabel>
-                <Text style={[styles.useCaseTitle, sectionType]} accessibilityRole="header">이럴 때 SALUS를 씁니다</Text>
+                <Text style={[styles.useCaseTitle, sectionType]} accessibilityRole="header" aria-level={2}>이럴 때 SALUS를 씁니다</Text>
                 <Text style={styles.useCaseNote}>실제 사용자 후기가 아니라, 기능을 설명하기 위한 예시 상황입니다.</Text>
                 <View style={[styles.useCaseGrid, stacked && styles.useCaseGridStacked]}>
                     {USE_CASES.map(item => (
@@ -275,7 +275,7 @@ export function FaqSection({ width }) {
             <View style={[styles.inner, { paddingHorizontal: gutter }]}>
                 <SectionLabel number="06">FAQ</SectionLabel>
                 <View style={[styles.faqLayout, stacked && styles.faqLayoutStacked]}>
-                    <Text style={[styles.faqTitle, sectionType]} accessibilityRole="header">자주 묻는 질문</Text>
+                    <Text style={[styles.faqTitle, sectionType]} accessibilityRole="header" aria-level={2}>자주 묻는 질문</Text>
                     <View style={styles.faqList}>
                         {FAQ_ITEMS.map(item => <FaqItem key={item.question} item={item} />)}
                     </View>

@@ -334,7 +334,7 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
                     <Text accessibilityRole="alert" style={styles.footerNote}>{statusError}</Text>
                     <Button label="결제 정보 다시 불러오기" variant="secondary" onPress={reconcile} />
                   </View>
-                : <ActivityIndicator color={colors.primary} />;
+                : <ActivityIndicator color={colors.action} />;
         }
         if (monthly?.state === 'PROCESSING') {
             return <Text style={styles.footerNote}>월 구독 결제 결과를 확인하고 있어요.</Text>;
@@ -342,7 +342,7 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
         if (status.plusActive) {
             return (
                 <View style={styles.activeBox}>
-                    <Ionicons name="checkmark-circle-outline" size={18} color={colors.primary} />
+                    <Ionicons name="checkmark-circle-outline" size={18} color={colors.action} />
                     <Text style={styles.activeText}>PLUS 이용 중 · {formatDate(status.plusExpiresAt)}까지</Text>
                 </View>
             );
@@ -393,6 +393,11 @@ export default function UpgradeScreen({ onBack, onSuccess, onNavigate }) {
                         <View>
                             <Text accessibilityRole="alert" style={styles.noticeText}>결제 모듈을 불러오지 못했어요.</Text>
                             <Button label="결제 모듈 다시 불러오기" variant="secondary" onPress={reloadSdk} />
+                        </View>
+                    )}
+                    {status?.paymentEnabled && status.testPayment === true && (
+                        <View accessibilityRole="note" style={[styles.notice, styles.notice_info]}>
+                            <Text style={styles.noticeText}>테스트 결제예요. 결제창이 열려도 실제 대금은 청구되지 않아요.</Text>
                         </View>
                     )}
                     {monthlyView && token ? <MonthlyPass status={monthly} setStatus={applyMonthly} sdkReady={sdkReady}

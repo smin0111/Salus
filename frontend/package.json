@@ -2,7 +2,7 @@
   "name": "salus",
   "version": "1.0.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "main": "index.js",
   "scripts": {
@@ -14,7 +14,7 @@
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-seoul/kakao-login": "^5.4.2",
-    "axios": "^1.13.2",
+    "axios": "^1.21.0",
     "babel-preset-expo": "~54.0.10",
     "expo": "~54.0.31",
     "expo-apple-authentication": "~8.0.8",
@@ -43,6 +43,9 @@
     },
     "@react-native/dev-middleware": {
       "ws": "^6.2.7"
+    },
+    "simple-plist": {
+      "plist": "5.0.1"
     },
     "metro": "0.83.8",
     "metro-babel-transformer": "0.83.8",

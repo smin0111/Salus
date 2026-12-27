@@ -7,7 +7,7 @@ export const HERO_CONTEXT_META = [
     { id: 'allergy', number: '01', code: 'ALLERGY', label: '알레르기', side: 'left', reasonLabel: '알레르기 정보 참고' },
     { id: 'health', number: '02', code: 'HEALTH', label: '건강 상태', side: 'left', reasonLabel: '건강 관리 정보 참고' },
     { id: 'diet', number: '03', code: 'DIET', label: '식단 기준', side: 'right', reasonLabel: '식단 기준 반영' },
-    { id: 'medication', number: '04', code: 'MEDICATION', label: '복용 정보', side: 'right', reasonLabel: '복용 정보 함께 참고' },
+    { id: 'goal', number: '04', code: 'GOAL', label: '건강 목표', side: 'right', reasonLabel: '건강 목표 함께 참고' },
 ];
 
 // 캐러셀 장면 목록: 요리 이미지, 색상 팔레트, 예시 건강 조건
@@ -22,7 +22,7 @@ export const HERO_RECIPES = [
             allergy: '땅콩',
             health: '저당 관리',
             diet: '저당 · 고단백 식단',
-            medication: '등록한 복용 정보 참고',
+            goal: '단백질 섭취 늘리기',
         },
         recommendation: '땅콩을 피하고 고단백·저당 식사 기준을 함께 참고한 한 끼입니다.',
     },
@@ -36,7 +36,7 @@ export const HERO_RECIPES = [
             allergy: '견과류',
             health: '균형 식사 관리',
             diet: '단백질 중심 식단',
-            medication: '등록한 건강 정보와 함께 참고',
+            goal: '규칙적인 식사',
         },
         recommendation: '단백질 중심의 가벼운 저녁 기준과 채소 구성을 함께 고려한 메뉴입니다.',
     },
@@ -50,7 +50,7 @@ export const HERO_RECIPES = [
             allergy: '우유',
             health: '철분을 신경 쓰는 식사',
             diet: '고단백 · 채소 곁들임',
-            medication: '등록한 복용 정보 참고',
+            goal: '채소 섭취 늘리기',
         },
         recommendation: '단백질 중심 식사와 채소 구성을 함께 고려한 메뉴입니다.',
     },
@@ -64,7 +64,7 @@ export const HERO_RECIPES = [
             allergy: '갑각류 제외',
             health: '나트륨 섭취 관리',
             diet: '저염 · 균형 식단',
-            medication: '등록한 건강 정보와 함께 참고',
+            goal: '나트륨 섭취 줄이기',
         },
         recommendation: '포만감 있는 식사 기준을 함께 고려한 따뜻한 메뉴입니다.',
     },
@@ -75,10 +75,10 @@ export const HERO_RECIPES = [
         imageLabel: '부드러운 회오리 계란과 데미소스를 곁들인 오므라이스',
         palette: { tint: '#F5EFE1', halo: '#6A4A32', accent: '#A87816', accentText: '#7B570D', accentSoft: '#F1DFA8', panel: '#FFF9EA' },
         profile: {
-            allergy: '우유',
+            allergy: '메밀',
             health: '자극 적은 식사 선호',
             diet: '부드러운 한 그릇 식단',
-            medication: '등록한 복용 정보 참고',
+            goal: '규칙적인 식사',
         },
         recommendation: '편안하게 먹는 식사 기준을 참고한 메뉴입니다.',
     },
@@ -91,7 +91,7 @@ export function createHealthContexts(scene) {
         let reasonDetail = `등록한 ${value} 정보를 추천 조건에 함께 참고합니다.`;
         if (item.id === 'health') reasonDetail = `${value} 정보를 식사 선택 기준과 함께 참고합니다.`;
         if (item.id === 'diet') reasonDetail = `${value}을 레시피 구성 기준에 반영합니다.`;
-        if (item.id === 'medication') reasonDetail = '등록한 복용 정보는 개인 건강 정보의 일부로만 함께 참고합니다.';
+        if (item.id === 'goal') reasonDetail = `${value} 목표를 식단 제한 다음 순서로 참고합니다.`;
         return { ...item, value, reasonDetail };
     });
 }

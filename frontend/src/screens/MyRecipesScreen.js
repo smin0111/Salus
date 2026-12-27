@@ -8,8 +8,9 @@ import { createMyRecipe, deleteMyRecipe, getMyRecipe, getMyRecipeAllergyCheck, g
 import { getFeedStatus, shareToFeed } from '../api/feed';
 import { getApiErrorMessage, isAuthError } from '../utils/apiError';
 import { readFeedShareAttempt, saveFeedShareAttempt } from '../utils/feedShareAttempt';
-import { Button, Card, Chip, IconButton, SearchInput, EmptyState, ErrorState, Input, MedicalNotice, Toast } from '../components/common';
+import { Button, Card, Chip, IconButton, SearchInput, EmptyState, ErrorState, FocusKeeper, Input, MedicalNotice, Toast } from '../components/common';
 import { changesAgainst, dietReviewLines, emptyForm, formFromDetail, prepareRecipe, readAllergyCheck, readRecipe } from '../features/recipes/editor';
+import ShoppingList from '../components/recipes/ShoppingList';
 import { colors } from '../theme/colors';
 
 // 레시피가 어디서 왔는지 보여 주는 문구입니다(AI가 만든 레시피는 검증되지 않았다는 점을 알립니다).
@@ -85,7 +86,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
   const filtered = !!(query.trim() || origin || favorites);
   const { token, user } = useAuth();
   const [nicknameOpen, setNicknameOpen] = useState(false);
-  const [mode, setMode] = useState('list'); // list | detail | edit | create
+  const [mode, setMode] = useState('list'); // list | detail | edit | create | shopping
   const [items, setItems] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -329,7 +330,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
         ? '등록한 알레르기와 이름이 겹치는 재료는 찾지 못했어요.'
         : '알레르기와 식단 제한을 확인하지 못했어요.';
     const detailText = conflictFound
-      ? '저장한 뒤 알레르기를 등록했거나 직접 고친 레시피일 수 있어요. 이 레시피로 요리하지 마세요.'
+      ? '저장한 뒤 알레르기를 등록했거나 직접 쓰거나 고친 레시피일 수 있어요. 이 레시피로 요리하지 마세요.'
       : checked
         ? '안전하다는 뜻은 아니에요. 가공식품은 원재료 표시를 직접 확인해 주세요.'
         : '건강 정보나 재료 정보를 읽지 못했어요. 재료를 직접 확인하거나 잠시 뒤 다시 시도해 주세요.';
@@ -505,7 +506,7 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
         </TouchableOpacity>
       ) : !webMode ? (
         <TouchableOpacity onPress={onToggleSidebar} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="메뉴 열기">
-          <Ionicons name="menu" size={22} color={colors.primary} />
+          <Ionicons name="menu" size={22} color={colors.action} />
         </TouchableOpacity>
       ) : null}
       <Text style={styles.headerTitle} accessibilityRole="header">{title}</Text>
@@ -525,14 +526,15 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
             selected={favorites} onPress={() => setFavorites(!favorites)} />
         </View>
         <View style={styles.toolbar}>
-          <Text style={styles.itemMeta}>최근 수정순</Text>
-          <View style={styles.row}>
+          <Text style={[styles.itemMeta, styles.toolbarNote]}>최근 수정순</Text>
+          <View style={styles.toolbarActions}>
             {feedEnabled && onNavigate && <Button label="피드" variant="ghost" size="sm" onPress={() => onNavigate('feed')} />}
+            {items.length > 0 && <Button label="장보기" icon="cart-outline" variant="ghost" size="sm" disabled={opening} onPress={() => setMode('shopping')} />}
             <Button label={drafts.has('new') ? '이어서 작성' : '직접 작성하기'} icon="create-outline"
               variant="secondary" size="sm" disabled={opening} onPress={() => startForm(null)} />
           </View>
         </View>
-        {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : null}
+        {loading ? <ActivityIndicator color={colors.action} style={styles.loader} /> : null}
         {!loading && error ? <ErrorState description={getApiErrorMessage(error, '목록을 불러오지 못했어요.')} onAction={loadList} /> : null}
         {!loading && !error && items.length === 0 ? (
           filtered ? <EmptyState title="조건에 맞는 레시피가 없어요" description="검색어나 필터를 바꿔 보세요." />
@@ -545,13 +547,13 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
               <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
               <Text style={styles.itemMeta}>{originLabel(item)} · {formatDate(item.updatedAt)}{drafts.has(item.id) ? ' · 초안 있음' : ''}</Text>
             </Pressable>
-            {starring === item.id ? <ActivityIndicator color={colors.primary} /> :
+            {starring === item.id ? <ActivityIndicator color={colors.action} /> :
               <IconButton icon={item.favorite ? 'star' : 'star-outline'} selected={!!item.favorite}
                 label={item.title + (item.favorite ? ' 즐겨찾기 해제' : ' 즐겨찾기 추가')}
                 disabled={starring !== null || opening} onPress={() => toggleFavorite(item)} />}
           </View>
         ))}
-        {opening && <ActivityIndicator color={colors.primary} />}
+        {opening && <ActivityIndicator color={colors.action} />}
         {!loading && nextCursor ? <Button label="더 보기" variant="ghost" loading={loadingMore}
           onPress={() => fetchPage(nextCursor)} /> : null}
       </ScrollView>
@@ -610,10 +612,10 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
               <Text style={styles.shareHint}>
                 {detail.originType === 'MANUAL' || ['APPROVED_CATALOG', 'INTERNAL_DB_EXTRACTED', 'AI_FROM_INTERNAL_DB'].includes(detail.provenance)
                   ? '지금 버전이 닉네임으로 공유돼요. 공유한 뒤에 레시피를 고쳐도 공유본은 바뀌지 않아요.'
-                  : '웹 레시피를 바탕으로 해서 조리 순서는 공개되지 않고, 재료·원본 링크·메모만 공유돼요.'}
+                  : '웹 레시피를 바탕으로 해서 조리 순서는 공개되지 않고, 재료·원본 링크·공개 메모만 공유돼요.'}
               </Text>
               {!sharedPostId ? (
-                <Input label="메모 (선택)" value={shareNote} onChangeText={changeShareNote} multiline maxLength={500}
+                <Input label="공개 메모 (선택)" style={styles.shareNote} help="피드에서 다른 사람에게 보여요. 내 레시피에 적은 수정 메모는 공유되지 않아요." value={shareNote} onChangeText={changeShareNote} multiline maxLength={500}
                   placeholder="예: 간을 줄이고 두부를 더했어요" editable={!sharing && !sharePending && !shareRestoring} />
               ) : null}
               {sharePending ? (
@@ -693,9 +695,9 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
           )}
           <Input label="레시피 이름" {...bind('title')} />
           <Input label="설명 (선택)" {...bind('description')} multiline />
-          <Input label="재료 (한 줄에 하나)" {...bind('ingredients')} multiline
+          <Input label="재료 (한 줄에 하나)" {...bind('ingredients')} multiline numberOfLines={6} inputStyle={styles.longInput}
             placeholder={'김치 300g\n돼지고기 150g'} />
-          <Input label="조리 순서 (한 줄에 한 단계)" {...bind('steps')} multiline
+          <Input label="조리 순서 (한 줄에 한 단계)" {...bind('steps')} multiline numberOfLines={6} inputStyle={styles.longInput}
             placeholder={'김치와 돼지고기를 볶는다.\n물을 붓고 20분 끓인다.'} />
           <View style={styles.row}>
             <Input label="인분 (선택)" {...bind('servings')} keyboardType="number-pad" style={styles.rowInput} />
@@ -715,9 +717,18 @@ export default function MyRecipesScreen({ onToggleSidebar, onNavigate, webMode =
 
   return (
     <SafeAreaView style={styles.container}>
-      {mode === 'list' && renderList()}
-      {mode === 'detail' && detail && renderDetail()}
-      {(mode === 'edit' || mode === 'create') && renderForm()}
+      <FocusKeeper style={styles.container} fallback="heading">
+        {mode === 'list' && renderList()}
+        {mode === 'detail' && detail && renderDetail()}
+        {(mode === 'edit' || mode === 'create') && renderForm()}
+        {mode === 'shopping' && (
+          <>
+            {header('장보기 목록', () => setMode('list'))}
+            <ShoppingList recipes={items} token={token} hasMore={!!nextCursor} loadingMore={loadingMore}
+              onMore={() => fetchPage(nextCursor)} onNotice={showToast} />
+          </>
+        )}
+      </FocusKeeper>
       <CommunityNicknamePrompt open={nicknameOpen} onClose={() => setNicknameOpen(false)} />
       <Toast visible={!!toast} message={toast} />
     </SafeAreaView>
@@ -740,7 +751,7 @@ const styles = StyleSheet.create({
   itemTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
   itemMeta: { fontSize: 12, color: colors.textTertiary, marginTop: 4 },
   originBadge: { alignSelf: 'flex-start', fontSize: 12, fontWeight: '700', color: colors.secondary, backgroundColor: colors.secondaryLight, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, overflow: 'hidden', marginBottom: 10 },
-  notice: { fontSize: 13, color: colors.warning, backgroundColor: colors.warningLight, padding: 10, borderRadius: 10, lineHeight: 19, marginBottom: 12 },
+  notice: { fontSize: 13, color: colors.textSecondary, backgroundColor: colors.warningLight, padding: 10, borderRadius: 10, lineHeight: 19, marginBottom: 12 },
   body: { fontSize: 15, color: colors.text, lineHeight: 22, marginBottom: 8 },
   meta: { fontSize: 13, color: colors.textSecondary, marginBottom: 8 },
   sectionTitle: { fontSize: 16, fontWeight: '600', color: colors.text, marginTop: 16, marginBottom: 8 },
@@ -753,6 +764,8 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', marginTop: 24 },
   actionButton: { flex: 1, marginRight: 8 },
   row: { flexDirection: 'row' },
+  toolbarNote: { flexShrink: 0, marginRight: 8 },
+  toolbarActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', flexShrink: 1 },
   conflictCard: { marginBottom: 16, borderColor: colors.warning, backgroundColor: colors.warningLight },
   allergyCard: { marginBottom: 12, borderColor: colors.warning, backgroundColor: colors.warningLight },
   allergyCardDanger: { borderColor: colors.error, backgroundColor: colors.errorLight },
@@ -762,5 +775,8 @@ const styles = StyleSheet.create({
   allergyMuted: { fontSize: 13, color: colors.textSecondary, lineHeight: 19, marginBottom: 12 },
   allergyRetry: { alignSelf: 'flex-start', marginTop: 8 },
   conflictText: { fontSize: 14, color: colors.text, lineHeight: 20 },
+  // 여러 줄을 한눈에 확인할 수 있게 여섯 줄쯤 보여 줍니다.
+  longInput: { minHeight: 148, paddingTop: 12, textAlignVertical: 'top' },
+  shareNote: { marginBottom: 12 },
   rowInput: { flex: 1, marginRight: 8 },
 });
